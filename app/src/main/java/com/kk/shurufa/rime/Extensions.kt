@@ -43,7 +43,11 @@ object Grammar {
     /** The schema patch for the model in use: 万象 when it was downloaded, else the bundled 八股文. */
     fun patch(wanxiang: Boolean) = if (wanxiang) wanxiangPatch else builtinPatch
 
-    /** 万象: the settings 雾凇拼音 recommends for it. */
+    /**
+     * 万象: the settings 雾凇拼音 recommends for it, with 上文感知 on, which measured better
+     * (scripts/eval on CI: sentences first 91.4% either way; words 94.2% → 97.9% with it, single
+     * characters 75% → 94%).
+     */
     private val wanxiangPatch = """
         |  grammar/language: $NAME
         |  grammar/collocation_max_length: 6
@@ -52,7 +56,7 @@ object Grammar {
         |  grammar/non_collocation_penalty: -6
         |  grammar/weak_collocation_penalty: -100
         |  grammar/rear_penalty: -20
-        |  translator/contextual_suggestions: false
+        |  translator/contextual_suggestions: true
         |  translator/max_homophones: 8
         |  translator/max_sentences: 3
         |""".trimMargin()

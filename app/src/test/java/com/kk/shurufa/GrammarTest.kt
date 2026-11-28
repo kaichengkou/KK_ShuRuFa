@@ -20,6 +20,7 @@ class GrammarTest {
         val p = Grammar.patch(wanxiang = true)
         assertTrue(p.contains("grammar/language: ${Grammar.NAME}"))
         assertFalse(p.contains(Grammar.BUILTIN))
+        assertTrue("上文感知", p.contains("translator/contextual_suggestions: true"))
     }
 
     @Test fun bundledModelIsInTheRimeData() {
