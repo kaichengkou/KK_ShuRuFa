@@ -78,7 +78,7 @@ cd KK_ShuRuFa
 
 需要 JDK 17+、Android SDK 35、NDK 27.2.12479018 和 CMake 3.22.1。首次编译会下载 Boost 源码。
 
-发版：改好 `app/build.gradle.kts` 里的 `versionName` 后推送同名 tag（如 `git tag v0.19.7 && git push origin v0.19.7`），CI 构建完会自动发布带 APK 的 Release。tag 与 `versionName` 不一致时发布会失败。
+发版：改好 `app/build.gradle.kts` 里的 `versionName` 后推送同名 tag（如 `git tag v0.19.7 && git push origin v0.19.7`），CI 构建完会自动发布带 APK 的 Release。tag 与 `versionName` 不一致时发布会失败。 不用命令行的话：在 GitHub 的 Actions → Build APK 点 “Run workflow”，勾选“发布 Release”，会按 `versionName` 自动打 tag 并发布。
 
 `./gradlew testDebugUnitTest` 运行全部单元测试，并将键盘、各面板与设置页的浅色和深色截图渲染到 `app/build/screens/`。
 
