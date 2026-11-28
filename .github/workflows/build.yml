@@ -4,8 +4,14 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      release:
+        description: "发布 Release（tag 取 versionName，如 v0.19.9）"
+        type: boolean
+        default: false
 
-# pushing a tag like v0.19.7 also publishes the APK as a GitHub Release
+# pushing a tag like v0.19.7, or running this workflow by hand with "release" ticked,
+# also publishes the APK as a GitHub Release
 permissions:
   contents: write
 
@@ -64,19 +70,21 @@ jobs:
           path: app/build/outputs/apk/release/app-release.apk
 
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
         run: |
           version=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)
+          # run by hand: the tag is made from versionName, on the commit just built
+          [ -n "$TAG" ] || TAG="v$version"
           if [ "v$version" != "$TAG" ]; then
             echo "::error::tag $TAG does not match versionName $version in app/build.gradle.kts"
             exit 1
           fi
           apk="kk-shurufa-$TAG.apk"
           cp app/build/outputs/apk/release/app-release.apk "$apk"
-          gh release create "$TAG" "$apk" --title "$TAG" --generate-notes
+          gh release create "$TAG" "$apk" --title "$TAG" --generate-notes --target "$GITHUB_SHA"
 
       - name: Upload keyboard renders
         if: always()
