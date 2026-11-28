@@ -7,15 +7,27 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * 语法模型: the 万象 (wanxiang) model for librime-octagram. With it the engine weighs how words go
- * together, not only how common each one is, so whole sentences come out right far more often.
- * It is about 390 MB, so it is an optional download; the engine maps it from disk rather than
- * reading it into memory.
+ * 语法模型: a language model for librime-octagram. With it the engine weighs how words go together,
+ * not only how common each one is, so whole sentences come out right more often, and (上文感知)
+ * the first word of a new composition is weighed by the text before the caret.
+ *
+ * Two models: 八股文 (lotem's compact Simplified model, about 40 MB) is bundled and used by default;
+ * 万象 (wanxiang, about 390 MB) is an optional download that replaces it. Either is mapped from
+ * disk rather than read into memory.
+ *
+ * The settings were chosen on the host engine (app/src/main/jni/kk_rime/host_eval.cc with the
+ * sets in scripts/eval): with 八股文, on 163 sentences typed whole the first candidate was right
+ * 84.7% → 87.1% of the time (92.0% within the first two, with up to three sentence candidates);
+ * on 780 words typed one after another, each after the ones before it, 94.2% → 96.5% (single
+ * characters 75% → 91%).
  */
 object Grammar {
     const val NAME = "wanxiang-lts-zh-hans"
     private const val URL = "https://github.com/amzxyz/RIME-LMDG/releases/download/LTS/$NAME.gram"
     const val SIZE_MB = 390
+    /** The bundled model, installed with the rest of the Rime data. */
+    const val BUILTIN = "zh-hans-t-essay-bgw"
+    const val BUILTIN_SIZE_MB = 40
 
     fun file(ctx: Context) = File(RimeEngine.userDir(ctx), "$NAME.gram")
     fun installed(ctx: Context) = file(ctx).isFile
@@ -28,8 +40,15 @@ object Grammar {
 
     fun delete(ctx: Context) { file(ctx).delete(); File(file(ctx).path + ".part").delete() }
 
-    /** The schema patch that turns the model on (the settings 雾凇拼音 recommends for it). */
-    val patch = """
+    /** The schema patch for the model in use: 万象 when it was downloaded, else the bundled 八股文. */
+    fun patch(wanxiang: Boolean) = if (wanxiang) wanxiangPatch else builtinPatch
+
+    /**
+     * 万象: the settings 雾凇拼音 recommends for it, with 上文感知 on, which measured better
+     * (scripts/eval on CI: sentences first 91.4% either way; words 94.2% → 97.9% with it, single
+     * characters 75% → 94%).
+     */
+    private val wanxiangPatch = """
         |  grammar/language: $NAME
         |  grammar/collocation_max_length: 6
         |  grammar/collocation_min_length: 3
@@ -37,8 +56,26 @@ object Grammar {
         |  grammar/non_collocation_penalty: -6
         |  grammar/weak_collocation_penalty: -100
         |  grammar/rear_penalty: -20
-        |  translator/contextual_suggestions: false
+        |  translator/contextual_suggestions: true
         |  translator/max_homophones: 8
+        |  translator/max_sentences: 3
+        |""".trimMargin()
+
+    /**
+     * 八股文: the penalties measured best on the host engine; 上文感知 on (contextual_suggestions,
+     * fed with the text before the caret, see RimeBridge.setContext); up to three sentence candidates,
+     * so a long input that comes out wrong often has the right sentence second.
+     */
+    private val builtinPatch = """
+        |  grammar/language: $BUILTIN
+        |  grammar/collocation_max_length: 4
+        |  grammar/collocation_min_length: 3
+        |  grammar/collocation_penalty: -12
+        |  grammar/non_collocation_penalty: -10
+        |  grammar/weak_collocation_penalty: -100
+        |  grammar/rear_penalty: -20
+        |  translator/contextual_suggestions: true
+        |  translator/max_sentences: 3
         |""".trimMargin()
 }
 

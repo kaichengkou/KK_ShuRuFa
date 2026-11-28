@@ -67,12 +67,14 @@ private fun GrammarGroup(prefs: Prefs) {
     var status by remember { mutableStateOf("") }
     var cancel by remember { mutableStateOf(false) }
     Group("语法模型") {
-        Note("让整句输入看词语之间怎么搭配，而不只看每个词常不常用，长句一次打对的次数会多很多。模型来自万象（RIME-LMDG），约 ${com.kk.shurufa.rime.Grammar.SIZE_MB} MB，建议在 Wi-Fi 下下载；用的时候直接从存储读取，不占用多少内存。")
+        Note("让整句输入看词语之间怎么搭配，而不只看每个词常不常用；还会参考光标前已经写下的字来排第一个词（上文感知），长句和短句一次打对的次数都会多一些。已内置八股文模型（约 ${com.kk.shurufa.rime.Grammar.BUILTIN_SIZE_MB} MB），不用下载。")
+        Toggle(prefs, Prefs.GRAMMAR, "使用语法模型", "切换后会重新部署", true)
+        Note(if (installed) "正在用万象模型（更准）。删掉后回到内置的八股文模型。"
+             else "想更准可以换成万象模型（RIME-LMDG），约 ${com.kk.shurufa.rime.Grammar.SIZE_MB} MB，建议在 Wi-Fi 下下载；用的时候直接从存储读取，不占用多少内存。")
         if (installed) {
-            Toggle(prefs, Prefs.GRAMMAR, "使用语法模型", "切换后会重新部署", true)
             TextButton(onClick = {
-                com.kk.shurufa.rime.Grammar.delete(ctx); installed = false; RimeEngine.redeploy(ctx); status = "已删除"
-            }) { Text("删除模型") }
+                com.kk.shurufa.rime.Grammar.delete(ctx); installed = false; RimeEngine.redeploy(ctx); status = "已删除，改用内置模型"
+            }) { Text("删除万象模型") }
         } else if (progress >= 0f) {
             LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -94,7 +96,7 @@ private fun GrammarGroup(prefs: Prefs) {
                         }
                     }
                 }.start()
-            }, modifier = Modifier.padding(vertical = 6.dp)) { Text("下载（约 ${com.kk.shurufa.rime.Grammar.SIZE_MB} MB）") }
+            }, modifier = Modifier.padding(vertical = 6.dp)) { Text("下载万象模型（约 ${com.kk.shurufa.rime.Grammar.SIZE_MB} MB）") }
         }
         if (status.isNotEmpty()) Note(status)
     }

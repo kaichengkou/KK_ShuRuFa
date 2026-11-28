@@ -22,6 +22,14 @@ jobs:
           distribution: temurin
           java-version: 21
 
+      # the 联想 index is built from the grammar model with numpy (scripts/gen_predict.py)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install numpy
+        run: python3 -m pip install --quiet numpy
+
       - name: Install NDK and CMake
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1" > /dev/null
 

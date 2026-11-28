@@ -1,0 +1,57 @@
+name: Grammar eval
+
+# Whole-sentence and word-by-word accuracy on the host engine (scripts/eval), without a grammar
+# model, with the bundled 八股文 and with the 万象 download: the numbers behind Grammar's settings.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "scripts/eval/**"
+      - "app/src/main/jni/kk_rime/**"
+      - "app/src/main/java/com/kk/shurufa/rime/Extensions.kt"
+      - ".github/workflows/grammar-eval.yml"
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Cache Boost sources
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/jni/.cache
+          key: boost-1.92.0
+
+      - name: Cache 万象 model
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/wanxiang
+          key: wanxiang-lts-zh-hans
+
+      - name: Rime data as the APK bundles it
+        run: ./gradlew :app:prepareRimeData --console=plain
+
+      - name: Build the host engine
+        run: |
+          cmake -S app/src/main/jni -B "$RUNNER_TEMP/host" -DKK_HOST_TEST=ON -DCMAKE_BUILD_TYPE=Release > /dev/null
+          cmake --build "$RUNNER_TEMP/host" --target kk_rime_eval -j"$(nproc)" > /dev/null
+
+      - name: Download 万象
+        run: |
+          mkdir -p "$RUNNER_TEMP/wanxiang"
+          f="$RUNNER_TEMP/wanxiang/wanxiang-lts-zh-hans.gram"
+          [ -s "$f" ] || curl -sSfL -o "$f" https://github.com/amzxyz/RIME-LMDG/releases/download/LTS/wanxiang-lts-zh-hans.gram
+          ls -l "$f"
+
+      - name: Evaluate
+        run: |
+          scripts/eval/run.sh "$RUNNER_TEMP/host/kk_rime/kk_rime_eval" app/build/generated/rimeAssets/rime \
+            "$RUNNER_TEMP/wanxiang/wanxiang-lts-zh-hans.gram" | tee -a "$GITHUB_STEP_SUMMARY"

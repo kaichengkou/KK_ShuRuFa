@@ -15,6 +15,7 @@
 extern void rime_require_module_lua();
 extern void rime_require_module_octagram();
 extern void kk_install_corrector();
+extern void kk_set_context(RimeSessionId id, const std::string& text);
 
 namespace {
 
@@ -207,6 +208,12 @@ FN(void, setOption)(JNIEnv* env, jobject, jstring name, jboolean value) {
   std::lock_guard<std::mutex> lock(g_mutex);
   api()->set_option(session(), str(env, name).c_str(), value);
   refreshLocked();
+}
+
+// 上文感知: the text before the caret, which the grammar model weighs the next words against.
+FN(void, setContext)(JNIEnv* env, jobject, jstring text) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  kk_set_context(session(), str(env, text));
 }
 
 // Replaces the raw input of the composition (used to bring back the pinyin of a committed word).

@@ -27,6 +27,11 @@ class DataTest {
         println("中国 -> $zg")
         assertTrue(zg.contains("人民"))
         assertTrue(p.lookup("苹果").contains("电脑"))
+        // from the grammar model: what is written next, not only the rest of a longer word
+        val jt = p.lookup("今天")
+        println("今天 -> $jt")
+        assertTrue(jt.containsAll(listOf("晚上", "下午")))
+        assertTrue(p.lookup("我们").contains("可以"))
         // the last characters of a longer text are used
         assertTrue(p.suggest("我爱中国").isNotEmpty())
         assertTrue(p.suggest("hello").isEmpty())

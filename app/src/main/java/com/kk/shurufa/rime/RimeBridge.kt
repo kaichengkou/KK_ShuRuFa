@@ -26,6 +26,8 @@ object RimeBridge {
     external fun caretPos(): Int
     external fun setCaretPos(pos: Int)
     external fun query(input: String, limit: Int): Array<String>
+    /** 上文感知: the text before the caret, which the grammar model weighs the next words against ("" for none). */
+    external fun setContext(text: String)
     /** Converts with OpenCC: [config] is the path of t2s.json (to Simplified) or s2t.json (to Traditional). */
     external fun t2s(text: String, config: String): String
     external fun commitText(): String
