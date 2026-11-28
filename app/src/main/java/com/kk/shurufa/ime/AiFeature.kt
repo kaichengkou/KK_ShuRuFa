@@ -26,6 +26,19 @@ class AiFeature(private val host: Host, private val kay: Kay) {
     private lateinit var panel: AiPanel
     /** Each run has a number; answers of older runs are dropped. */
     @Volatile private var run = 0
+    /** 小K reading its answers out, only when asked (the 朗读 key). */
+    private val voice by lazy {
+        KayVoice(host.context).apply {
+            onChange = {
+                failure?.let { host.notice(it) }
+                if (::panel.isInitialized) panel.invalidate()
+            }
+        }
+    }
+    private var voiceMade = false
+    /** Where the answer being read out starts in the conversation as drawn. */
+    private var speakingAt = 0
+    private var lastAnswerAt = -1
 
     val kayName get() = kay.name
 
@@ -58,10 +71,15 @@ class AiFeature(private val host: Host, private val kay: Kay) {
                     "clear" -> { forget(); syncChat() }
                     "reply" -> host.openStrip("chat")
                     "stop" -> { cancel(); syncChat() }
+                    "speak" -> speakOrStop()
                     else -> if (b.startsWith("target:")) { prefs.put(Prefs.AI_PROVIDER, b.removePrefix("target:")); syncHeader() }
                 }
             }
             selectGroup(CHAT)
+            voice = {
+                if (!voiceMade) null
+                else this@AiFeature.voice.now()?.let { n -> AiPanel.Voice(speakingAt, n.upto, n.preparing, n.nextMs, n.voiced) }
+            }
         }
         root.addView(home, FrameLayout.LayoutParams(-1, -1))
         root.addView(panel, FrameLayout.LayoutParams(-1, -1))
@@ -191,6 +209,7 @@ class AiFeature(private val host: Host, private val kay: Kay) {
             kay.talk += Kay.Turn(true, said); kay.talk += Kay.Turn(false, "今天聊得够多啦，明天见 (｡･ω･｡)ﾉ")
             syncChat(); return onDone(Result.success(lastAnswer()))
         }
+        hush()
         val id = ++run
         pendingSaid = said; pendingAnswer = ""
         chatBusy = true; panel.running = CHAT; panel.status = ""
@@ -232,7 +251,11 @@ class AiFeature(private val host: Host, private val kay: Kay) {
             sb.append(text)
             if (mine) sb.setSpan(android.text.style.ForegroundColorSpan(host.kbTheme.inkSoft), t0, sb.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
-        for (t in kay.talk) line(if (t.mine) "我" else kay.name, t.text, t.mine)
+        lastAnswerAt = -1
+        for (t in kay.talk) {
+            line(if (t.mine) "我" else kay.name, t.text, t.mine)
+            if (!t.mine) lastAnswerAt = sb.length - t.text.length
+        }
         if (pendingSaid.isNotEmpty()) {
             line("我", pendingSaid, true)
             if (pendingAnswer.isNotEmpty()) line(kay.name, pendingAnswer, false)
@@ -241,8 +264,24 @@ class AiFeature(private val host: Host, private val kay: Kay) {
         panel.chatHasAnswer = kay.talk.any { !it.mine }
     }
 
+    /** 朗读: 小K reads its last answer out; pressed again while it talks, it stops. */
+    private fun speakOrStop() {
+        if (voiceMade && voice.talking) { voice.stop(); return }
+        val say = lastAnswer()
+        if (say.isBlank() || lastAnswerAt < 0) return
+        voiceMade = true
+        speakingAt = lastAnswerAt
+        voice.speak(say)
+    }
+
+    /** Quiet: the keyboard goes away, the conversation changes or is cleared. */
+    fun hush() { if (voiceMade) voice.stop() }
+
+    fun destroy() { if (voiceMade) voice.destroy() }
+
     /** Leaving stops a run that is still streaming; what was said stays in the conversation. */
     fun cancel() {
+        hush()
         run++
         SharkLife.thinking = false
         if (pendingSaid.isNotEmpty()) { kay.talk += Kay.Turn(true, pendingSaid); pendingSaid = ""; pendingAnswer = "" }

@@ -223,6 +223,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     override fun onDestroy() {
         FrameRate.window = null
         voice.destroy()
+        ai.destroy()
         clipboard.unregister()
         prefs.sp.unregisterOnSharedPreferenceChangeListener(settingsListener)
         prefs.state.unregisterOnSharedPreferenceChangeListener(stateListener)
