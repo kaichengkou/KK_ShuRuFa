@@ -33,10 +33,12 @@ object FakeRime {
     private var gen = 0
     val options = mutableMapOf<String, Boolean>()
     val learned = mutableListOf<Pair<String, String>>()
+    /** What the keyboard last gave as the text before the caret (上文感知). */
+    var context: String? = null
 
     fun reset() {
         input = ""; chosen = ""; committed = ""; gen++
-        options.clear(); learned.clear()
+        options.clear(); learned.clear(); context = null
     }
 
     /** Rime is up: what KkImeService waits for before it sends Chinese keys there. */
@@ -121,6 +123,7 @@ class ShadowRimeBridge {
     @Implementation fun setCaretPos(pos: Int) {}
     @Implementation fun query(input: String, limit: Int): Array<String> =
         FakeRime.table.filter { it.pinyin == input }.take(limit).map { it.text }.toTypedArray()
+    @Implementation fun setContext(text: String) { FakeRime.context = text }
     @Implementation fun t2s(text: String, config: String): String = text
     @Implementation fun commitText(): String = FakeRime.takeCommit()
     @Implementation fun preedit(): String = FakeRime.preedit()

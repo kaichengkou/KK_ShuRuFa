@@ -931,6 +931,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     /** Sends a key to Rime and applies the result. Returns false when Rime did not take it. */
     private fun rimeKey(code: Int, mask: Int = 0): Boolean {
         if (!RimeEngine.ready) return false
+        // 上文感知: a new composition starts; the grammar model weighs its first word by what it follows
+        if (mask == 0 && code in 'a'.code..'z'.code && RimeBridge.input().isEmpty()) RimeBridge.setContext(zhContext())
         val handled = RimeBridge.processKey(code, mask)
         flushRime()
         return handled
@@ -985,6 +987,16 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             predictions = RimeBridge.query(run.joinToString(""), 24).filter { it.isNotEmpty() }.distinct()
             predictionLabel = "按原拼音 " + run.joinToString(" ")
         } else predictions = zhSuggestions()
+    }
+
+    /**
+     * The Chinese just before the caret, for 上文感知: up to 8 characters, none when something else
+     * (punctuation, a space, Latin) comes first, in a password or address field, or while typing
+     * into a query of the keyboard's own. Only the engine's memory holds it; nothing is learned.
+     */
+    private fun zhContext(): String {
+        if (!plainField || sink != null) return ""
+        return editor.textBefore(8).takeLastWhile { isCjk(it) }
     }
 
     /** 中文联想 after what is before the caret ([fallback] where the field shows nothing), unless off or in 拼音模式. */

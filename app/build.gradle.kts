@@ -93,6 +93,9 @@ val prepareRimeData by tasks.registering(Sync::class) {
     }
     from(rootProject.file("rime-data/overlay")) { into("rime") }
     from(rootProject.file("rime-data/packs")) { into("rime") }
+    // 语法模型 八股文 (librime-octagram, LGPL-3.0): bundled, so whole sentences and 上文感知 work
+    // without a download; 万象 stays an optional one that replaces it
+    from(rootProject.file("rime-data/octagram")) { include("zh-hans-t-essay-bgw.gram"); into("rime") }
     from(file("src/main/jni/librime/deps/opencc/data/dictionary")) {
         include("STCharacters.txt", "STPhrases.txt", "TSCharacters.txt", "TSPhrases.txt")
         into("rime/opencc")
@@ -110,17 +113,19 @@ val prepareRimeData by tasks.registering(Sync::class) {
         root.resolve("kk_manifest.txt").writeText(lines.joinToString("\n", postfix = "\n"))
     }
 }
-// Word-association index (联想) and the pinyin tone table (拼音模式), generated from the data sources.
+// Word-association index (联想, from rime-ice and the 八股文 grammar model; needs numpy) and the
+// pinyin tone table (拼音模式), generated from the data sources.
 val extraAssets = layout.buildDirectory.dir("generated/extraAssets")
 val prepareExtraData by tasks.registering(Exec::class) {
     val out = extraAssets.get().asFile
     inputs.dir(rootProject.file("rime-data/rime-ice/cn_dicts"))
     inputs.file(rootProject.file("rime-data/pinyin-data/pinyin.txt"))
+    inputs.file(rootProject.file("rime-data/octagram/zh-hans-t-essay-bgw.gram"))
     inputs.files(rootProject.file("scripts/gen_predict.py"), rootProject.file("scripts/gen_tones.py"))
     outputs.dir(out)
     commandLine("sh", "-c",
         "mkdir -p '$out/data' && " +
-        "python3 '${rootProject.file("scripts/gen_predict.py")}' '${rootProject.file("rime-data/rime-ice")}' '$out/data/predict_zh.txt' && " +
+        "python3 '${rootProject.file("scripts/gen_predict.py")}' '${rootProject.file("rime-data/rime-ice")}' '$out/data/predict_zh.txt' '${rootProject.file("rime-data/octagram/zh-hans-t-essay-bgw.gram")}' && " +
         "python3 '${rootProject.file("scripts/gen_tones.py")}' '${rootProject.file("rime-data/pinyin-data/pinyin.txt")}' '$out/data/pinyin_tones.txt'")
 }
 android.sourceSets["main"].assets.srcDir(extraAssets)

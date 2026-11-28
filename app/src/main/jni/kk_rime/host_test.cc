@@ -10,6 +10,7 @@
 extern void rime_require_module_lua();
 extern void rime_require_module_octagram();
 extern void kk_install_corrector();
+extern void kk_set_context(RimeSessionId id, const std::string& text);
 
 static void show(RimeApi* api, RimeSessionId s, const char* label) {
   RIME_STRUCT(RimeCommit, commit);
@@ -57,6 +58,10 @@ int main(int argc, char** argv) {
     if (strncmp(seq, "@caret=", 7) == 0) {  // move the caret inside the current input, then show
       api->set_caret_pos(s, atoi(seq + 7));
       printf("  caret -> %zu\n", api->get_caret_pos(s));
+      continue;
+    }
+    if (strncmp(seq, "@ctx=", 5) == 0) {  // @ctx=我想 — the text before the caret (上文感知)
+      kk_set_context(s, seq + 5);
       continue;
     }
     if (strncmp(seq, "+keep:", 6) == 0) {  // type without clearing afterwards

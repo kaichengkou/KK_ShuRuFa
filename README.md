@@ -19,11 +19,11 @@
 
 ### 中文
 
-- **整句输入**：雾凇拼音词库，支持中英混输、简拼、繁体输出和自定义短语。
+- **整句输入**：雾凇拼音词库，加上内置的八股文语法模型看词语怎么搭配，并参考光标前的字排第一个词（上文感知）；长句会多给一两种整句。支持中英混输、简拼、繁体输出和自定义短语。
 - **按键纠错**：自研纠错器，处理按到相邻键、两个字母打反等失误，并用小字标出改动之处（p→o）；对缩写、人名等不确定的输入保持克制。
 - **延迟学习**：上屏的词停留几秒后才计入学习，打错后立即删掉的内容不会被记住。
-- **联想与回选**：上屏后推荐常接的词；删掉刚上屏的字，可按原拼音重新选择。
-- **扩展词库**：语法模型、导入搜狗细胞词库、古诗文词库（约 3.8 万句，可按首字母打出整句，上屏后联想下一句）。
+- **联想与回选**：上屏后推荐接下来常写的词（来自语法模型里的真实搭配，如「今天」→ 晚上、下午），并记住你自己的写法；删掉刚上屏的字，可按原拼音重新选择。
+- **扩展词库**：可换成更准的万象语法模型（约 390 MB）、导入搜狗细胞词库、古诗文词库（约 3.8 万句，可按首字母打出整句，上屏后联想下一句）。
 - **拼音模式**：输出带声调的拼音（nǐ hǎo），多音字按输入判断读音。
 
 ### 俄语与英语
@@ -103,6 +103,7 @@ cd KK_ShuRuFa
 | --- | --- | --- |
 | [librime](https://github.com/rime/librime)、[librime-lua](https://github.com/hchunhui/librime-lua)、[librime-octagram](https://github.com/lotem/librime-octagram) | 中文输入引擎 | BSD-3-Clause / BSD-3-Clause / GPL-3.0 |
 | [雾凇拼音 rime-ice](https://github.com/iDvel/rime-ice) | 中文词库与方案 | GPL-3.0 |
+| [八股文 rime-octagram-data](https://github.com/lotem/rime-octagram-data) | 语法模型与中文联想 | LGPL-3.0 |
 | [OpenCC](https://github.com/BYVoid/OpenCC) | 简繁转换 | Apache-2.0 |
 | [pinyin-data](https://github.com/mozillazg/pinyin-data) | 拼音声调 | MIT |
 | [chinese-poetry](https://github.com/chinese-poetry/chinese-poetry) | 古诗文词库 | MIT |

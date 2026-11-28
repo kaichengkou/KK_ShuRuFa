@@ -149,6 +149,30 @@ class TypingPathTest {
         assertEquals("你", text)
     }
 
+    @Test fun zhNewCompositionHandsRimeTheChineseBeforeTheCaret() {
+        // 上文感知: the grammar model weighs the first word by what it follows
+        fieldHas("今天天气")
+        type("ni")
+        assertEquals("今天天气", FakeRime.context)
+        type(" ")
+        type("h")
+        assertEquals("今天天气你", FakeRime.context)
+        // the later letters of the same composition do not hand it again
+        FakeRime.context = null
+        type("ao")
+        assertEquals(null, FakeRime.context)
+        type(" ")
+        assertEquals("今天天气你好", text)
+        // what comes after punctuation or Latin starts afresh
+        fieldHas("好的。")
+        type("ni")
+        assertEquals("", FakeRime.context)
+        type(" ")
+        fieldHas("ok 你好")
+        type("shijie")
+        assertEquals("你好", FakeRime.context)
+    }
+
     @Test fun zhEnterCommitsTheLettersAsTyped() {
         type("nihao\n")
         assertEquals("nihao", text)
