@@ -45,6 +45,24 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
     /** Lines an AI wrote for 小K today, said among its own. */
     var extraLines: List<String> = emptyList()
 
+    /**
+     * 朗读: off (a speaker crossed out) each time the page opens. On, what 小K says in its bubble
+     * is said out loud, and the words come out in the bubble as they are said, not ahead.
+     */
+    var voiceOn = false
+        set(v) { field = v; if (!v) voiced = "" }
+    /** The 朗读 key was tapped. */
+    var onVoice: (() -> Unit)? = null
+    /** Says [words] out loud. */
+    var speak: ((String) -> Unit)? = null
+    /** Where the voice is in [words] (null: not saying them, or done). */
+    var voiceAt: ((String) -> Voice?)? = null
+    /** [upto] characters said; [nextMs] until that changes (0: it says when); [voiced]: a sound, not a pause. */
+    class Voice(val upto: Int, val preparing: Boolean, val nextMs: Long, val voiced: Boolean)
+    /** What the voice is saying of [bubble] (from [bubbleFrom] on), and how long the bubble stays after. */
+    private var voiced = ""
+    private var voicedHold = 0L
+
     private class Card(val id: String, val title: String, val sub: String, val icon: String)
     private val cards get() = listOf(
         Card("rewrite", "改写", if (aiReady) "润色 · 纠错" else "先设置 AI", "ai"),
@@ -150,10 +168,23 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         bubble = text; bubbleFrom = from.coerceAtMost(text.length)
         bubbleAt = now; activeAt = now
         bubbleUntil = now + (text.length - bubbleFrom) * CHAR_MS + holdMs
+        voiced = ""
+        if (voiceOn) {
+            val words = text.substring(bubbleFrom)
+            if (words.isNotBlank()) { voiced = words; voicedHold = holdMs; speak?.invoke(words) }
+        }
         invalidate()
     }
 
-    private fun sayTime(text: String) = (text.length * CHAR_MS)
+    /** About how long [text] takes to come out: typed, or (朗读 on) said, which is slower. */
+    private fun sayTime(text: String) = if (voiceOn) text.length * VOICE_MS + 700L else text.length * CHAR_MS
+
+    /** 朗读 turned on: what is in the bubble is said again from the start, out loud; else a hello. */
+    fun voiceTurnedOn() {
+        if (bubble.isNotEmpty() && Motion.now() < bubbleUntil) say(bubble, 3200)
+        else say(SharkTalk.VOICE_ON.random(), 2600)
+        quietAgain(9000)
+    }
 
     /** Nobody has done anything for a while: it talks in threads; out of threads, it tells jokes. */
     private fun idle() {
@@ -404,7 +435,11 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         lastX = x; lastFrame = now
         rot += lean
         val (pose0, poseWait) = SharkLife.frame(now, java.time.LocalTime.now().hour, still = true)
-        val typing = bubble.isNotEmpty() && now < bubbleAt + (bubble.length - bubbleFrom) * CHAR_MS
+        // said out loud: the words come out with the voice, and the bubble stays while it talks
+        val vo = if (voiced.isNotEmpty()) voiceAt?.invoke(voiced) else null
+        if (voiced.isNotEmpty() && vo == null) { voiced = ""; bubbleUntil = now + voicedHold }
+        if (vo != null) bubbleUntil = maxOf(bubbleUntil, now + voicedHold)
+        val typing = if (vo != null) vo.voiced else bubble.isNotEmpty() && now < bubbleAt + (bubble.length - bubbleFrom) * CHAR_MS
         val held = override?.takeIf { now < overrideUntil }
         if (held == null) override = null
         var pose = (held ?: pose0).copy(flip = (held ?: pose0).flip xor facingLeft)
@@ -416,9 +451,16 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         Shark.drawCrisp(c, 0f, 0f, face, pose, alpha = (255 * s0).toInt())
         c.restore()
         hits.add("poke", x - face * 0.7f, y - face * 0.65f, x + face * 0.7f, y + face * 0.6f)
+        // 朗读, in the corner below 小K: crossed out (quiet) until it is turned on
+        val vs = dp(Ui.CHIP_H)
+        r.set(area.left, area.bottom - vs, area.left + vs, area.bottom)
+        drawChip(c, r, "", if (voiceOn) ChipStyle.ACTIVE else ChipStyle.SOFT, pressed = pressed == "voice",
+            icon = if (voiceOn) "speaker" else "mute", alpha = s0)
+        hits.add("voice", r, slop = dp(6f))
         // the bubble, its words a character at a time
         if (bubble.isNotEmpty() && now < bubbleUntil) {
-            val shown = (bubbleFrom + ((now - bubbleAt) / CHAR_MS).toInt()).coerceIn(1, bubble.length)
+            val shown = (if (vo != null) bubbleFrom + (if (vo.preparing) 0 else vo.upto)
+                else bubbleFrom + ((now - bubbleAt) / CHAR_MS).toInt()).coerceIn(1, bubble.length)
             val text = bubble.substring(0, shown)
             tp.textAlign = Paint.Align.LEFT; tp.textSize = sp(Ui.LABEL); tp.typeface = Ui.regular; tp.color = t.ink
             val maxW = (area.width() - dp(16f)).toInt().coerceAtLeast(1)
@@ -458,7 +500,8 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         // at rest: the next frame comes when something changes — a blink, the next character of
         // the bubble, its fade, a held face ending — and while it breathes, 15 frames a second
         var wait = poseWait
-        if (typing) wait = minOf(wait, CHAR_MS)
+        if (vo != null) wait = minOf(wait, if (vo.nextMs > 0) vo.nextMs else 250L)
+        else if (typing) wait = minOf(wait, CHAR_MS)
         if (bubble.isNotEmpty() && now < bubbleUntil) wait = minOf(wait, (bubbleUntil - 260 - now).coerceAtLeast(16L))
         if (held != null) wait = minOf(wait, overrideUntil - now)
         if (homeAt > now) wait = minOf(wait, homeAt - now)
@@ -479,7 +522,7 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 if (pressed == "poke") postDelayed(longPress, 520)
                 if (pressed != null) {
                     onFeedback?.invoke()
-                    if (pressed != "poke" && pressed != "all") { pressT.set(0f); pressT.animateTo(1f, dur(90), Motion.ENTER) }
+                    if (pressed != "poke" && pressed != "all" && pressed != "voice") { pressT.set(0f); pressT.animateTo(1f, dur(90), Motion.ENTER) }
                 }
                 invalidate()
             }
@@ -490,6 +533,7 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 if (p != null && hits.at(e.x, e.y) == p) {
                     when {
                         p == "poke" -> poke()
+                        p == "voice" -> onVoice?.invoke()
                         !aiReady && (p == "rewrite" || p == "chat") -> onChoose?.invoke("setup")
                         else -> onChoose?.invoke(p)
                     }
@@ -508,6 +552,8 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private companion object {
         /** A character of a bubble comes out every this many ms. */
         const val CHAR_MS = 55L
+        /** About how long a character takes said out loud. */
+        const val VOICE_MS = 240L
         /** How long after the last thing on the page 小K keeps breathing, and how long it takes to settle. */
         const val BREATH_MS = 15_000L
         const val BREATH_FADE_MS = 2_000L

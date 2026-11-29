@@ -333,8 +333,6 @@ object SharkLife {
     private var delAt = 0
     @Volatile var lastKey = 0L; private set
     @Volatile var thinking = false
-    /** Reading an answer out, a sound being made right now: its mouth opens and closes. */
-    @Volatile var talking = false
     private var lastCover = 0L
     private val rnd = java.util.Random()
 
@@ -525,7 +523,6 @@ object SharkLife {
             for ((p, ms) in anim) { if (t < ms) return p to (ms - t); t -= ms }
         }
         if (anim.isNotEmpty()) { anim = emptyList(); pushFrames = emptySet() }
-        if (talking) return Shark.Pose(Shark.Face.SING, phase = ((now / 120) % 2).toInt()) to (120 - now % 120)
         if (thinking) return Shark.Pose(Shark.Face.LOOKUP, extra = Shark.Extra.BUBBLES, phase = ((now / 380) % 4).toInt()) to (380 - now % 380)
         val idle = if (lastKey == 0L) 0L else now - lastKey
         // asleep: the z rises once a second; after five minutes it sinks a pixel

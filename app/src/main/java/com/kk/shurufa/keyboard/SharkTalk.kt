@@ -46,6 +46,9 @@ object SharkTalk {
         ),
     )
 
+    /** 朗读 turned on with nothing in the bubble: its first words out loud. */
+    val VOICE_ON = listOf("咳咳，试音试音", "听得到我吗？", "我开口说话啦", "嗷呜，这是我的声音", "终于能出声了", "喂喂，麦克风测试")
+
     /** Poked while it was in the middle of something. */
     val INTERRUPTED = listOf("啊？我刚说到哪了……", "被你一戳我忘词了", "等会儿，我话还没说完呢", "哎，打断鲨鱼说话不礼貌哦",
         "嗯？你也有话要说？", "好好好，你先说", "我讲到一半呢", "你一戳我思路就断了", "行，我等会儿接着说")

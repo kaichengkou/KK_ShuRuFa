@@ -51,17 +51,6 @@ class AiPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         set(v) { field = v; resLayout = null; if (group == chatTab) { follow = true }; invalidate() }
     /** Whether 小K has answered at least once (插入 has something to put in). */
     var chatHasAnswer = false
-
-    /**
-     * 小K reading an answer out: the answer starts at [at] in [chat], [upto] of its characters
-     * have been said, [nextMs] until that changes (0: it says when); [voiced]: a sound, not a pause.
-     */
-    class Voice(val at: Int, val upto: Int, val preparing: Boolean, val nextMs: Long, val voiced: Boolean)
-    /** Where 小K's voice is, asked at each frame (null: quiet). */
-    var voice: (() -> Voice?)? = null
-    /** 朗读 on (the key lit) or off (quiet, the way it opens). */
-    var voiceOn = false
-    private val spokenPath = android.graphics.Path()
     /** The kinds of action, in the order they first appear, after 聊天. */
     private val groups get() = (if (chatTab.isNotEmpty()) listOf(chatTab) else emptyList()) + actions.map { it.group }.distinct()
     /** Shows the tab [name] (聊天, 改写 …). */
@@ -461,9 +450,6 @@ class AiPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val lineT = cardT + dp(8f)
         val lineCy = lineT + lineH / 2
         val face = dp(22f)
-        val v = voice?.invoke()
-        // its mouth moves while it talks, and is still in the pauses
-        SharkLife.talking = v != null && v.voiced
         val wait = Shark.drawLive(c, cardL + inner + face / 2, lineCy, face)
         tp.textAlign = Paint.Align.LEFT; tp.textSize = sp(Ui.LABEL); tp.typeface = Ui.medium; tp.color = if (running != null) t.accent else t.inkSoft
         drawText(c, if (running != null) "$kayName 在想" + dots() else kayName, cardL + inner + face + dp(8f), lineCy, tp)
@@ -491,11 +477,6 @@ class AiPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
             hits.add("line", r, slop = dp(5f))
             bx = r.left - dp(6f)
         }
-        // 朗读: off (quiet) each time this opens; on, 小K reads its last answer out, and each new one
-        r.set(bx - lineH, lineT, bx, lineT + lineH)
-        drawChip(c, r, "", if (voiceOn) ChipStyle.ACTIVE else ChipStyle.SOFT, pressed = pressed == "speak", icon = if (voiceOn) "speaker" else "mute")
-        hits.add("speak", r, slop = dp(5f))
-        bx = r.left - dp(6f)
         // IP 属地, small, after the name
         drawPlace(c, nameRight + dp(12f), bx - dp(6f), lineCy, fromLeft = true)
         resView.set(cardL + inner, lineT + lineH + dp(6f), cardR - inner, cardB - dp(10f))
@@ -517,40 +498,10 @@ class AiPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         resMax = (lay.height - resView.height()).coerceAtLeast(0f)
         if (resScroller.computeScrollOffset()) resScroll = resScroller.currY.toFloat()
         if (follow) resScroll = resMax
-        // what is being said: the words said so far washed in the accent, the one being said a little stronger
-        var a = 0; var b = 0
-        if (v != null && !v.preparing) {
-            a = laidOut(v.at).coerceAtMost(lay.text.length); b = laidOut(v.at + v.upto).coerceIn(a, lay.text.length)
-            // a long answer scrolls along with the voice, unless a finger holds it
-            if (b > a && !resDragging && resScroller.isFinished) {
-                val line = lay.getLineForOffset(b - 1)
-                val lt = lay.getLineTop(line).toFloat(); val lb = lay.getLineBottom(line).toFloat()
-                if (lb - resScroll > resView.height()) { resScroll = lb - resView.height() + dp(4f); follow = false }
-                else if (lt < resScroll) { resScroll = lt; follow = false }
-            }
-        }
         resScroll = resScroll.coerceIn(0f, resMax)
-        c.save(); c.clipRect(resView); c.translate(resView.left, resView.top - resScroll)
-        if (b > a) {
-            spokenPath.reset(); lay.getSelectionPath(a, b, spokenPath)
-            bg.color = t.accentSoft; c.drawPath(spokenPath, bg)
-            spokenPath.reset(); lay.getSelectionPath(b - 1, b, spokenPath)
-            bg.color = Colors.blend(t.accentSoft, t.accent, 0.35f); c.drawPath(spokenPath, bg)
-        }
-        lay.draw(c); c.restore()
-        // no ticking while it talks: the next frame is when the next character starts (or the mouth moves)
-        var next = if (wait > 0 && running == null) wait else -1L
-        if (v != null && v.nextMs > 0) next = if (next < 0) v.nextMs else minOf(next, v.nextMs)
-        if (next > 0) invalidateIn(next)
+        c.save(); c.clipRect(resView); c.translate(resView.left, resView.top - resScroll); lay.draw(c); c.restore()
+        if (wait > 0 && running == null) invalidateIn(wait)
         return wait == 0L || running != null || !resScroller.isFinished
-    }
-
-    /** Where offset [o] of [chat] ends up in the text laid out ([hanging] adds a line after each turn). */
-    private fun laidOut(o: Int): Int {
-        var n = 0
-        val s = chat
-        for (i in 0 until minOf(o, s.length)) if (s[i] == '\n') n++
-        return o + n
     }
 
     /**
@@ -704,6 +655,6 @@ class AiPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private companion object {
         /** Result buttons, drawn right to left. */
         val BUTTONS = listOf("replace" to "替换", "insert" to "插入", "copy" to "复制", "retry" to "重试")
-        val BUTTON_IDS = setOf("replace", "insert", "copy", "retry", "setup", "custom", "stop", "reply", "clear", "speak")
+        val BUTTON_IDS = setOf("replace", "insert", "copy", "retry", "setup", "custom", "stop", "reply", "clear")
     }
 }

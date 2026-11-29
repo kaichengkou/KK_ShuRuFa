@@ -71,16 +71,12 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
                 sync()
             }
             marks = { s -> ai.marked(s, rewriteBase) }
-            voice = { if (mode == "chat") ai.voiceIn(result) else null }
         }
-        ai.onVoice = { if (strip.visibility == View.VISIBLE) { strip.voiceOn = if (mode == "chat") ai.voiceOn else null; strip.invalidate() } }
         return strip
     }
 
     /** The strip opened: [selection] (if any) is the text, shown right away. */
     fun onOpened(selection: String?) {
-        // 朗读 starts off every time: 小K never speaks up unasked
-        ai.mute()
         mode = nextMode
         nextMode = "translate"
         // what is said to 小K starts empty
@@ -105,7 +101,6 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
 
     fun onClosed() {
         commitWhenReady = false
-        ai.mute()
         service.cancel()
         // a rewrite stops with its strip; 小K goes on answering (the conversation keeps it)
         if (mode == "rewrite") ai.cancel()
@@ -141,7 +136,6 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
         mode = m; custom = false; rewriting = false; rewriteFor = ""
         result = ""; resultFor = ""; answer = ""; status = ""; rewriteBase = null
         if (m == "chat") { host.queryCaret = -1; host.query.setLength(0); fromField = "" }
-        ai.mute()
         strip.switched()
         host.haptics.play(HapticEvent.OPTION)
         sync()
@@ -251,7 +245,6 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
         val q = host.query.toString()
         val st = strip
         st.mode = mode
-        st.voiceOn = null
         st.caret = host.queryCaret
         st.modeItems = modeItems()
         st.optItems = optItems()
@@ -338,7 +331,6 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
                 st.busyText = "${ai.kayName}在想…"
                 st.resultHint = if (aiTarget == null) "先在设置里添加 AI 服务" else "${ai.kayName}的回答会显示在这里"
                 st.result = answer; st.busy = ai.chatBusy && answer.isEmpty(); st.status = status
-                st.voiceOn = ai.voiceOn
                 st.action = when {
                     aiTarget == null -> "setup" to "去设置"
                     answer.isNotEmpty() && !ai.chatBusy -> "insert" to "插入"
@@ -378,7 +370,6 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
             }
             "stop" -> { ai.cancel(); rewriting = false; sync() }
             "all" -> ai.showConversation()
-            "voice" -> { ai.toggleVoice(); sync() }
             "setup" -> host.openSettings("ai")
         }
     }

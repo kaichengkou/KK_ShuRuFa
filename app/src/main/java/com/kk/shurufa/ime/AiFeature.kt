@@ -31,22 +31,16 @@ class AiFeature(private val host: Host, private val kay: Kay) {
         KayVoice(host.context).apply {
             onChange = {
                 failure?.let { failure = null; host.notice(it); setVoice(false) }
-                if (::panel.isInitialized) panel.invalidate()
-                onVoice?.invoke()
+                if (::home.isInitialized) home.invalidate()
             }
         }
     }
     private var voiceMade = false
     /**
-     * 朗读 is on: 小K reads its answer out now, and each new one as it comes. Off each time the
-     * strip or the conversation opens, so it never starts talking out of the blue.
+     * 朗读 on 小K's page: on, what it says in its bubble is said out loud. Off each time the page
+     * opens, so it never starts talking out of the blue.
      */
-    var voiceOn = false; private set
-    /** The voice changed (on, off, a character further): the strip draws again. */
-    var onVoice: (() -> Unit)? = null
-    /** Where the answer being read out starts in the conversation as drawn. */
-    private var speakingAt = 0
-    private var lastAnswerAt = -1
+    private var voiceOn = false
 
     val kayName get() = kay.name
 
@@ -56,6 +50,9 @@ class AiFeature(private val host: Host, private val kay: Kay) {
             theme = host.kbTheme
             onFeedback = { host.haptics.play(HapticEvent.FUNCTION) }
             onPoke = { host.haptics.play(HapticEvent.OPTION) }
+            onVoice = { setVoice(!voiceOn); if (voiceOn) home.voiceTurnedOn() }
+            speak = { words -> if (voiceOn) { voiceMade = true; voice.speak(words) } }
+            voiceAt = { words -> voiceIn(words) }
             onChoose = { id ->
                 when (id) {
                     "setup" -> host.openSettings("ai")
@@ -79,15 +76,10 @@ class AiFeature(private val host: Host, private val kay: Kay) {
                     "clear" -> { forget(); syncChat() }
                     "reply" -> host.openStrip("chat")
                     "stop" -> { cancel(); syncChat() }
-                    "speak" -> toggleVoice()
                     else -> if (b.startsWith("target:")) { prefs.put(Prefs.AI_PROVIDER, b.removePrefix("target:")); syncHeader() }
                 }
             }
             selectGroup(CHAT)
-            voice = {
-                if (!voiceMade) null
-                else this@AiFeature.voice.now()?.let { n -> AiPanel.Voice(speakingAt, n.upto, n.preparing, n.nextMs, n.voiced) }
-            }
         }
         root.addView(home, FrameLayout.LayoutParams(-1, -1))
         root.addView(panel, FrameLayout.LayoutParams(-1, -1))
@@ -241,7 +233,6 @@ class AiFeature(private val host: Host, private val kay: Kay) {
                 val out = r.map { kay.heard(said, it) }
                 out.onFailure { kay.talk += Kay.Turn(true, said); panel.status = it.message ?: "没连上" }
                 syncChat()
-                if (voiceOn && out.isSuccess) speakLast()
                 onDone(out)
                 host.haptics.play(HapticEvent.GESTURE)
             }
@@ -262,11 +253,7 @@ class AiFeature(private val host: Host, private val kay: Kay) {
             sb.append(text)
             if (mine) sb.setSpan(android.text.style.ForegroundColorSpan(host.kbTheme.inkSoft), t0, sb.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
-        lastAnswerAt = -1
-        for (t in kay.talk) {
-            line(if (t.mine) "我" else kay.name, t.text, t.mine)
-            if (!t.mine) lastAnswerAt = sb.length - t.text.length
-        }
+        for (t in kay.talk) line(if (t.mine) "我" else kay.name, t.text, t.mine)
         if (pendingSaid.isNotEmpty()) {
             line("我", pendingSaid, true)
             if (pendingAnswer.isNotEmpty()) line(kay.name, pendingAnswer, false)
@@ -275,32 +262,20 @@ class AiFeature(private val host: Host, private val kay: Kay) {
         panel.chatHasAnswer = kay.talk.any { !it.mine }
     }
 
-    /** The 朗读 key: on, 小K reads its last answer out (and the next ones); off, it is quiet. */
-    fun toggleVoice() { setVoice(!voiceOn); if (voiceOn) speakLast() }
-
-    /** Quiet, and 朗读 off: what every opening of the strip or the conversation starts with. */
+    /** Quiet, and 朗读 off: what every opening of 小K's page starts with. */
     fun mute() = setVoice(false)
 
     private fun setVoice(on: Boolean) {
         voiceOn = on
         if (!on) hush()
-        if (::panel.isInitialized) { panel.voiceOn = on; panel.invalidate() }
-        onVoice?.invoke()
+        if (::home.isInitialized) { home.voiceOn = on; home.invalidate() }
     }
 
-    private fun speakLast() {
-        val say = lastAnswer()
-        if (say.isBlank() || lastAnswerAt < 0) return
-        voiceMade = true
-        speakingAt = lastAnswerAt
-        voice.speak(say)
-    }
-
-    /** Where the voice is in [text] (the strip's answer), or null when it is not saying it. */
-    fun voiceIn(text: String): AiPanel.Voice? {
+    /** Where the voice is in [text] (what the bubble says), or null when it is not saying it. */
+    private fun voiceIn(text: String): KayHome.Voice? {
         if (!voiceMade || voice.text != text) return null
         val n = voice.now() ?: return null
-        return AiPanel.Voice(0, n.upto, n.preparing, n.nextMs, n.voiced)
+        return KayHome.Voice(n.upto, n.preparing, n.nextMs, n.voiced)
     }
 
     /** Quiet: the keyboard goes away, the conversation changes or is cleared. */
