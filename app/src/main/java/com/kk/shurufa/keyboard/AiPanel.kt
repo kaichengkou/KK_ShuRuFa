@@ -59,6 +59,8 @@ class AiPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     class Voice(val at: Int, val upto: Int, val preparing: Boolean, val nextMs: Long, val voiced: Boolean)
     /** Where 小K's voice is, asked at each frame (null: quiet). */
     var voice: (() -> Voice?)? = null
+    /** 朗读 on (the key lit) or off (quiet, the way it opens). */
+    var voiceOn = false
     private val spokenPath = android.graphics.Path()
     /** The kinds of action, in the order they first appear, after 聊天. */
     private val groups get() = (if (chatTab.isNotEmpty()) listOf(chatTab) else emptyList()) + actions.map { it.group }.distinct()
@@ -488,15 +490,12 @@ class AiPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
             drawChip(c, r, "一言", ChipStyle.SOFT, pressed = pressed == "line", textSp = Ui.LABEL)
             hits.add("line", r, slop = dp(5f))
             bx = r.left - dp(6f)
-            // 朗读: 小K reads its last answer out (quiet until asked); while it talks, the same key stops it
-            if (chatHasAnswer || v != null) {
-                r.set(bx - lineH, lineT, bx, lineT + lineH)
-                drawChip(c, r, "", if (v != null) ChipStyle.ACTIVE else ChipStyle.SOFT, pressed = pressed == "speak",
-                    icon = if (v != null && !v.preparing) "stop" else "speaker")
-                hits.add("speak", r, slop = dp(5f))
-                bx = r.left - dp(6f)
-            }
         }
+        // 朗读: off (quiet) each time this opens; on, 小K reads its last answer out, and each new one
+        r.set(bx - lineH, lineT, bx, lineT + lineH)
+        drawChip(c, r, "", if (voiceOn) ChipStyle.ACTIVE else ChipStyle.SOFT, pressed = pressed == "speak", icon = if (voiceOn) "speaker" else "mute")
+        hits.add("speak", r, slop = dp(5f))
+        bx = r.left - dp(6f)
         // IP 属地, small, after the name
         drawPlace(c, nameRight + dp(12f), bx - dp(6f), lineCy, fromLeft = true)
         resView.set(cardL + inner, lineT + lineH + dp(6f), cardR - inner, cardB - dp(10f))

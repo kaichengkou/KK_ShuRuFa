@@ -40,8 +40,8 @@ class KayVoice(context: Context) {
 
     /** Something changed: it started making sound, ended, or failed ([failure]). On the main thread. */
     var onChange: (() -> Unit)? = null
-    /** Why it could not talk the last time, for the panel to say (null: it could). */
-    var failure: String? = null; private set
+    /** Why it could not talk the last time, for the panel to say and then clear (null: it could). */
+    var failure: String? = null
     /** What is being said, null when quiet. */
     var text: String? = null; private set
     val talking get() = text != null

@@ -176,13 +176,18 @@ object Icons {
         moveTo(4f, 9.5f); lineTo(7.5f, 9.5f); lineTo(12f, 5.5f); lineTo(12f, 18.5f); lineTo(7.5f, 14.5f); lineTo(4f, 14.5f); close()
         moveTo(15.5f, 9f); quadTo(17.5f, 12f, 15.5f, 15f); moveTo(18f, 6.5f); quadTo(22f, 12f, 18f, 17.5f)
     }
+    /** The speaker, quiet: a small cross where the sound would be. */
+    private val mute = p {
+        moveTo(4f, 9.5f); lineTo(7.5f, 9.5f); lineTo(12f, 5.5f); lineTo(12f, 18.5f); lineTo(7.5f, 14.5f); lineTo(4f, 14.5f); close()
+        moveTo(15.5f, 9.5f); lineTo(20.5f, 14.5f); moveTo(20.5f, 9.5f); lineTo(15.5f, 14.5f)
+    }
     private val grid = p {
         addRoundRect(RectF(4f, 4f, 10.5f, 10.5f), 2f, 2f, Path.Direction.CW); addRoundRect(RectF(13.5f, 4f, 20f, 10.5f), 2f, 2f, Path.Direction.CW)
         addRoundRect(RectF(4f, 13.5f, 10.5f, 20f), 2f, 2f, Path.Direction.CW); addRoundRect(RectF(13.5f, 13.5f, 20f, 20f), 2f, 2f, Path.Direction.CW)
     }
 
     val all = mapOf(
-        "voice" to mic, "check" to check, "chevron" to chevron, "search" to search, "swap" to swap, "stop" to stop, "moon" to moon, "vibrate" to vibrate, "speaker" to speaker, "grid" to grid,
+        "voice" to mic, "check" to check, "chevron" to chevron, "search" to search, "swap" to swap, "stop" to stop, "moon" to moon, "vibrate" to vibrate, "speaker" to speaker, "mute" to mute, "grid" to grid,
         "select_all" to selectAll, "copy" to copy, "paste" to paste, "cut" to cut, "undo" to undo,
         "home" to lineStart, "end" to lineEnd, "abc" to keyboardIcon,
         "quick" to quick, "close" to close, "up" to up, "down" to down, "pin" to pin,

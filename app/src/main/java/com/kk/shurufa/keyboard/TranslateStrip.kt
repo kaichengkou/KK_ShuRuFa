@@ -53,6 +53,12 @@ class TranslateStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
     var sourceTag = ""
     var resultHint = "译文会显示在这里"
     var busyText = "翻译中…"
+    /** 朗读 in 聊天: on, off (quiet, the way it opens), or null where there is none. */
+    var voiceOn: Boolean? = null
+    /** Where 小K's voice is in [result] (null: quiet). */
+    var voice: (() -> AiPanel.Voice?)? = null
+    private val spokenPath = android.graphics.Path()
+
     /** The answer's button, (id, label), when there is one. */
     var action: Pair<String, String>? = null
 
@@ -178,6 +184,12 @@ class TranslateStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
         r.set(r.left - dp(4f) - ew, hy + dp(2f), r.left - dp(4f), hy + hh - dp(2f))
         drawChip(c, r, engineLabel, if (picking == "engine") ChipStyle.ACTIVE else ChipStyle.SOFT, pressed = pressed == "engine", chevron = true, textSp = Ui.SMALL)
         hits.add("engine", r, slop = dp(4f))
+        voiceOn?.let { on ->
+            // 朗读, beside the engine: a speaker crossed out until it is turned on
+            r.set(r.left - dp(4f) - hh, hy, r.left - dp(4f), hy + hh)
+            drawChip(c, r, "", if (on) ChipStyle.ACTIVE else ChipStyle.GHOST, pressed = pressed == "b:voice", icon = if (on) "speaker" else "mute")
+            hits.add("b:voice", r, slop = dp(4f))
+        }
         val engineLeft = r.left
         var x = cardL + dp(8f)
         val mw = chipWidth(modeLabel, chevron = true, textSp = Ui.LABEL)
@@ -324,7 +336,23 @@ class TranslateStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val stale = !has && busy && res == lastAnswer && lastAnswer.isNotEmpty()
         val rl = resLayout ?: layout(res, textW(width), if (has) t.ink else t.hint, TextUtils.TruncateAt.END, MAX_LINES, medium = (has || stale) && mode == "translate", marked = has).also { resLayout = it }
         val room = innerB - resT
-        c.save(); c.clipRect(innerL, resT, innerR, innerB); c.translate(innerL, resT + ((room - rl.height) / 2).coerceAtLeast(dp(6f))); rl.draw(c); c.restore()
+        c.save(); c.clipRect(innerL, resT, innerR, innerB); c.translate(innerL, resT + ((room - rl.height) / 2).coerceAtLeast(dp(6f)))
+        // the words said so far washed in the accent, the one being said a little stronger
+        val v = if (has) voice?.invoke() else null
+        SharkLife.talking = v != null && v.voiced
+        if (v != null && !v.preparing) {
+            val n = rl.text.length
+            val b = v.upto.coerceIn(0, n)
+            if (b > 0) {
+                spokenPath.reset(); rl.getSelectionPath(0, b, spokenPath)
+                bg.color = t.accentSoft; c.drawPath(spokenPath, bg)
+                spokenPath.reset(); rl.getSelectionPath(b - 1, b, spokenPath)
+                bg.color = Colors.blend(t.accentSoft, t.accent, 0.35f); c.drawPath(spokenPath, bg)
+            }
+        }
+        // no ticking while it talks: drawn again when the next character starts
+        if (v != null && v.nextMs > 0) postInvalidateDelayed(v.nextMs)
+        rl.draw(c); c.restore()
         action?.let { (id, label) ->
             val w = chipWidth(label, textSp = Ui.LABEL)
             val top = resT + ((room - btnH) / 2).coerceAtMost(dp(30f))
