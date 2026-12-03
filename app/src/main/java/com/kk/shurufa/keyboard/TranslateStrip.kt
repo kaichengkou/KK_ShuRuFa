@@ -258,8 +258,8 @@ class TranslateStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
         chipMax = maxOf(0f, x - gap - right)
         chipScroll = chipScroll.coerceIn(0f, chipMax)
         // a soft edge where more lies beyond
-        if (chipScroll < chipMax - 1f) { bg.shader = android.graphics.LinearGradient(right - dp(24f), 0f, right + dp(4f), 0f, Colors.alpha(theme.surface, 0), theme.surface, android.graphics.Shader.TileMode.CLAMP); c.drawRect(right - dp(24f), top, right + dp(4f), top + h, bg); bg.shader = null }
-        if (chipScroll > 1f) { bg.shader = android.graphics.LinearGradient(l - dp(4f), 0f, l + dp(20f), 0f, theme.surface, Colors.alpha(theme.surface, 0), android.graphics.Shader.TileMode.CLAMP); c.drawRect(l - dp(4f), top, l + dp(20f), top + h, bg); bg.shader = null }
+        if (chipScroll < chipMax - 1f) drawFade(c, android.graphics.LinearGradient(right - dp(24f), 0f, right + dp(4f), 0f, Colors.alpha(theme.surface, 0), theme.surface, android.graphics.Shader.TileMode.CLAMP), right - dp(24f), top, right + dp(4f), top + h)
+        if (chipScroll > 1f) drawFade(c, android.graphics.LinearGradient(l - dp(4f), 0f, l + dp(20f), 0f, theme.surface, Colors.alpha(theme.surface, 0), android.graphics.Shader.TileMode.CLAMP), l - dp(4f), top, l + dp(20f), top + h)
     }
 
     private fun drawText(c: Canvas, innerL: Float, innerT: Float, innerR: Float, inputH: Float, btnH: Float) {

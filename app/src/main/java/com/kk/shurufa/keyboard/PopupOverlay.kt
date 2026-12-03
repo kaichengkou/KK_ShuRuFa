@@ -433,8 +433,38 @@ class PopupOverlay(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 text.color = when { on -> theme.onAccent; o.text == "§cancel" -> theme.inkSoft; else -> theme.ink }
                 text.alpha = alpha
                 drawText(c, o.label, rect.centerX(), rect.centerY(), text)
+                if (hasHalfTwin(o.label)) emBox(c, rect.centerX(), rect.centerY(), text)
             }
         }
         c.restore()
+    }
+
+    /**
+     * Whether [label] is a full-width form (？！：（ …) whose half-width twin is among the same
+     * options: drawn alike, the two would be told apart only by where they sit in their box.
+     */
+    private fun hasHalfTwin(label: String): Boolean {
+        if (label.length != 1 || label[0] !in '！'..'～') return false
+        val half = label[0] - 0xFEE0
+        for (row in rows) for (o in row) if (o.label.length == 1 && o.label[0] == half) return true
+        return false
+    }
+
+    private val box = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
+
+    /**
+     * 全角: the corners of the character's square (its 字身, as type specimens mark it) around a
+     * full-width form, faint, so ？ beside ? shows it takes a whole square.
+     */
+    private fun emBox(c: Canvas, cx: Float, cy: Float, p: Paint) {
+        val h = p.textSize * 0.5f
+        val k = p.textSize * 0.16f
+        box.color = p.color; box.alpha = p.alpha * 2 / 5
+        box.strokeWidth = dp(1f)
+        val l = cx - h; val r = cx + h; val t = cy - h; val b = cy + h
+        c.drawLine(l, t + k, l, t, box); c.drawLine(l, t, l + k, t, box)
+        c.drawLine(r - k, t, r, t, box); c.drawLine(r, t, r, t + k, box)
+        c.drawLine(l, b - k, l, b, box); c.drawLine(l, b, l + k, b, box)
+        c.drawLine(r - k, b, r, b, box); c.drawLine(r, b, r, b - k, box)
     }
 }

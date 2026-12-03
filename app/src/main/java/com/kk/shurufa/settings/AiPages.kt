@@ -153,7 +153,7 @@ private fun KayGroups(prefs: Prefs) {
                 modifier = Modifier.width(150.dp), shape = RoundedCornerShape(14.dp), placeholder = { Text("小K") })
         }
         Note("住在键盘里的小鲨鱼，今天是它出生的第 ${kay.age()} 天。工具栏上那个会眨眼的就是它：点一下打开它，长按摸摸头。")
-        Choice(prefs, Prefs.KAY_ICON, "工具栏上的图标", listOf("shark" to "小鲨鱼", "shark_fin" to "鱼鳍", "ai" to "小星星"))
+        Choice(prefs, Prefs.KAY_ICON, "工具栏上的图标", listOf("kay" to "小K", "shark" to "线描鲨鱼", "shark_fin" to "鱼鳍", "ai" to "小星星"))
         Toggle(prefs, Prefs.KAY_SPACE, "空格键上也有它", "在语言名字旁边，打字时也看得见。它想干嘛就干嘛：东张西望、啃一口语言名、唱歌、敲电脑……说的话在名字底下一行浅灰小字。不碰按键，不影响打字", true)
         Toggle(prefs, Prefs.KAY_GREET, "每天打个招呼", "每天第一次在空白输入框里打开键盘时，在工具栏说一句话。点「已阅」、按任何键或点别处就消失", true)
         Toggle(prefs, Prefs.KAY_AI_GREET, "这句话让 AI 来写", "每天傍晚请 AI 写好第二天的那一句（一天一次，只发日期、节日、节气和字数，不发你写的内容）。没有 AI 服务时用它自己的话", true)

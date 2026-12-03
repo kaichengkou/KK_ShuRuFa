@@ -12,7 +12,7 @@ import kotlin.math.min
 
 /**
  * 快捷面板: everything on one page, in the order it is reached for. Switches first, as chips that
- * fill with the accent when on (the chip is the state); then rows of things to insert or open,
+ * take the accent's tint when on (the chip is the state); then rows of things to insert or open,
  * each row named at its start; links to the settings last, small. No pages to swipe through.
  */
 @SuppressLint("ViewConstructor")
@@ -155,11 +155,13 @@ class QuickPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val pv = pressOf(tile.id)
         val rad = min(rr.height() / 2, dp(14f))
         rr.inset(pv * dp(1f), pv * dp(1f))
+        // on is a state, so it takes the accent's tint, as a selected tab or tool does; the solid
+        // accent is kept for the one thing a tap does (回车), and four of them here would shout
         val off = Colors.blend(t.soft, t.softPressed, pv)
-        val lit = Colors.blend(t.accent, t.accentPressed, pv)
+        val lit = Colors.blend(t.accentSoft, t.accent, 0.25f * pv)
         bg.color = Colors.fade(Colors.blend(off, lit, on), alpha)
         c.drawRoundRect(rr, rad, rad, bg)
-        val ink = Colors.fade(Colors.blend(t.ink, t.onAccent, on), alpha)
+        val ink = Colors.fade(Colors.blend(t.ink, t.accent, on), alpha)
         val glyph = glyphOf(tile.id)
         val gx = rr.left + dp(18f)
         if (glyph != null) drawGlyph(c, glyph, gx, rr.centerY(), dp(16f), ink, filled = glyph == "ai" && on > 0.5f)
@@ -231,9 +233,12 @@ class QuickPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     companion object {
-        /** Tile id → an icon name, or a short text glyph. */
+        /**
+         * Tile id → an icon name, or a short text glyph. A glyph shows what the switch does rather
+         * than its name again: 體 (体 as 繁体 writes it) before 繁体, ā before 拼音模式.
+         */
         val GLYPHS = mapOf(
-            "trad" to "繁", "emoji" to "emoji", "predict" to "ai", "correct" to "check", "pinyin" to "ā", "stress" to "á",
+            "trad" to "體", "emoji" to "emoji", "predict" to "ai", "correct" to "check", "pinyin" to "ā", "stress" to "á",
             "theme" to "moon", "vibrate" to "vibrate", "sound" to "speaker",
             "ai" to "ai", "mic" to "mic", "translate" to "translate", "cursor" to "cursor", "clipboard" to "clipboard",
             "symbols" to "§", "math" to "π", "undo" to "undo", "emoji_panel" to "emoji",

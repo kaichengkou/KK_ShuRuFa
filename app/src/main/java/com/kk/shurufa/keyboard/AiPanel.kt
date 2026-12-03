@@ -438,12 +438,12 @@ class AiPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
             if (resFadeAt != resView.top) { resFadeTop = null; resFadeBottom = null; resFadeAt = resView.top }
             val clear = Colors.alpha(t.surface, 0)
             if (resScroll > 1f) {
-                bg.shader = resFadeTop ?: LinearGradient(0f, resView.top, 0f, resView.top + fade, t.surface, clear, Shader.TileMode.CLAMP).also { resFadeTop = it }
-                c.drawRect(resView.left, resView.top, resView.right, resView.top + fade, bg); bg.shader = null
+                val sh = resFadeTop ?: LinearGradient(0f, resView.top, 0f, resView.top + fade, t.surface, clear, Shader.TileMode.CLAMP).also { resFadeTop = it }
+                drawFade(c, sh, resView.left, resView.top, resView.right, resView.top + fade)
             }
             if (resScroll < resMax - 1f) {
-                bg.shader = resFadeBottom ?: LinearGradient(0f, resView.bottom - fade, 0f, resView.bottom, clear, t.surface, Shader.TileMode.CLAMP).also { resFadeBottom = it }
-                c.drawRect(resView.left, resView.bottom - fade, resView.right, resView.bottom, bg); bg.shader = null
+                val sh = resFadeBottom ?: LinearGradient(0f, resView.bottom - fade, 0f, resView.bottom, clear, t.surface, Shader.TileMode.CLAMP).also { resFadeBottom = it }
+                drawFade(c, sh, resView.left, resView.bottom - fade, resView.right, resView.bottom)
             }
             val h = (resView.height() * resView.height() / lay.height).coerceAtLeast(dp(16f))
             val y = resView.top + (resView.height() - h) * (resScroll / resMax)

@@ -202,6 +202,8 @@ object Icons {
      * instead of the path, so the GPU's path cache keeps every icon from frame to frame.
      */
     fun draw(c: Canvas, name: String, cx: Float, cy: Float, size: Float, paint: Paint, filled: Boolean = false, t: Float = 1f): Boolean {
+        // 小K itself, in pixels: not a path, so that it stays in whole pixels
+        if (name == KAY) { Shark.icon(c, cx, cy, size, paint, t); return true }
         val src = all[name] ?: return false
         val s = size / 24f
         val oldStyle = paint.style
@@ -232,7 +234,10 @@ object Icons {
     /** The icons that play a motion of their own after a tap (the others are drawn still). */
     private val MOTIONS = setOf("emoji", "translate", "clipboard", "cursor", "shark", "shark_fin", "ai", "mic", "voice",
         "quick", "grid", "backspace", "enter", "shift", "language", "undo", "settings")
-    fun hasTapMotion(name: String) = name in MOTIONS && all.containsKey(name)
+    fun hasTapMotion(name: String) = name == KAY || name in MOTIONS && all.containsKey(name)
+
+    /** 小K's own icon, drawn by [Shark.icon]. */
+    const val KAY = "kay"
 
     /** Draws [name] mid-motion (canvas already in the 24-unit grid). False: no motion of its own. */
     private fun tapMotion(c: Canvas, name: String, src: Path, paint: Paint, t: Float): Boolean {

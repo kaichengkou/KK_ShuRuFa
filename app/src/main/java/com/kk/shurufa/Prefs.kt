@@ -206,8 +206,8 @@ class Prefs(context: Context) {
     val kayBaseActions: String? get() = if (sp.contains(KAY_BASE_ACTIONS)) sp.getString(KAY_BASE_ACTIONS, "") else null
     /** 改写: the person's own ways of rewriting, one instruction a line. */
     val kayCustomActions get() = s(KAY_CUSTOM_ACTIONS, "").lines().map { it.trim() }.filter { it.isNotEmpty() }
-    /** 小K's button on the toolbar: "shark", "shark_fin" or "ai" (the spark of before). */
-    val kayIcon get() = s(KAY_ICON, "shark").takeIf { it in setOf("shark", "shark_fin", "ai") } ?: "shark"
+    /** 小K's button on the toolbar: "kay" (小K itself, in pixels), "shark", "shark_fin" or "ai" (the spark of before). */
+    val kayIcon get() = s(KAY_ICON, "kay").takeIf { it in setOf("kay", "shark", "shark_fin", "ai") } ?: "kay"
     /** The shark's pace: how often it acts, the share of long acts, its speed, how often it speaks and for how long, the size of its words. */
     fun kayTune() = com.kk.shurufa.keyboard.SharkLife.Tune(
         sp.getInt(KAY_ACT_EVERY, 8), sp.getInt(KAY_LONG_SHARE, 35), sp.getInt(KAY_SPEED, 70),

@@ -18,7 +18,7 @@ import java.io.File
 @Config(sdk = [35])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class IconMotionTest {
-    private val names = listOf("emoji", "translate", "clipboard", "cursor", "ai", "mic", "quick", "settings", "undo", "backspace", "enter", "shift", "language")
+    private val names = listOf(Icons.KAY, "emoji", "translate", "clipboard", "cursor", "ai", "mic", "quick", "settings", "undo", "backspace", "enter", "shift", "language")
     private val times = listOf(0f, 0.1f, 0.2f, 0.3f, 0.45f, 0.6f, 0.8f, 0.95f, 1f)
 
     private fun frame(name: String, t: Float, cell: Int): IntArray {

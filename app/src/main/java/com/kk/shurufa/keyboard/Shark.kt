@@ -86,6 +86,46 @@ object Shark {
     fun cellFor(size: Float) = maxOf(1f, kotlin.math.floor(size / 13f))
 
     /**
+     * 小K as a toolbar icon: the same 14 × 13 pixels in the one color of the icons around it, the
+     * belly left open and the eyes cut out of the head, so the door to 小K is 小K and not a drawing
+     * of some other fish. As wide as the other icons' ink, its edges on device pixels so it stays
+     * as crisp as the sprite; [t] (0 → 1 after a tap) is a hop of one pixel and a blink, moves
+     * made of whole pixels like its others.
+     */
+    fun icon(c: Canvas, cx: Float, cy: Float, size: Float, paint: Paint, t: Float = 1f) {
+        val cell = size * 0.8f / 14f
+        val moving = t >= 0f && t < 1f
+        val hop = if (moving && t in 0.06f..0.4f) 1 else 0
+        val blink = moving && t in 0.5f..0.74f
+        val left = cx - cell * 7f
+        val top = cy - cell * (6.5f + hop)
+        fun ex(x: Int) = kotlin.math.round(left + x * cell)
+        fun ey(y: Int) = kotlin.math.round(top + y * cell)
+        val style = paint.style
+        paint.style = Paint.Style.FILL
+        for (y in SPRITE.indices) {
+            val line = SPRITE[y]
+            var run = -1
+            for (x in 0..line.length) {
+                val ink = x < line.length && (line[x] == 'H' || line[x] == 'h') && !iconEye(x, y, blink) || iconMouth(x, y)
+                if (ink && run < 0) run = x
+                if (!ink && run >= 0) {
+                    c.drawRect(ex(run), ey(y), ex(x), ey(y + 1), paint)
+                    run = -1
+                }
+            }
+        }
+        paint.style = style
+    }
+
+    /** The eyes, cut out of the head: (・ω・) open, a line shut. */
+    private fun iconEye(x: Int, y: Int, shut: Boolean) =
+        if (shut) y == 5 && (x in 3..5 || x in 8..10) else (y == 4 || y == 5) && (x == 4 || x == 9)
+
+    /** The ω of the mouth, on the open belly. */
+    private fun iconMouth(x: Int, y: Int) = (y == 8 && (x == 5 || x == 8)) || (y == 9 && (x == 6 || x == 7))
+
+    /**
      * Draws [pose] centred at ([cx], [cy]) at most [size] tall (in whole pixels, so it stays crisp),
      * [alpha] for fading with what it sits on; [wear] is what it has on today.
      */

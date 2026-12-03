@@ -433,7 +433,17 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         } else fl[Dir.UP]?.let {
             val h = hintLabel(it.label)
             val top = rect.top + dp(4f) + hintPaint.textSize * 0.5f
-            if (h.codePointCount(0, h.length) == 1 && !h[0].isLetterOrDigit()) {
+            if (it.label == "——") {
+                // 破折号: one unbroken stroke, clearly longer than a dash would be
+                val right = rect.right - dp(6f)
+                CjkMarks.dash(c, right - hintPaint.textSize * 1.3f, right, top, hintPaint)
+            } else if (h == "_") {
+                // an underscore is where it sits: under the line. Centered like the others it
+                // would be one more dash (f and h, or c and v, showed two)
+                hintPaint.getTextBounds(h, 0, h.length, bounds)
+                val x = rect.right - max(bounds.width().toFloat(), hintPaint.textSize * 0.45f) / 2 - dp(6f)
+                c.drawText(h, x + hintPaint.measureText(h) / 2 - bounds.exactCenterX(), baselineFor(top, hintPaint), hintPaint)
+            } else if (h.codePointCount(0, h.length) == 1 && !h[0].isLetterOrDigit()) {
                 // punctuation: center the ink, not the glyph box (、 and ， sit low in theirs)
                 hintPaint.getTextBounds(h, 0, h.length, bounds)
                 val ink = max(bounds.width().toFloat(), hintPaint.textSize * 0.45f)

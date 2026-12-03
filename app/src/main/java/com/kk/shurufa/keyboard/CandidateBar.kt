@@ -528,13 +528,13 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val fw = dp(18f)
         val clipR = width - endW
         if (scrollX0 > 1f) {
-            bg.shader = edgeL ?: LinearGradient(0f, 0f, fw, 0f, theme.background, Colors.alpha(theme.background, 0), Shader.TileMode.CLAMP).also { edgeL = it }
-            c.drawRect(0f, top, fw, height.toFloat(), bg); bg.shader = null
+            val sh = edgeL ?: LinearGradient(0f, 0f, fw, 0f, theme.background, Colors.alpha(theme.background, 0), Shader.TileMode.CLAMP).also { edgeL = it }
+            drawFade(c, sh, 0f, top, fw, height.toFloat())
         }
         if (scrollX0 < scrollMax - 1f) {
             if (edgeAt != clipR) { edgeR = null; edgeAt = clipR }
-            bg.shader = edgeR ?: LinearGradient(clipR - fw, 0f, clipR, 0f, Colors.alpha(theme.background, 0), theme.background, Shader.TileMode.CLAMP).also { edgeR = it }
-            c.drawRect(clipR - fw, top, clipR, height.toFloat(), bg); bg.shader = null
+            val sh = edgeR ?: LinearGradient(clipR - fw, 0f, clipR, 0f, Colors.alpha(theme.background, 0), theme.background, Shader.TileMode.CLAMP).also { edgeR = it }
+            drawFade(c, sh, clipR - fw, top, clipR, height.toFloat())
         }
         val ex = width - endW / 2
         ip.color = Colors.fade(theme.inkSoft, a)
@@ -643,8 +643,9 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private val fmtPos = Tween(0f)
 
     /**
-     * A two-way switch whose highlight slides between the options. [strong] fills it with the
-     * accent (the main mode), otherwise a light tint (a secondary setting).
+     * A two-way switch whose highlight slides between the options: the tint of a selection, never
+     * the solid accent, which is for the thing a tap does (回车, = 结果). [strong]: the main mode,
+     * in larger type.
      */
     private fun segmented(c: Canvas, box: RectF, names: Array<String>, pos: Tween, strong: Boolean, id: String, a: Float) {
         bg.color = Colors.fade(theme.soft, a)
@@ -652,12 +653,12 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val w = box.width() / names.size
         val p = pos.value
         val hl = tmp.apply { set(box.left + p * w + dp(3f), box.top + dp(3f), box.left + (p + 1) * w - dp(3f), box.bottom - dp(3f)) }
-        bg.color = Colors.fade(if (strong) theme.accent else theme.accentSoft, a)
+        bg.color = Colors.fade(theme.accentSoft, a)
         c.drawRoundRect(hl, hl.height() / 2, hl.height() / 2, bg)
         tp.textAlign = Paint.Align.CENTER
         names.forEachIndexed { i, name ->
             val near = (1f - abs(p - i)).coerceIn(0f, 1f)
-            tp.color = Colors.fade(Colors.blend(theme.inkSoft, if (strong) theme.onAccent else theme.accent, near), a)
+            tp.color = Colors.fade(Colors.blend(theme.inkSoft, theme.accent, near), a)
             tp.textSize = sp(if (strong) Ui.BODY else Ui.SMALL)
             tp.typeface = if (near > 0.5f) Ui.medium else Ui.regular
             val l = box.left + i * w

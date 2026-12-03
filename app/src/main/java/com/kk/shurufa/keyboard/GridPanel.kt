@@ -198,16 +198,13 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val above = (scrollPos / h).coerceIn(0f, 1f)
         val below = ((maxScroll - scrollPos) / h).coerceIn(0f, 1f)
         if (above > 0f) {
-            bg.shader = fadeTop ?: LinearGradient(0f, top, 0f, top + h, t.background, Colors.alpha(t.background, 0), Shader.TileMode.CLAMP).also { fadeTop = it }
-            bg.alpha = (255 * above).toInt()
-            c.drawRect(0f, top, w, top + h, bg)
+            val sh = fadeTop ?: LinearGradient(0f, top, 0f, top + h, t.background, Colors.alpha(t.background, 0), Shader.TileMode.CLAMP).also { fadeTop = it }
+            drawFade(c, sh, 0f, top, w, top + h, above)
         }
         if (below > 0f) {
-            bg.shader = fadeBottom ?: LinearGradient(0f, height - h, 0f, height.toFloat(), Colors.alpha(t.background, 0), t.background, Shader.TileMode.CLAMP).also { fadeBottom = it }
-            bg.alpha = (255 * below).toInt()
-            c.drawRect(0f, height - h, w, height.toFloat(), bg)
+            val sh = fadeBottom ?: LinearGradient(0f, height - h, 0f, height.toFloat(), Colors.alpha(t.background, 0), t.background, Shader.TileMode.CLAMP).also { fadeBottom = it }
+            drawFade(c, sh, 0f, height - h, w, height.toFloat(), below)
         }
-        bg.shader = null; bg.alpha = 255
     }
 
     /** A thin bar at the right edge saying where in the list the view is (drawn only, never touched). */
@@ -357,9 +354,11 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
             bg.color = theme.soft
             c.drawRoundRect(r.left + dp(3f), r.top + dp(3f), r.right - dp(3f), r.bottom - dp(3f), rad, rad, bg)
         }
-        // words in a row are parted by a short hairline, not boxed
+        // words in a row are parted by a short hairline, not boxed: between two words, so none
+        // after the last of a row (or of the list) stands parting a word from nothing
         bg.color = Colors.fade(theme.divider, a)
-        if (r.right < width - 1) c.drawRect(r.right - dp(0.7f), r.top + dp(16f), r.right, r.bottom - dp(16f), bg)
+        val next = cells.getOrNull(i + 1)
+        if (next != null && i + 1 < items.size && next.top == r.top) c.drawRect(r.right - dp(0.7f), r.top + dp(16f), r.right, r.bottom - dp(16f), bg)
         val note = notes.getOrNull(i).orEmpty()
         val color = if (highlightFirst && i == 0) theme.accent else theme.ink
         if (note.isNotEmpty()) {

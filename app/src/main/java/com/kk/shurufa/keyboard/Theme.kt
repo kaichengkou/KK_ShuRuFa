@@ -7,10 +7,13 @@ import android.os.Build
 import com.kk.shurufa.Prefs
 
 /**
- * KK design language. Three levels of emphasis:
+ * KK design language. Four levels of emphasis:
  *  - solid keys (letters, digits, space): the things you type, on an opaque surface;
  *  - soft keys (functions, symbols, mode switches): translucent ink over the background;
- *  - the action key (enter) and selections: filled with the accent color.
+ *  - states (a selected tab, tool or mode, a switch that is on): the accent's tint, [accentSoft],
+ *    with the accent as ink;
+ *  - the one thing a tap does now (回车, the option under the finger, = 结果, 选择中): filled
+ *    with the accent. One to a screen, so it is always the one the eye goes to.
  * Every panel, chip, card and menu reuses these same fills, so nothing introduces a color
  * of its own.
  */

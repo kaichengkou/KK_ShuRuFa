@@ -196,9 +196,7 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val clear = Colors.alpha(theme.background, 0)
         val shader = if (left) fadeL ?: LinearGradient(l, 0f, r, 0f, theme.background, clear, Shader.TileMode.CLAMP).also { fadeL = it }
             else fadeR ?: LinearGradient(l, 0f, r, 0f, clear, theme.background, Shader.TileMode.CLAMP).also { fadeR = it }
-        bg.shader = shader
-        c.drawRect(l, titleH, r, height.toFloat(), bg)
-        bg.shader = null
+        drawFade(c, shader, l, titleH, r, height.toFloat())
     }
 
     private val imgMatrix = android.graphics.Matrix()

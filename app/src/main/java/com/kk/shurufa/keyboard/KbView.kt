@@ -61,10 +61,27 @@ abstract class KbView(context: Context, protected val prefs: Prefs) : View(conte
     // ---- text ----
     private val fm = Paint.FontMetrics()
 
-    /** Draws [s] so that its glyphs are centered on [cy]; x follows the paint's alignment. */
+    /**
+     * Draws [s] so that its glyphs are centered on [cy]; x follows the paint's alignment.
+     * 破折号 and 省略号 standing alone are drawn as Chinese type has them ([CjkMarks]).
+     */
     protected fun drawText(c: Canvas, s: CharSequence, x: Float, cy: Float, p: Paint) {
+        if (CjkMarks.draw(c, s, x, cy, p)) return
         p.getFontMetrics(fm)
         c.drawText(s, 0, s.length, x, cy - (fm.ascent + fm.descent) / 2, p)
+    }
+
+    // ---- edges ----
+    private val fadePaint = Paint()
+
+    /**
+     * Lays [shader] (a gradient into the color behind) over [l, t, r, b] at [alpha]. A paint of
+     * its own: the alpha of whatever was drawn before (a hairline at 7%) never weakens a fade.
+     */
+    protected fun drawFade(c: Canvas, shader: android.graphics.Shader, l: Float, t: Float, r: Float, b: Float, alpha: Float = 1f) {
+        fadePaint.shader = shader
+        fadePaint.alpha = (255 * alpha.coerceIn(0f, 1f)).toInt()
+        c.drawRect(l, t, r, b, fadePaint)
     }
 
     /** The baseline that centers text of [p] on [cy]. */
