@@ -56,13 +56,14 @@ class PopupOverlay(context: Context, prefs: Prefs) : KbView(context, prefs) {
         } else if (!wasVisible) {
             pvOld = null
             pvSwap.set(1f)
-            pvAlpha.set(0f)
-            pvScale.snap(0.82f)
+            // whole and opaque on the first frame, so the letter can be read at once; only its last
+            // bit of growth is left to the spring
+            pvScale.snap(0.9f)
         }
         pvRect.set(r)
         pvLabel = label
         pvDir = dir
-        pvAlpha.animateTo(1f, dur(70), Motion.ENTER)
+        pvAlpha.set(1f)
         pvScale.enabled = Motion.on(prefs)
         pvScale.animateTo(1f)
         invalidate()

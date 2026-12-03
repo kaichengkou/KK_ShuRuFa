@@ -56,46 +56,136 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
     /** 选择模式 of the edit panel: caret moves extend the selection. */
     var selectMode = false
 
-    fun onSelection(start: Int, end: Int) {
-        // steps of the space-key trackpad come faster than the app reports them: the report of an
-        // earlier step must not take the caret back from where the later ones already put it
-        if (stepsAhead.isNotEmpty()) {
-            if (start == end && end == stepsAhead.first()) { stepsAhead.removeFirst(); if (stepsAhead.isNotEmpty()) return }
-            else stepsAhead.clear()
+    /**
+     * The app says where its selection is now, and where it was ([oldStart], [oldEnd]; -1 when
+     * not said). The keyboard's own edits and the space-key trackpad's steps come faster than the
+     * app reports them: the report of an earlier one must not take the caret back from where the
+     * later ones already put it. A report that goes from where the keyboard's edits started to where
+     * one of them put the caret confirms what it knows of the field (several edits can come in one
+     * report); any other means the field moved on its own (a tap, the app's own change), and what
+     * was known of it is read again. Returns whether the report was of the keyboard's own edits.
+     */
+    fun onSelection(start: Int, end: Int, oldStart: Int = -1, oldEnd: Int = -1): Boolean {
+        if (ahead.isNotEmpty() && start == end && oldStart == oldEnd && oldStart == aheadFrom) {
+            val i = ahead.indexOf(end)
+            if (i >= 0) {
+                repeat(i + 1) { aheadFrom = ahead.removeFirst() }
+                reporting = true; aheadSince = SystemClock.uptimeMillis()
+                if (ahead.isNotEmpty()) return true
+                selStart = start; selEnd = end; caretStale = false
+                if (known == Known.EXPECTED) known = Known.READ
+                return true
+            }
         }
+        ahead.clear()
         selStart = start; selEnd = end; beforeCache = null; caretStale = false
+        return false
     }
-    /** Where [nearCaretStep] put the caret, in order, not yet reported back by the app. */
-    private val stepsAhead = ArrayDeque<Int>()
+    /** Where the keyboard's own edits and steps put the caret, in order, not yet reported back by the app. */
+    private val ahead = ArrayDeque<Int>()
+    /** Where the caret was before the first of [ahead]: what the app's report of it says it came from. */
+    private var aheadFrom = -1
+    /** When the app last confirmed one of [ahead] (or the first of them was made). */
+    private var aheadSince = 0L
+    /** This field's app reports where its caret goes (some never do): what the keyboard works out can be trusted. */
+    private var reporting = false
     /** The field changed (or a key went to it) since the app last said where the caret is. */
     private var caretStale = false
+
+    /** Where the caret is, as far as the keyboard knows (a caret, no selection); -1 when it does not. */
+    private fun caretNow() = if (!caretStale && selStart == selEnd) selEnd else -1
+
+    /** The keyboard's own edit or step moved the caret [from] → [to]: known now, the app's report of it awaited. */
+    private fun expect(from: Int, to: Int) {
+        if (ahead.size >= MAX_AHEAD) {
+            // the app is not saying where its caret goes: nothing of the field is taken as known
+            ahead.clear(); beforeCache = null; caretStale = true
+            return
+        }
+        if (ahead.isEmpty()) { aheadFrom = from; aheadSince = SystemClock.uptimeMillis() }
+        ahead.addLast(to)
+        selStart = to; selEnd = to; caretStale = false
+    }
 
     /** Drops the selection to a caret at its end. */
     fun collapseSelection() { dirty(); ic?.setSelection(selEnd, selEnd) }
 
-    /** A new field: nothing to undo, nothing selected on purpose. */
-    fun reset() { dirty(); history.clear(); selectMode = false; charLog.clear(); deletedRun.clear() }
+    /** A new field: nothing to undo, nothing selected on purpose, nothing known of how its app reports. */
+    fun reset() {
+        dirty(); ahead.clear(); reporting = false
+        history.clear(); selectMode = false; charLog.clear(); deletedRun.clear()
+    }
 
     /**
-     * The text before the caret. Each read is a call into the app (a round trip to another
-     * process), and one key asks several times; what was read is kept until the keyboard changes
-     * the field or the selection moves.
+     * The text before the caret. Each read is a call into the app that waits for the app's main
+     * thread, which right after a key is busy showing it: reading on every key is what makes typing
+     * lag in a heavy app. So what was read is kept, and the keyboard's own edits are added to it
+     * (see [known]); the field is read again only when it may have changed in a way not seen.
      */
     fun textBefore(n: Int): String {
         if (n <= 0) return ""
         val c = beforeCache
         if (c != null && (n <= beforeAsked || c.length < beforeAsked)) return if (c.length <= n) c else c.substring(c.length - n)
-        // one read serves every later one of the same key (the longest are 云联想's 80 characters)
-        val ask = maxOf(n, 128)
-        val t = ic?.getTextBeforeCursor(ask, 0)?.toString() ?: return ""
-        beforeCache = t; beforeAsked = ask
+        val t = read(n) ?: return ""
         return if (t.length <= n) t else t.substring(t.length - n)
     }
+
+    /** Reads the text before the caret and keeps it; null when the editor does not say. */
+    private fun read(n: Int): String? {
+        // one read serves every later one (the longest are 云联想's 80 characters)
+        val ask = maxOf(n, 128)
+        val t = ic?.getTextBeforeCursor(ask, 0)?.toString() ?: return null
+        beforeCache = t; beforeAsked = ask; known = Known.READ
+        return t
+    }
+
+    /**
+     * The last [beforeAsked] characters before the caret (all of them when there are fewer), as
+     * known; null when the field must be read.
+     */
     private var beforeCache: String? = null
     private var beforeAsked = 0
+
+    /** How [beforeCache] came to be known, which decides whether it outlasts the key. */
+    private enum class Known {
+        /** Read from the field, or worked out and then confirmed by the app: any change since is reported. */
+        READ,
+        /** Worked out from the keyboard's own edits, their reports awaited ([ahead]). */
+        EXPECTED,
+        /** Worked out where the caret was not known, so no report can confirm it: good for this key only. */
+        THIS_KEY,
+    }
+    private var known = Known.READ
+
+    /**
+     * A key begins. What was known of the field serves it, unless it may be out of date: worked
+     * out without a report to confirm it, or in an app that has not confirmed the keyboard's edits
+     * (it never reports, or has fallen behind: a field that turned a character down says nothing).
+     */
+    fun nextKey() {
+        val keep = when (known) {
+            Known.READ -> true
+            Known.EXPECTED -> reporting && ahead.isNotEmpty() && SystemClock.uptimeMillis() - aheadSince <= UNCONFIRMED_MS
+            Known.THIS_KEY -> false
+        }
+        if (!keep) beforeCache = null
+    }
+
+    /** What the keyboard knew of the field before an edit, and where the caret was: see [learned]. */
+    private fun knownBefore(): String? = beforeCache?.takeIf { !composingShown }
+
+    /**
+     * After an edit at [at] (-1: not known) that left [text] before the caret ([asked] as in
+     * [beforeAsked]) and the caret at [caret]: kept as known, to be confirmed by the app.
+     */
+    private fun learned(text: String?, asked: Int, at: Int, caret: Int) {
+        if (text != null) { beforeCache = text; beforeAsked = asked }
+        if (at >= 0) { expect(at, caret); known = Known.EXPECTED } else known = Known.THIS_KEY
+    }
+
     /** Read now, not kept: for reads in the middle of a change (what was read would be stale right after). */
     private fun raw(n: Int) = ic?.getTextBeforeCursor(n, 0)?.toString().orEmpty()
-    /** The field is about to change (or did): what was read of it is read again. */
+    /** The field is about to change (or did) in a way the keyboard does not work out: it is read again. */
     fun dirty() { beforeCache = null; caretStale = true }
     fun textAfter(n: Int) = ic?.getTextAfterCursor(n, 0)?.toString().orEmpty()
     fun selectedText(): String? = ic?.getSelectedText(0)?.toString()
@@ -128,10 +218,11 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
      * went in before and after the caret, or null when nothing did.
      */
     fun commit(text: String, pairable: Boolean = true, syllables: List<String>? = null, source: TypingStats.Source = TypingStats.Source.TYPED): Pair<String, String>? {
-        // what was read before this key, if anything: with the text added it is what the field
-        // holds before the caret after it (unless pinyin was shown in the field, which goes)
-        val known = beforeCache?.takeIf { !composingShown }
-        val knownAsked = beforeAsked
+        // what was known before, if anything: with the text added it is what the field holds
+        // before the caret after it (unless pinyin was shown in the field, which goes)
+        val had = knownBefore()
+        val hadAsked = beforeAsked
+        val at = if (composingShown) -1 else caretNow()
         dirty()
         val ic = ic ?: return null
         logChars(text.replace("‸", ""), syllables)
@@ -155,7 +246,7 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
         if (idx < 0 || idx >= clean.length) {
             ic.commitText(clean, 1)
             composingShown = false
-            if (known != null) { beforeCache = (known + clean).takeLast(knownAsked); beforeAsked = knownAsked }
+            learned(had?.let { (it + clean).takeLast(hadAsked) }, hadAsked, at, at + clean.length)
             return clean to ""
         }
         // read the position before the edit: inside a batch edit the editor may report stale values
@@ -253,13 +344,20 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
      * which every editor handles. A few apps take a delete into the text they show the keyboard
      * but never onto the page ([stubborn]): there the character is selected and replaced instead.
      */
-    fun deleteBackward(): Boolean { dirty();
+    fun deleteBackward(): Boolean {
+        // what is known before the caret serves (a held key deletes many times a second, and each
+        // read would wait for the app); a selection goes whole, by what the app says it is
+        val at = if (composingShown || hasSelection) -1 else caretNow()
+        val had = knownBefore()?.takeIf { 2 <= beforeAsked || it.length < beforeAsked }
+        dirty()
         val ic = ic ?: return false
         val info = ime.currentInputEditorInfo
         if (info?.inputType == InputType.TYPE_NULL) { ime.sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL); return true }
         if (app in stubborn) return deleteBySelecting(ic)
-        val before = ic.getTextBeforeCursor(2, 0)?.toString()
+        val window = had ?: read(2)
             ?: run { ime.sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL); return true }
+        val asked = beforeAsked
+        val before = window.takeLast(2)
         // a selection only when the editor reported one: some answer getSelectedText with text
         // while nothing is selected
         if (hasSelection) {
@@ -275,6 +373,9 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
         val ok = if (pair) ic.deleteSurroundingText(last.length, 1)
             else ic.deleteSurroundingTextInCodePoints(1, 0) || ic.deleteSurroundingText(last.length, 0)
         if (!ok) ime.sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+        // what is before the caret now: what was, without what went (one fewer known, so a run of
+        // deletes reads the field again when what was read runs out)
+        else learned(window.dropLast(last.length), asked - last.length, at, at - last.length)
         onCharDeleted(last)
         return true
     }
@@ -405,7 +506,7 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
         }
         ime.getSystemService(android.content.ClipboardManager::class.java)
             ?.setPrimaryClip(android.content.ClipData.newPlainText("KK输入法", text))
-        if (cut) { history.push(EditHistory.Op.Delete(text)); ic.commitText("", 1) }
+        if (cut) { dirty(); history.push(EditHistory.Op.Delete(text)); ic.commitText("", 1) }
         return text
     }
 
@@ -439,12 +540,16 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
      * In selection mode the moving end of the selection is extended. Returns false at an edge.
      */
     fun caretStep(code: Int): Boolean {
-        val known = !caretStale
+        val caretKnown = !caretStale
+        // what is known before the caret serves the step (a drag on the space key steps many times
+        // a second, and each read would wait for the app), and is carried along to the next one
+        val had = knownBefore()?.takeIf { NEAR <= beforeAsked || it.length < beforeAsked }
+        val hadAsked = beforeAsked
         dirty()
         val ic = ic ?: return false
         // a plain caret (the common case: the space key as a trackpad) reads only what is next to
         // it; a selection, or an editor that does not say where its caret is, reads the whole text
-        if (known && !selectMode && selStart == selEnd && selEnd >= 0) nearCaretStep(ic, code)?.let { return it }
+        if (caretKnown && !selectMode && selStart == selEnd && selEnd >= 0) nearCaretStep(ic, code, had, hadAsked)?.let { return it }
         val et = ic.getExtractedText(ExtractedTextRequest(), 0)
         val text = et?.text?.toString()
         if (et == null || text == null) { sendKey(code, shiftMeta()); return true }
@@ -476,23 +581,30 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
     /**
      * [caretStep] for a caret without a selection, from a few characters around it (each read is a
      * call into the app, and the whole text of a long document is a lot to send for one step).
+     * [had] is what was known before the caret ([hadAsked] as in [beforeAsked]): a step left needs
+     * no read then, and either way what is before the caret once there is known for the next.
      * Null when the editor does not answer: then the whole text is read after all.
      */
-    private fun nearCaretStep(ic: InputConnection, code: Int): Boolean? {
+    private fun nearCaretStep(ic: InputConnection, code: Int, had: String?, hadAsked: Int): Boolean? {
         val caret = selEnd
+        var then: String? = null
+        var thenAsked = hadAsked
         val target = when (code) {
             KeyEvent.KEYCODE_DPAD_LEFT -> {
-                val before = ic.getTextBeforeCursor(NEAR, 0)?.toString() ?: return null
+                val before = had ?: ic.getTextBeforeCursor(NEAR, 0)?.toString() ?: return null
                 if (before.isEmpty()) return false
                 val bi = BreakIterator.getCharacterInstance().apply { setText(before) }
                 val p = bi.preceding(before.length).let { if (it == BreakIterator.DONE) 0 else it }
+                if (had != null) { then = before.substring(0, p); thenAsked = hadAsked - (before.length - p) }
                 caret - (before.length - p)
             }
             KeyEvent.KEYCODE_DPAD_RIGHT -> {
                 val after = ic.getTextAfterCursor(NEAR, 0)?.toString() ?: return null
                 if (after.isEmpty()) return false
                 val bi = BreakIterator.getCharacterInstance().apply { setText(after) }
-                caret + bi.following(0).let { if (it == BreakIterator.DONE) after.length else it }
+                val k = bi.following(0).let { if (it == BreakIterator.DONE) after.length else it }
+                if (had != null) then = (had + after.substring(0, k)).takeLast(hadAsked)
+                caret + k
             }
             KeyEvent.KEYCODE_DPAD_UP -> {
                 // a line break above: the editor moves by line; none at all: to the start
@@ -512,8 +624,7 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
         if (target < 0 || target == caret) return null
         ic.setSelection(target, target)
         // the next step comes before the app reports this one
-        selStart = target; selEnd = target; caretStale = false
-        if (stepsAhead.size < 64) stepsAhead.addLast(target) else stepsAhead.clear()
+        if (then != null) learned(then, thenAsked, caret, target) else expect(caret, target)
         return true
     }
 
@@ -564,6 +675,14 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
         private const val NEAR = 16
         /** How far a step up or down looks for a line break before it lets the editor decide. */
         private const val LINE_WINDOW = 2000
+        /** Edits and steps awaiting the app's report, at most; past that the app is taken not to report. */
+        private const val MAX_AHEAD = 64
+        /**
+         * How long the keyboard's own edits may go unconfirmed and still be trusted across keys. An
+         * app answers in a frame or two; one that takes longer has fallen behind, or turned a
+         * character down (a full field says nothing), and the field is read again.
+         */
+        private const val UNCONFIRMED_MS = 600L
         private val SLOT = Regex("\\{\\}|\\(\\)|\\[\\]|, |; |& |\\\\\\\\ ")
     }
 }

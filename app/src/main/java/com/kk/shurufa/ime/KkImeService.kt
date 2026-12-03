@@ -593,7 +593,9 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
 
     override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
-        editor.onSelection(newSelStart, newSelEnd)
+        val own = editor.onSelection(newSelStart, newSelEnd, oldSelStart, oldSelEnd)
+        // the caret moved by a tap, not by typing: 句首大写 as the new place has it
+        if (!own && !composing) updateAutoCap()
         // a tap in the field (the caret moved by the app, not by typing) puts the line away
         if (greeting != null && SystemClock.uptimeMillis() - greetingAt > 800 && (newSelStart != oldSelStart || newSelEnd != oldSelEnd)) dropGreeting()
         if (built && panel == Panel.CURSOR) syncEditPanel()
@@ -1117,8 +1119,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     }
 
     override fun onOutput(key: Key, output: Output) {
-        // what was read of the field lasts for one key at most (the app may have changed it since)
-        editor.dirty()
+        // what is known of the field serves this key too, unless it may be out of date
+        editor.nextKey()
         corrected = null
         dropGreeting()
         if (panel == Panel.MATH) { numbers.mathOut(output); return }
@@ -1192,8 +1194,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     }
 
     override fun onFunction(key: Key) {
-        // what was read of the field lasts for one key at most (the app may have changed it since)
-        editor.dirty()
+        // what is known of the field serves this key too, unless it may be out of date
+        editor.nextKey()
         dropGreeting()
         when (key.fn) {
             Fn.BACKSPACE -> {
@@ -1306,6 +1308,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     }
 
     override fun onOption(key: Key, option: Output) {
+        editor.nextKey()
         val t = option.text
         if (!t.startsWith("§")) { onOutput(key, option); return }
         when {
@@ -1325,6 +1328,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     }
 
     override fun onCursorMove(dx: Int, dy: Int) {
+        editor.nextKey()
         var moved = false
         repeat(abs(dx)) { moved = editor.caretStep(if (dx < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT) || moved }
         repeat(abs(dy)) { moved = editor.caretStep(if (dy < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN) || moved }
@@ -1365,6 +1369,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     }
 
     override fun onBackspaceRepeat() {
+        editor.nextKey()
         // it buzzes for what it deletes: once the field is empty, a held key goes quiet
         val deleted = if (composing) { rimeKey(RimeBridge.XK_BackSpace); true } else editor.deleteBackward()
         if (deleted) haptics.play(HapticEvent.REPEAT)
@@ -1437,8 +1442,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     }
 
     override fun onCandidate(index: Int) {
-        // what was read of the field lasts for one key at most (the app may have changed it since)
-        editor.dirty()
+        // what is known of the field serves this key too, unless it may be out of date
+        editor.nextKey()
         if (index < 0 && sink == Sink.EMOJI && !composing) { searchResults.getOrNull(-1 - index)?.let { emoji.type(it) }; return }
         if (index < 0 && cloudShown.isNotEmpty()) {
             // the bar shows the cloud's continuations, then the local suggestions without repeats

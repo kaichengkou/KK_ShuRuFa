@@ -47,7 +47,9 @@ class Haptics(context: Context, private val prefs: Prefs) {
     fun amp(e: HapticEvent) = prefs.sp.getInt("hap_${e.id}_amp", e.defAmp)
     fun ms(e: HapticEvent) = prefs.sp.getInt("hap_${e.id}_ms", e.defMs)
 
-    private val thread = HandlerThread("kk-feedback").apply { start() }
+    // at the display's priority: a buzz that lands late, behind a dictionary loading, no longer
+    // feels like the key, and the work it does is a few binder calls
+    private val thread = HandlerThread("kk-feedback", android.os.Process.THREAD_PRIORITY_DISPLAY).apply { start() }
     private val worker = Handler(thread.looper)
     private val effects = ConcurrentHashMap<HapticEvent, Any>()
     private val none = Any()

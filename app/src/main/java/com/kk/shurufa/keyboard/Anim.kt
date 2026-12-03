@@ -30,8 +30,11 @@ object Motion {
     val LINEAR: Interpolator = LinearInterpolator()
 
     // Durations in ms, before the 动画时长 factor.
-    /** A key going down: almost at once, so the finger never waits for it. */
-    const val PRESS = 24L
+    /**
+     * A key going down: at once. The first frame after the finger lands is the one that says the
+     * key took it, and any ease, however short, would show only half a press on it.
+     */
+    const val PRESS = 0L
     /** A key coming back up. */
     const val RELEASE = 130L
     /** Content swapping in place (candidates, labels). */
