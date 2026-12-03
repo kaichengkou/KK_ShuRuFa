@@ -27,6 +27,8 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+          # the downloaded dependencies are kept between runs
+          cache: gradle
 
       # the 联想 index is built from the grammar model with numpy (scripts/gen_predict.py)
       - uses: actions/setup-python@v5
