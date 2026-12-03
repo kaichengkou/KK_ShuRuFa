@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.kk.shurufa.Prefs
+import com.kk.shurufa.keyboard.BackspaceSwipe
 import com.kk.shurufa.keyboard.CandidateBar
 import com.kk.shurufa.keyboard.KbTheme
 import com.kk.shurufa.keyboard.Key
@@ -21,6 +22,7 @@ import com.kk.shurufa.keyboard.KeyboardListener
 import com.kk.shurufa.keyboard.KeyboardView
 import com.kk.shurufa.keyboard.LayoutRepo
 import com.kk.shurufa.keyboard.Output
+import com.kk.shurufa.keyboard.Shift
 
 /**
  * 实时预览: the real toolbar and letter keys, drawn by the keyboard's own views, pinned above the
@@ -69,8 +71,8 @@ private object Quiet : KeyboardListener {
     override fun onCursorMode(active: Boolean) {}
     override fun onSwitchLanguage(direction: Int): String? = null
     override fun onBackspaceRepeat() {}
-    override fun onBackspaceGesture(action: String) {}
+    override fun onBackspaceGesture(action: BackspaceSwipe) {}
     override fun onPress(key: Key) {}
-    override fun shiftState() = 0
+    override fun shiftState() = Shift.OFF
     override fun spaceLabel() = "中文"
 }

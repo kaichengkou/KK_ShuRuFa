@@ -5,6 +5,7 @@ import com.kk.shurufa.keyboard.Dir
 import com.kk.shurufa.keyboard.Key
 import com.kk.shurufa.keyboard.KeyboardLayout
 import com.kk.shurufa.keyboard.Output
+import com.kk.shurufa.keyboard.Shift
 
 /** What the letter keys carry: their rows with the switches that change them, and what a long press offers. */
 internal class LetterKeys(private val prefs: Prefs) {
@@ -48,7 +49,7 @@ internal class LetterKeys(private val prefs: Prefs) {
      * extra punctuation) in one row right above the key, letters (both cases, accented forms) in
      * another. Short lists stay on one row, symbols first. [rows] are the letter rows on screen.
      */
-    fun longOptionRows(key: Key, panel: Panel, shift: Int, lang: String, rows: () -> List<List<Key>>): List<List<Output>> {
+    fun longOptionRows(key: Key, panel: Panel, shift: Shift, lang: String, rows: () -> List<List<Key>>): List<List<Output>> {
         val m = key.main ?: return emptyList()
         if (panel == Panel.MATH) {
             val list = DIRS.mapNotNull { key.flicks[it] }
@@ -67,7 +68,8 @@ internal class LetterKeys(private val prefs: Prefs) {
         }
         if (prefs.lpCase && key.isLetter) {
             val up = m.text.uppercase(); val low = m.text.lowercase()
-            if (shift > 0) { letters += Output.of(low); letters += Output.of(up) } else { letters += Output.of(up); letters += Output.of(low) }
+            // the case the next tap would not give comes first: it is the one held for
+            letters += if (shift.on) listOf(Output.of(low), Output.of(up)) else listOf(Output.of(up), Output.of(low))
         }
         if (lang == "ru" && m.text.length == 1 && m.text[0] in VOWELS) letters += Output.of(m.text + "́")
         for (o in key.long) if (o.text.firstOrNull()?.isLetter() == true) letters += o else symbols += o

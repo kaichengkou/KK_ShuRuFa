@@ -19,7 +19,7 @@ import com.kk.shurufa.Prefs
 @SuppressLint("ViewConstructor")
 class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     var onAction: ((Fn) -> Unit)? = null
-    var onFeedback: ((String) -> Unit)? = null
+    var onFeedback: ((Feel) -> Unit)? = null
     var selecting = false
         set(v) { if (field != v) { field = v; selAnim.animateTo(if (v) 1f else 0f, dur(180), Motion.MOVE) }; invalidate() }
     var hasSelection = false
@@ -97,6 +97,28 @@ class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     private fun enabled(b: Btn) = when (b.fn) { Fn.COPY, Fn.CUT -> hasSelection || selecting; else -> true }
+
+    // ---- 读屏: the buttons, and the dial's sectors and center as boxes ----
+    init { readable { readables() } }
+
+    private fun readables(): List<Readable> {
+        val i = innerR
+        val dial = listOf(
+            arrows.getValue(Dir.UP) to RectF(dcx - i, dcy - dr, dcx + i, dcy - i),
+            arrows.getValue(Dir.DOWN) to RectF(dcx - i, dcy + i, dcx + i, dcy + dr),
+            arrows.getValue(Dir.LEFT) to RectF(dcx - dr, dcy - i, dcx - i, dcy + i),
+            arrows.getValue(Dir.RIGHT) to RectF(dcx + i, dcy - i, dcx + dr, dcy + i),
+            center to RectF(dcx - i, dcy - i, dcx + i, dcy + i),
+        )
+        return (dial + buttons.map { it to it.r }).map { (b, r) ->
+            val name = when {
+                b === center && selecting -> "${b.fn.said}，已开启"
+                !enabled(b) -> "${b.fn.said}，先选中文字"
+                else -> b.fn.said
+            }
+            Readable(name, RectF(r)) { fire(b) }
+        }
+    }
 
     override fun onDraw(c: Canvas) {
         c.drawColor(theme.background)
@@ -239,7 +261,7 @@ class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     private fun fire(b: Btn, repeat: Boolean = false) {
         if (!enabled(b)) return
-        onFeedback?.invoke(if (repeat) "repeat" else "press")
+        onFeedback?.invoke(if (repeat) Feel.REPEAT else Feel.PRESS)
         onAction?.invoke(b.fn)
     }
 
@@ -256,7 +278,7 @@ class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 pressed = b; repeats = 0
                 b.press.animateTo(1f, dur(Motion.PRESS))
                 if (b.repeat) { fire(b); handler.postDelayed(repeatRunnable, 380) }
-                else onFeedback?.invoke("touch")
+                else onFeedback?.invoke(Feel.TOUCH)
                 invalidate()
             }
             MotionEvent.ACTION_MOVE -> {

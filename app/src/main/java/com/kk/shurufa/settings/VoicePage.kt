@@ -28,6 +28,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.kk.shurufa.Prefs
+import com.kk.shurufa.voice.VoiceEngine
 
 // 设置 · 语音输入.
 
@@ -85,7 +86,7 @@ internal fun VoicePage(prefs: Prefs) {
         run {
             var pick by remember { mutableStateOf(false) }
             var cur by remember { mutableStateOf(prefs.voiceEngine) }
-            val engines = listOf("whisper" to "本地模型（离线）", "system" to "系统语音识别") + com.kk.shurufa.online.Llm.speechTargets(prefs)
+            val engines = listOf(VoiceEngine.LOCAL to "本地模型（离线）", VoiceEngine.SYSTEM to "系统语音识别") + com.kk.shurufa.online.Llm.speechTargets(prefs)
             PickRow("识别用", engines.firstOrNull { it.first == cur }?.second ?: com.kk.shurufa.online.Llm.targetLabel(prefs, cur)) { pick = true }
             if (pick) PickerDialog("识别用", engines, cur, onPick = { cur = it; prefs.put(Prefs.VOICE_ENGINE, it) }, onClose = { pick = false })
             Note("也可以用 AI 服务识别：OpenAI 格式的服务（OpenAI、硅基流动、Groq 等）需要先在 联网功能 里启用一个语音模型，如 whisper-1、gpt-4o-mini-transcribe、FunAudioLLM/SenseVoiceSmall、whisper-large-v3-turbo；Gemini 直接用它的对话模型听写。AI 识别要联网，每段说完才出字。语音面板上也能随时切换。")

@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.sp
 import com.kk.shurufa.AiAssist
 import com.kk.shurufa.AiPlace
 import com.kk.shurufa.Prefs
+import com.kk.shurufa.Thinking
 import com.kk.shurufa.keyboard.Key
 import com.kk.shurufa.online.Llm
 
@@ -233,7 +234,7 @@ internal fun OnlinePage(prefs: Prefs, openServices: () -> Unit) {
         Note("点工具栏上的小鲨鱼，选「改写」：润色、纠错、正式、口语、精简、扩写，加上你自己的改法。上方条的模型按钮可以临时换模型。")
     }
     Group("思考深度") {
-        Choice(prefs, Prefs.AI_THINKING, "模型想多久再回答", listOf("off" to "不思考", "low" to "浅", "medium" to "中", "high" to "深"))
+        Choice(prefs, Prefs.AI_THINKING, "模型想多久再回答", Thinking.entries.map { it.id to it.title })
         Note("默认不思考：回答最快、最省额度。有的模型必须思考，就用它允许的最浅一档。调深一些，聊天里的难题、长文改写会更周到，但要多等几秒。对所有 AI 服务都有效。")
     }
     Group("改写的选项") {

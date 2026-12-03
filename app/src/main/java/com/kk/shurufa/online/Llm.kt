@@ -14,6 +14,7 @@ import com.anthropic.models.beta.messages.BetaStopReason
 import com.anthropic.models.beta.messages.MessageCreateParams
 import com.kk.shurufa.Named
 import com.kk.shurufa.Prefs
+import com.kk.shurufa.Thinking
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -226,8 +227,15 @@ object Llm {
      * answer that keeps the user waiting longer goes to a faster model (Nov 2026: Gemini 3.5
      * Flash once said nothing for 90 s; Flash Lite starts in under a second).
      */
-    private fun firstWordMs(think: String, search: Boolean): Long =
-        when (think) { "low" -> 12_000L; "medium" -> 25_000L; "high" -> 45_000L; else -> 6_000L } + if (search) 5_000L else 0L
+    private fun firstWordMs(think: Thinking, search: Boolean): Long {
+        val thinking = when (think) {
+            Thinking.OFF -> 6_000L
+            Thinking.LOW -> 12_000L
+            Thinking.MEDIUM -> 25_000L
+            Thinking.HIGH -> 45_000L
+        }
+        return thinking + if (search) 5_000L else 0L
+    }
 
     /** Models slow to start lately ("id|model"), until when the next one is asked instead. */
     private val slowUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -281,7 +289,7 @@ object Llm {
         val user: String,
         val onText: (String) -> Unit,
         val cancelled: () -> Boolean,
-        val think: String,
+        val think: Thinking,
         val search: Boolean = false,
     )
 
@@ -293,7 +301,7 @@ object Llm {
         Protocol.OPENAI -> openAi(ask, id)
     }
 
-    private fun completeQuickRun(prefs: Prefs, id: String, m: String, system: String, user: String, cancelled: () -> Boolean, think: String): String =
+    private fun completeQuickRun(prefs: Prefs, id: String, m: String, system: String, user: String, cancelled: () -> Boolean, think: Thinking): String =
         try {
             val asked = Ask(base(prefs, id), key(prefs, id), m, system, user, onText = {}, cancelled = cancelled, think = think)
             send(prefs, id, asked).trim()
@@ -359,26 +367,23 @@ object Llm {
 
     /**
      * Thinking costs seconds a keyboard can't spare (3.5 Flash thinks ~800 tokens on a
-     * one-line rewrite: 6 s instead of 0.9). Ask for the least each model accepts; models
-     * that refuse a level say so with a 400, and the answer is remembered per model.
+     * one-line rewrite: 6 s instead of 0.9), so [Thinking.OFF] asks each model for the least it
+     * accepts. Gemini takes a thinkingLevel (Gemini 3) or a thinkingBudget (2.5): the forms to
+     * try, in order; a model that refuses one says so with a 400, and the form it took is
+     * remembered per model.
      */
-    /**
-     * 思考深度 (a setting, "off" by default): how much the models may think before they answer.
-     * Off asks each model for the least it accepts. Gemini: thinkingLevel (Gemini 3) or
-     * thinkingBudget (2.5); each model's accepted form is remembered after a 400.
-     */
-    private fun geminiLevels(thinking: String): List<JSONObject?> {
+    private fun geminiLevels(thinking: Thinking): List<JSONObject?> {
         fun lv(l: String) = JSONObject().put("thinkingLevel", l)
         fun bd(b: Int) = JSONObject().put("thinkingBudget", b)
         return when (thinking) {
-            "low" -> listOf(lv("low"), bd(1024), null)
-            "medium" -> listOf(lv("medium"), lv("high"), bd(4096), null)
-            "high" -> listOf(lv("high"), bd(16384), null)
-            else -> listOf(lv("minimal"), bd(0), lv("low"), bd(128), null)
+            Thinking.OFF -> listOf(lv("minimal"), bd(0), lv("low"), bd(128), null)
+            Thinking.LOW -> listOf(lv("low"), bd(1024), null)
+            Thinking.MEDIUM -> listOf(lv("medium"), lv("high"), bd(4096), null)
+            Thinking.HIGH -> listOf(lv("high"), bd(16384), null)
         }
     }
     private val levelFor = java.util.concurrent.ConcurrentHashMap<String, Int>()
-    private fun <T> withThinking(model: String, thinking: String, call: (JSONObject) -> T): T {
+    private fun <T> withThinking(model: String, thinking: Thinking, call: (JSONObject) -> T): T {
         val levels = geminiLevels(thinking)
         val key = "$thinking|$model"
         var i = (levelFor[key] ?: 0).coerceAtMost(levels.lastIndex)
@@ -392,15 +397,16 @@ object Llm {
     }
 
     /** OpenAI-format models that take a reasoning setting: what to send for [thinking] (null: nothing). */
-    private fun openAiThinking(id: String, model: String, body: JSONObject, thinking: String) {
+    private fun openAiThinking(id: String, model: String, body: JSONObject, thinking: Thinking) {
         val m = model.lowercase()
-        val off = thinking == "off"
+        val off = thinking == Thinking.OFF
         when {
             m.startsWith("gpt-5") || m.startsWith("o1") || m.startsWith("o3") || m.startsWith("o4") ->
-                body.put("reasoning_effort", if (off) (if (m.startsWith("gpt-5")) "minimal" else "low") else thinking)
+                body.put("reasoning_effort", if (off) (if (m.startsWith("gpt-5")) "minimal" else "low") else thinking.id)
             id == "qwen" || m.startsWith("qwen3") -> {
                 body.put("enable_thinking", !off)
-                if (!off) body.put("thinking_budget", when (thinking) { "low" -> 1024; "medium" -> 4096; else -> 16384 })
+                val budget = when (thinking) { Thinking.OFF, Thinking.LOW -> 1024; Thinking.MEDIUM -> 4096; Thinking.HIGH -> 16384 }
+                if (!off) body.put("thinking_budget", budget)
             }
             id == "glm" || id == "doubao" || m.startsWith("glm-4.5") || m.startsWith("glm-4.6") || m.startsWith("glm-5") ->
                 body.put("thinking", JSONObject().put("type", if (off) "disabled" else "enabled"))
@@ -564,7 +570,7 @@ object Llm {
             .put(JSONObject().put("inline_data", JSONObject().put("mime_type", "audio/wav").put("data", android.util.Base64.encodeToString(wav, android.util.Base64.NO_WRAP))))
             .put(JSONObject().put("text", "Transcribe this recording exactly as spoken, in $langName, with natural punctuation. " +
                 "Leave out hesitation sounds. Output only the transcript, nothing else.")))))
-        val c = withThinking(model, "off") { cfg -> post("$base/models/$model:generateContent", mapOf("x-goog-api-key" to key), body.put("generationConfig", cfg)) }
+        val c = withThinking(model, Thinking.OFF) { cfg -> post("$base/models/$model:generateContent", mapOf("x-goog-api-key" to key), body.put("generationConfig", cfg)) }
         val text = try { c.inputStream.bufferedReader().readText() } catch (e: java.io.IOException) { error("连接中断了，再试一次") } finally { c.disconnect() }
         val parts = runCatching { JSONObject(text).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts") }.getOrNull() ?: return ""
         return (0 until parts.length()).map { parts.getJSONObject(it) }.filter { !it.optBoolean("thought") }.joinToString("") { it.optString("text") }
@@ -600,9 +606,9 @@ object Llm {
             // Claude: short rewrites and translations are quick at low effort, and if a safety
             // classifier declines, the API retries on a suitable model by itself
             val effort = when (ask.think) {
-                "medium" -> BetaOutputConfig.Effort.MEDIUM
-                "high" -> BetaOutputConfig.Effort.HIGH
-                else -> BetaOutputConfig.Effort.LOW
+                Thinking.OFF, Thinking.LOW -> BetaOutputConfig.Effort.LOW
+                Thinking.MEDIUM -> BetaOutputConfig.Effort.MEDIUM
+                Thinking.HIGH -> BetaOutputConfig.Effort.HIGH
             }
             b.outputConfig(BetaOutputConfig.builder().effort(effort).build())
                 .addBeta("server-side-fallback-2026-07-01")

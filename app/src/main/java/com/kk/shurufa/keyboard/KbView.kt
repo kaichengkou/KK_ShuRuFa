@@ -5,13 +5,15 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.util.TypedValue
+import android.view.MotionEvent
 import android.view.View
+import androidx.core.view.ViewCompat
 import com.kk.shurufa.Prefs
 
 /**
  * What every surface the keyboard draws itself shares: the theme, unit conversion, the motion
- * settings, text drawn on its visual center, the one chip component, tap targets, and where the
- * view sits on the popup layer. Nothing here allocates while drawing.
+ * settings, text drawn on its visual center, the one chip component, tap targets, what a screen
+ * reader finds on it, and where the view sits on the popup layer. Nothing here allocates while drawing.
  */
 abstract class KbView(context: Context, protected val prefs: Prefs) : View(context) {
     var theme: KbTheme = KbTheme.resolve(context, prefs)
@@ -19,6 +21,22 @@ abstract class KbView(context: Context, protected val prefs: Prefs) : View(conte
 
     /** Called after [theme] changed; caches that depend on colors are dropped here. */
     protected open fun onThemeChanged() {}
+
+    // ---- 读屏 ----
+    private var reader: Reader? = null
+
+    /**
+     * Makes what this view draws readable by TalkBack: [items] lists its buttons as they are now,
+     * and is asked again whenever the reader looks. Call [readerChanged] when they change.
+     */
+    internal fun readable(items: () -> List<Readable>) {
+        reader = Reader(this, items).also { ViewCompat.setAccessibilityDelegate(this, it) }
+    }
+
+    /** The buttons a screen reader finds here changed (new keys, new candidates). */
+    protected fun readerChanged() { reader?.invalidateRoot() }
+
+    override fun dispatchHoverEvent(e: MotionEvent): Boolean = reader?.dispatchHoverEvent(e) == true || super.dispatchHoverEvent(e)
 
     private val metrics = resources.displayMetrics
     protected fun dp(v: Float) = v * metrics.density
@@ -179,4 +197,7 @@ class Hits {
         for (i in size - 1 downTo 0) if (ids[i] == id) return rects[i]
         return null
     }
+
+    /** The targets as drawn last, in the order they were added. */
+    fun all(): List<Pair<String, RectF>> = (0 until size).map { ids[it] to RectF(rects[it]) }
 }

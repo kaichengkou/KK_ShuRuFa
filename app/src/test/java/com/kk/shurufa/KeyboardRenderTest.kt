@@ -5,9 +5,11 @@ import android.graphics.Canvas
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import androidx.test.core.app.ApplicationProvider
+import com.kk.shurufa.keyboard.BackspaceSwipe
 import com.kk.shurufa.keyboard.CandidateBar
 import com.kk.shurufa.keyboard.Fn
 import com.kk.shurufa.keyboard.Key
@@ -15,6 +17,7 @@ import com.kk.shurufa.keyboard.KeyboardListener
 import com.kk.shurufa.keyboard.KeyboardView
 import com.kk.shurufa.keyboard.LayoutRepo
 import com.kk.shurufa.keyboard.Output
+import com.kk.shurufa.keyboard.Shift
 import com.kk.shurufa.keyboard.PopupOverlay
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -41,7 +44,7 @@ class KeyboardRenderTest {
     private lateinit var bar: CandidateBar
     private lateinit var overlay: PopupOverlay
     private val events = mutableListOf<String>()
-    private var shift = 0
+    private var shift = Shift.OFF
     private var spaceLabel = "中文"
 
     private val listener = object : KeyboardListener {
@@ -57,7 +60,7 @@ class KeyboardRenderTest {
         override fun onCursorMode(active: Boolean) { events += "curmode:$active" }
         override fun onSwitchLanguage(direction: Int): String { events += "lang:$direction"; spaceLabel = "Русский"; return spaceLabel }
         override fun onBackspaceRepeat() { events += "bsrep" }
-        override fun onBackspaceGesture(action: String) { events += "bs:$action" }
+        override fun onBackspaceGesture(action: BackspaceSwipe) { events += "bs:${action.name.lowercase()}" }
         override fun onPress(key: Key) {}
         override fun shiftState() = shift
         override fun spaceLabel() = spaceLabel
@@ -283,6 +286,67 @@ class KeyboardRenderTest {
         kb.setRows(repo.keyboard("zh").rows, math = false); layoutRoot(); shot("zh_predictions")
         bar.showClip("https://github.com/kaichengkou/KK_ShuRuFa", "链接")
         layoutRoot(); shot("zh_clip_chip")
+    }
+
+    /**
+     * 读屏: through the same provider TalkBack uses, every key has a name (the function keys in
+     * Chinese, shift with its state, space with its language), and a double tap types the key
+     * as a finger would.
+     */
+    @Test fun screenReaderHearsAndTypesTheKeys() {
+        val repo = LayoutRepo(ctx)
+        kb.setRows(repo.keyboard("zh").rows)
+        layoutRoot()
+        val reader = kb.accessibilityNodeProvider!!
+        fun id(pred: (Key) -> Boolean) = kb.placed.indexOfFirst { pred(it.first) }.also { assertTrue(it >= 0) }
+        fun said(pred: (Key) -> Boolean) = reader.createAccessibilityNodeInfo(id(pred))!!.contentDescription.toString()
+
+        assertTrue(kb.placed.indices.all { reader.createAccessibilityNodeInfo(it)!!.contentDescription.isNotBlank() })
+        assertEquals("q", said { it.main?.text == "q" })
+        assertEquals("删除", said { it.fn == Fn.BACKSPACE })
+        assertEquals("回车", said { it.fn == Fn.ENTER })
+        assertEquals("空格，中文", said { it.fn == Fn.SPACE })
+
+        events.clear()
+        assertTrue(reader.performAction(id { it.main?.text == "q" }, AccessibilityNodeInfo.ACTION_CLICK, null))
+        assertTrue(reader.performAction(id { it.fn == Fn.ENTER }, AccessibilityNodeInfo.ACTION_CLICK, null))
+        assertEquals(listOf("out:q", "fn:enter"), events)
+
+        kb.setRows(repo.keyboard("en").rows)
+        layoutRoot()
+        assertEquals("大写", said { it.fn == Fn.SHIFT })
+        shift = Shift.LOCKED
+        assertEquals("大写锁定", said { it.fn == Fn.SHIFT })
+        assertEquals("Q", said { it.main?.text == "q" })
+    }
+
+    /** 读屏 on the bar: the pinyin is read, a candidate is picked by its name, the tools have Chinese names. */
+    @Test fun screenReaderPicksCandidates() {
+        bar.listener = object : CandidateBar.Listener {
+            override fun onTool(id: String) { events += "tool:$id" }
+            override fun onCandidate(index: Int) { events += "cand:$index" }
+            override fun onExpand() { events += "expand" }
+            override fun onMathFormat(format: String) {}
+            override fun onResultChip(text: String) {}
+        }
+        kb.setRows(LayoutRepo(ctx).keyboard("zh").rows)
+        bar.showCandidates("ni hao", listOf("你好", "拟好", "你"))
+        layoutRoot(); shot("reader_candidates")
+        val reader = bar.accessibilityNodeProvider!!
+        fun names(): List<String> {
+            val ids = mutableListOf<Int>()
+            var i = 0
+            while (true) { val n = reader.createAccessibilityNodeInfo(i) ?: break; if (n.contentDescription.isNullOrEmpty()) break; ids += i; i++ }
+            return ids.map { reader.createAccessibilityNodeInfo(it)!!.contentDescription.toString() }
+        }
+        val seen = names()
+        assertEquals(listOf("拼音 ni hao", "你好", "拟好", "你", "更多候选"), seen)
+        events.clear()
+        assertTrue(reader.performAction(seen.indexOf("拟好"), AccessibilityNodeInfo.ACTION_CLICK, null))
+        assertEquals(listOf("cand:1"), events)
+
+        bar.showToolbar(); layoutRoot(); shot("reader_toolbar")
+        assertTrue("表情" in names() && "剪贴板" in names() && "快捷面板" in names())
     }
 
     private fun panelShot(name: String, v: View, heightDp: Int = 220, noBar: Boolean = false, setup: ((CandidateBar) -> Unit)? = null) {

@@ -1,15 +1,16 @@
 package com.kk.shurufa.ime
 
-import com.kk.shurufa.keyboard.Fn
-import com.kk.shurufa.keyboard.Ui
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
+import com.kk.shurufa.keyboard.Feel
+import com.kk.shurufa.keyboard.Fn
 import com.kk.shurufa.keyboard.GridPanel
 import com.kk.shurufa.keyboard.Key
 import com.kk.shurufa.keyboard.Output
 import com.kk.shurufa.keyboard.SheetHandle
 import com.kk.shurufa.keyboard.TabStrip
+import com.kk.shurufa.keyboard.Ui
 
 /**
  * 展开候选: the opened candidate grid, with 声调筛选's rows above it and 收起 · 删除 · 重输 beside it.
@@ -37,7 +38,7 @@ internal class CandidatePanel(
             theme = host.kbTheme; cellStyle = GridPanel.CellStyle.FLAT; columns = 8; rowHeightDp = 50f; textSp = Ui.CANDIDATE
             highlightFirst = true; overlay = host.overlay
             onItem = { i -> pick(i) }
-            onFeedback = { k -> host.haptics.play(if (k == "popup") HapticEvent.POPUP else HapticEvent.LETTER) }
+            onFeedback = { k -> host.haptics.play(if (k == Feel.POPUP) HapticEvent.POPUP else HapticEvent.LETTER) }
             longOptions = { i -> options(i) }
             onLongOption = { i, o -> onOption(i, o) }
         }

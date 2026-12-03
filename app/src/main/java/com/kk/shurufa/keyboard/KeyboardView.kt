@@ -34,12 +34,12 @@ interface KeyboardListener {
     /** Space was swiped; return the new space label so the bar can animate to it. */
     fun onSwitchLanguage(direction: Int): String?
     fun onBackspaceRepeat()
-    /** Backspace swiped up ("clear") or down ("undo"). */
-    fun onBackspaceGesture(action: String)
+    /** Backspace swiped up (clear) or down (undo), and let go. */
+    fun onBackspaceGesture(action: BackspaceSwipe)
     fun onPress(key: Key)
     /** A long-press popup opened or a gesture was armed; used for haptics. */
-    fun onFeedback(kind: String) {}
-    fun shiftState(): Int
+    fun onFeedback(kind: Feel) {}
+    fun shiftState(): Shift
     fun spaceLabel(): String
     /** Whether 小K sits on the space key, before the language. */
     fun kayOnSpace(): Boolean = false
@@ -84,6 +84,36 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     /** Where the first key matching [pred] is laid out, if any. */
     fun keyRect(pred: (Key) -> Boolean): RectF? = keys.indexOfFirst(pred).takeIf { it >= 0 }?.let { rects[it] }
+
+    // ---- 读屏 ---------------------------------------------------------------------------
+
+    init { readable { placed.map { (k, r) -> Readable(said(k), r) { tap(k) } } } }
+
+    /** The keys on screen and where they are, in reading order. */
+    internal val placed: List<Pair<Key, RectF>> get() = keys.zip(rects)
+
+    /** What a screen reader says for [k]: what it types, or what it does and how it stands. */
+    internal fun said(k: Key): String {
+        val fn = k.fn ?: return displayLabel(k)
+        return when (fn) {
+            Fn.SPACE -> listener?.spaceLabel()?.takeIf { it.isNotBlank() }?.let { "${fn.said}，$it" } ?: fn.said
+            Fn.SHIFT -> when (listener?.shiftState() ?: Shift.OFF) {
+                Shift.OFF -> fn.said
+                Shift.ONCE -> "${fn.said}，已开启"
+                Shift.LOCKED -> "大写锁定"
+            }
+            Fn.LOCK -> if (lockOn) "已锁定" else fn.said
+            else -> fn.said
+        }
+    }
+
+    /** [k] tapped without a finger on it: a screen reader's double tap. */
+    internal fun tap(k: Key) {
+        listener?.onPress(k)
+        val main = k.main
+        if (main != null) listener?.onOutput(k, main) else { tapped(k); listener?.onFunction(k) }
+    }
+
     private val pressAnim = HashMap<Key, Tween>()
 
     private val keyPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -187,6 +217,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
             y += kh + rg
         }
         surfaceShader = null
+        readerChanged()
         onLaidOut?.invoke()
     }
 
@@ -199,7 +230,8 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private var oldSpaceLabel: String? = null
     private var spaceSwapDir = 0
     private val spaceSwap = Tween(1f)
-    private var bsArmed: String? = null   // "clear" | "undo" while the backspace gesture is armed
+    /** What a swipe on backspace will do if let go here; null while it would do nothing. */
+    private var bsArmed: BackspaceSwipe? = null
     private val tmpRect = RectF()
     private val bounds = Rect()
 
@@ -319,7 +351,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         if (moving) postInvalidateOnAnimation() else if (animating) postShortFrame()
     }
 
-    private fun shiftOn() = (listener?.shiftState() ?: 0) > 0
+    private fun shiftOn() = listener?.shiftState()?.on == true
 
     fun displayLabel(k: Key): String {
         val m = k.main ?: return k.label ?: ""
@@ -336,19 +368,20 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         iconPaint.color = ink
         iconPaint.alpha = a
         val fn = k.fn
+        val swipe = bsArmed
         if (fn != null) {
             when {
-                fn == Fn.BACKSPACE && bsArmed != null -> {
+                fn == Fn.BACKSPACE && swipe != null -> {
                     textPaint.textSize = sp(Ui.KEY_WORD)
                     textPaint.typeface = Ui.medium
-                    drawText(c, if (bsArmed == "clear") "清空" else "撤销", cx, cy, textPaint)
+                    drawText(c, swipe.label, cx, cy, textPaint)
                 }
                 fn == Fn.SHIFT -> {
-                    val st = listener?.shiftState() ?: 0
-                    if (st > 0) { iconPaint.color = theme.accent; iconPaint.alpha = a }
-                    Icons.draw(c, "shift", cx, cy, dp(Ui.KEY_ICON), iconPaint, filled = st > 0, t = tapOf(k))
+                    val st = listener?.shiftState() ?: Shift.OFF
+                    if (st.on) { iconPaint.color = theme.accent; iconPaint.alpha = a }
+                    Icons.draw(c, "shift", cx, cy, dp(Ui.KEY_ICON), iconPaint, filled = st.on, t = tapOf(k))
                     // caps lock: a bar under the arrow
-                    if (st == 2) c.drawRoundRect(cx - dp(6f), cy + dp(12f), cx + dp(6f), cy + dp(13.6f), dp(1f), dp(1f), iconPaint)
+                    if (st == Shift.LOCKED) c.drawRoundRect(cx - dp(6f), cy + dp(12f), cx + dp(6f), cy + dp(13.6f), dp(1f), dp(1f), iconPaint)
                 }
                 fn == Fn.LOCK -> {
                     if (lockOn) { iconPaint.color = theme.accent; iconPaint.alpha = a }
@@ -770,19 +803,19 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 val w = activeRect?.width() ?: width.toFloat()
                 val prev = spaceOffset.value
                 val next = (dx * 0.7f).coerceIn(-w * 0.45f, w * 0.45f)
-                if (abs(prev) < dp(24f) && abs(next) >= dp(24f)) listener?.onFeedback("gesture")
+                if (abs(prev) < dp(24f) && abs(next) >= dp(24f)) listener?.onFeedback(Feel.GESTURE)
                 spaceOffset.drag(next)
                 invalidate()
             }
             Mode.BS_GESTURE -> {
                 val armed = when {
-                    dy < -threshold && abs(dy) > abs(dx) -> "clear"
-                    dy > threshold && abs(dy) > abs(dx) -> "undo"
+                    dy < -threshold && abs(dy) > abs(dx) -> BackspaceSwipe.CLEAR
+                    dy > threshold && abs(dy) > abs(dx) -> BackspaceSwipe.UNDO
                     else -> null
                 }
                 if (armed != bsArmed) {
                     bsArmed = armed
-                    if (armed != null) listener?.onFeedback("gesture")
+                    if (armed != null) listener?.onFeedback(Feel.GESTURE)
                     invalidate()
                 }
             }
@@ -798,7 +831,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                     flick = null
                     overlay?.hidePreview()
                     pressAnim[k]?.animateTo(0f, dur(Motion.RELEASE))
-                    listener?.onFeedback("cancel")
+                    listener?.onFeedback(Feel.CANCEL)
                     invalidate()
                     return
                 }
@@ -858,7 +891,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 overlay?.hidePreview()
                 locateIn(overlay)
                 overlay?.showOptionRows(onLayer(activeRect!!), keyH, opts, lastX + layerOffset[0])
-                listener?.onFeedback("popup")
+                listener?.onFeedback(Feel.POPUP)
             }
         }
     }

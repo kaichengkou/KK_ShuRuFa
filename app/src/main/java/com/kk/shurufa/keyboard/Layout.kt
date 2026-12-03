@@ -19,17 +19,20 @@ enum class KeyStyle { NORMAL, FUNC, SOFT, ACTION, TINT }
 
 /**
  * What a function key does. [id] is its name in the layout files (`fn: backspace`) and the name
- * of its icon in [Icons]. A layout that names a function not listed here fails to load, so a
- * typo in an edited layout is reported instead of leaving a key that does nothing.
+ * of its icon in [Icons]; [said] is what a screen reader calls it. A layout that names a function
+ * not listed here fails to load, so a typo in an edited layout is reported instead of leaving a
+ * key that does nothing.
  */
-enum class Fn(val id: String) {
-    BACKSPACE("backspace"), SPACE("space"), ENTER("enter"), SHIFT("shift"),
-    LANGUAGE("language"), VOICE("voice"), ABC("abc"),
-    SYMBOLS("symbols"), MORE_SYMBOLS("more_symbols"), NUM("num"), SCI("sci"), SIMPLE("simple"), MATH("math"),
-    COLLAPSE("collapse"), REINPUT("reinput"), UNDO("undo"), LOCK("lock"), NEXT_SLOT("next_slot"),
-    LEFT("left"), RIGHT("right"), UP("up"), DOWN("down"),
-    WORD_LEFT("word_left"), WORD_RIGHT("word_right"), HOME("home"), END("end"),
-    SELECT("select"), SELECT_ALL("select_all"), COPY("copy"), CUT("cut"), PASTE("paste");
+enum class Fn(val id: String, val said: String) {
+    BACKSPACE("backspace", "删除"), SPACE("space", "空格"), ENTER("enter", "回车"), SHIFT("shift", "大写"),
+    LANGUAGE("language", "切换语言"), VOICE("voice", "语音输入"), ABC("abc", "字母"),
+    SYMBOLS("symbols", "符号"), MORE_SYMBOLS("more_symbols", "更多符号"), NUM("num", "数字"),
+    SCI("sci", "学术"), SIMPLE("simple", "标准"), MATH("math", "学术键盘"),
+    COLLAPSE("collapse", "收起"), REINPUT("reinput", "重输"), UNDO("undo", "撤销"), LOCK("lock", "锁定"),
+    NEXT_SLOT("next_slot", "下一格"),
+    LEFT("left", "左移"), RIGHT("right", "右移"), UP("up", "上移"), DOWN("down", "下移"),
+    WORD_LEFT("word_left", "上一个词"), WORD_RIGHT("word_right", "下一个词"), HOME("home", "行首"), END("end", "行尾"),
+    SELECT("select", "选择"), SELECT_ALL("select_all", "全选"), COPY("copy", "复制"), CUT("cut", "剪切"), PASTE("paste", "粘贴");
 
     /** Moves the caret (with shift held while selecting). */
     val movesCaret get() = this in CARET

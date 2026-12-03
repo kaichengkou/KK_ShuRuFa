@@ -49,8 +49,8 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         fun onQueryAction() {}
         /** The status line was tapped (it offered an action, like 重试). */
         fun onMessageTap() {}
-        /** "press" when a candidate, chip or button is touched, "popup" when a menu opens. */
-        fun onFeedback(kind: String) {}
+        /** [Feel.PRESS] when a candidate, chip or button is touched, [Feel.POPUP] when a menu opens. */
+        fun onFeedback(kind: Feel) {}
         /** 小K was held (摸摸头). */
         fun onKayPat() {}
         /** The greeting's 接着聊 ("chat"), or 已阅 / a tap anywhere else on it ("seen"). */
@@ -162,6 +162,47 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         if (m != mode) { fade.set(0f); fade.animateTo(1f, dur(Motion.SWAP), Motion.ENTER) }
         mode = m
         invalidate()
+        readerChanged()
+    }
+
+    // ---- 读屏 ----
+    init { readable { readables() } }
+
+    /** What a screen reader finds on the bar: the pinyin, the candidates in view, and the buttons. */
+    private fun readables(): List<Readable> {
+        val out = ArrayList<Readable>()
+        val list = mode == Mode.CANDIDATES || mode == Mode.PREDICTIONS
+        if (mode == Mode.CANDIDATES && preedit.isNotEmpty()) out += Readable("拼音 $preedit", RectF(preeditRect)) {}
+        if (list) {
+            val next = mode == Mode.PREDICTIONS
+            for (i in 0 until minOf(candCount, candidates.size)) {
+                val r = RectF(candRects[i]).apply { offset(-scrollX0, 0f) }
+                if (r.right <= 0f || r.left >= width) continue
+                out += Readable(candidates[i], r) { listener?.onCandidate(if (next) -1 - i else i) }
+            }
+        }
+        for ((id, r) in hits.all()) said(id)?.let { out += Readable(it, r) { tap(id) } }
+        return out
+    }
+
+    /** What a screen reader calls the button [id]; null for one it does not need to find. */
+    private fun said(id: String): String? = when {
+        id.startsWith("tool:") -> id.removePrefix("tool:").let { t -> ALL_TOOLS.firstOrNull { it.first == t }?.second ?: if (t == "quick") "快捷面板" else t }
+        id == "expand" -> if (expanded) "收起候选" else "更多候选"
+        id == "dismiss" -> "关闭"
+        id == "greet:seen" -> greetText
+        id == "greet:seen2" -> "已阅"
+        id == "greet:chat" -> "接着聊"
+        id == "query" -> "执行"
+        id == "clip" -> if (clipText.isEmpty()) "粘贴图片" else "粘贴$clipKind，$clipText"
+        id.startsWith("seg:") -> MODES.getOrNull(id.removePrefix("seg:").toInt())
+        id.startsWith("fmt:") -> FORMATS.getOrNull(id.removePrefix("fmt:").toInt())
+        id == "result" -> resultChip?.let { "填入结果 $it" }
+        id == "money" -> moneyChip?.let { "大写金额 ${it.second}" }
+        id == "done" -> "完成"
+        id == "message" -> message
+        id.startsWith("hint:") -> "知道了"
+        else -> null
     }
 
     fun showToolbar() = switchTo(Mode.TOOLBAR)
@@ -213,6 +254,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         if (!more) { scrollX0 = 0f; scroller.forceFinished(true); moreAskedAt = -1 }
         mode = Mode.CANDIDATES
         invalidate()
+        readerChanged()
     }
 
     fun showPredictions(words: List<String>, label: String = "", marks: List<String> = emptyList()) {
@@ -772,7 +814,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         overlay?.showOptions(RectF(r.left, r.bottom + r.height(), r.right, r.bottom + r.height() * 2), r.height(), opts,
             downX + layerOffset[0], fingerY = downY + layerOffset[1])
         menuOpen = true
-        listener?.onFeedback("popup")
+        listener?.onFeedback(Feel.POPUP)
     }
 
     private val scrollMax get() = max(0f, contentW - width + dp(48f))
@@ -816,7 +858,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 pressedClip = hit == "clip"
                 pressedDone = hit == "done"
                 pressedQuery = hit == "query"
-                if (pressedCand >= 0 || hit != null || preeditRect.contains(e.x, e.y)) listener?.onFeedback("press")
+                if (pressedCand >= 0 || hit != null || preeditRect.contains(e.x, e.y)) listener?.onFeedback(Feel.PRESS)
                 invalidate()
             }
             MotionEvent.ACTION_MOVE -> {

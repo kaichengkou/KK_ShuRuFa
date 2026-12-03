@@ -28,8 +28,8 @@ import kotlin.math.sqrt
  * speech the engine stops by itself.
  *
  * Chinese (and mixed Chinese-English) goes to SenseVoice; English and Russian to Whisper,
- * which is slower, so it only shows the final text of each sentence. The "system" engine uses
- * Android's recognizer instead. Callbacks arrive on the main thread.
+ * which is slower, so it only shows the final text of each sentence. The [SYSTEM] engine uses
+ * Android's recognizer instead, and an AI service ("id|model") hears each sentence once it ends. Callbacks arrive on the main thread.
  */
 class VoiceEngine(private val context: Context, private val prefs: Prefs) {
     interface Listener {
@@ -41,6 +41,15 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
     }
 
     enum class State { IDLE, LOADING, LISTENING, RECOGNIZING, ERROR }
+
+    companion object {
+        /** The [Prefs.voiceEngine] of the models on the phone (SenseVoice and Whisper). */
+        const val LOCAL = "whisper"
+        /** The [Prefs.voiceEngine] of Android's own recognizer. */
+        const val SYSTEM = "system"
+    }
+
+    private val viaSystem get() = prefs.voiceEngine == SYSTEM
 
     var listener: Listener? = null
     var state = State.IDLE
@@ -69,7 +78,7 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
     @Volatile private var remoteTarget: String? = null
 
     fun modelReady(lang: String): Boolean = when {
-        prefs.voiceEngine == "system" -> true
+        viaSystem -> true
         prefs.voiceEngine.contains('|') -> remote() != null
         usesWhisper(lang) -> VoiceModels.installed(context, VoiceModels.byId(prefs.voiceModel))
         else -> VoiceModels.SenseVoiceModel.installed(context)
@@ -78,12 +87,12 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
     fun start(lang: String) {
         if (state == State.LISTENING || state == State.LOADING) return
         session++
-        if (prefs.voiceEngine == "system") startSystem(lang) else startLocal(lang)
+        if (viaSystem) startSystem(lang) else startLocal(lang)
     }
 
     /** Stops listening; what was said so far is still recognized and delivered. */
     fun stop() {
-        if (prefs.voiceEngine == "system") { system?.stopListening(); return }
+        if (viaSystem) { system?.stopListening(); return }
         if (!running) return
         running = false
         // the microphone closes within a chunk; what was said is recognized now, and the panel

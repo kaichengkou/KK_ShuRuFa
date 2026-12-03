@@ -45,7 +45,7 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
     var onTap: ((Int) -> Unit)? = null
     var longOptions: ((Int) -> List<Output>)? = null
     var onLongOption: ((Int, Output) -> Unit)? = null
-    var onFeedback: ((String) -> Unit)? = null
+    var onFeedback: ((Feel) -> Unit)? = null
     /** Vertical drags anywhere on the strip resize the clipboard (phase 0 start, 1 move, 2 end). */
     var onVerticalDrag: ((phase: Int, rawY: Float, velocityY: Float) -> Unit)? = null
 
@@ -294,7 +294,7 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val r = onLayer(rectOf(i))
         overlay?.showOptions(RectF(r.left, r.top, r.right, r.top + dp(44f)), dp(44f), opts, downX + layerOffset[0])
         menuFor = i
-        onFeedback?.invoke("popup")
+        onFeedback?.invoke(Feel.POPUP)
         invalidate()
     }
 
@@ -313,7 +313,7 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 clearDown = false
                 if (e.actionMasked == MotionEvent.ACTION_UP && clearRect.contains(e.x, e.y)) {
                     val now = android.os.SystemClock.uptimeMillis()
-                    if (now - clearAsked < clearAskMs) { clearAsked = 0L; onClear?.invoke() } else { clearAsked = now; onFeedback?.invoke("tick") }
+                    if (now - clearAsked < clearAskMs) { clearAsked = 0L; onClear?.invoke() } else { clearAsked = now; onFeedback?.invoke(Feel.TICK) }
                 }
                 invalidate()
             }
@@ -333,7 +333,7 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 downAt = android.os.SystemClock.uptimeMillis()
                 pressed = hit(e.x, e.y)
                 tickIndex = nearest(scrollPos)
-                if (pressed >= 0) { onFeedback?.invoke("press"); handler.postDelayed(longRunnable, 420) }
+                if (pressed >= 0) { onFeedback?.invoke(Feel.PRESS); handler.postDelayed(longRunnable, 420) }
                 parent?.requestDisallowInterceptTouchEvent(true)
                 invalidate()
             }
@@ -357,7 +357,7 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
                     if (p > maxScroll) p = scrollPos - (e.x - lastX) * 0.35f
                     scrollPos = p.coerceIn(-dp(60f), maxScroll + dp(60f))
                     val idx = nearest(scrollPos)
-                    if (idx != tickIndex && scrollPos in 0f..maxScroll) { tickIndex = idx; onFeedback?.invoke("tick") }
+                    if (idx != tickIndex && scrollPos in 0f..maxScroll) { tickIndex = idx; onFeedback?.invoke(Feel.TICK) }
                     invalidate()
                 }
                 lastX = e.x

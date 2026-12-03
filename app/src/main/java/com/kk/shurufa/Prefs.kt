@@ -28,6 +28,11 @@ enum class AiAssist(override val id: String) : Named { OFF("off"), CLOUD("cloud"
 /** Where AI suggestions show: a small card at the keyboard's top right, or among the candidates. */
 enum class AiPlace(override val id: String) : Named { FLOAT("float"), BAR("bar") }
 
+/** 思考深度: how long the AI models may think before they answer. */
+enum class Thinking(override val id: String, val title: String) : Named {
+    OFF("off", "不思考"), LOW("low", "浅"), MEDIUM("medium", "中"), HIGH("high", "深"),
+}
+
 /** What sliding along the space key does. */
 enum class SpaceSwipe(override val id: String) : Named { LANGUAGE("language"), CURSOR("cursor"), NONE("none") }
 
@@ -168,7 +173,7 @@ class Prefs(context: Context) {
     /** 改写: the way last used. */
     val kayRewrite get() = s(KAY_REWRITE, "polish")
     /** 思考深度: "off" (the default: as little as each model allows), "low", "medium", "high". */
-    val aiThinking get() = s(AI_THINKING, "off")
+    val aiThinking get() = named(AI_THINKING, Thinking.OFF)
     /** 小鲨鱼's own words for the AI, when the person wrote them (blank: the built-in ones). */
     val kayPromptChat get() = s(KAY_PROMPT_CHAT, "")
     val kayPromptGreet get() = s(KAY_PROMPT_GREET, "")
@@ -267,7 +272,7 @@ class Prefs(context: Context) {
     val emojiAutoUpdate get() = b(EMOJI_AUTO_UPDATE, true)
 
     // Voice
-    val voiceEngine get() = s(VOICE_ENGINE, "whisper")
+    val voiceEngine get() = s(VOICE_ENGINE, com.kk.shurufa.voice.VoiceEngine.LOCAL)
     val voiceModel get() = s(VOICE_MODEL, "small")
     val voiceSource get() = s(VOICE_SOURCE, "hf")
     val voiceLang get() = s(VOICE_LANG, "follow")

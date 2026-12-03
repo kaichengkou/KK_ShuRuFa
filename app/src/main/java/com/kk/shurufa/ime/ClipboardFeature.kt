@@ -1,6 +1,5 @@
 package com.kk.shurufa.ime
 
-import com.kk.shurufa.keyboard.Ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -12,10 +11,12 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import com.kk.shurufa.keyboard.ClipStrip
+import com.kk.shurufa.keyboard.Feel
 import com.kk.shurufa.keyboard.GridPanel
 import com.kk.shurufa.keyboard.Output
 import com.kk.shurufa.keyboard.SheetHandle
 import com.kk.shurufa.keyboard.TabStrip
+import com.kk.shurufa.keyboard.Ui
 import java.io.File
 
 /**
@@ -82,17 +83,17 @@ class ClipboardFeature(private val host: Host) {
      */
     fun chip(): Pair<String, String>? {
         val t = pendingChip() ?: return null
-        val k = ClipHistory.classify(t)
-        return when (k?.name) {
-            "图片" -> "" to "图片"
-            "验证码" -> k.value to k.name
-            else -> t to k?.name.orEmpty()
+        val m = ClipHistory.classify(t)
+        return when (m?.kind) {
+            ClipKind.IMAGE -> "" to m.kind.title
+            ClipKind.CODE -> m.value to m.kind.title
+            else -> t to m?.kind?.title.orEmpty()
         }
     }
 
     fun pasteChip() {
         val t = pendingChip() ?: return
-        paste(ClipHistory.classify(t)?.takeIf { it.name == "验证码" }?.value ?: t)
+        paste(ClipHistory.classify(t)?.takeIf { it.kind == ClipKind.CODE }?.value ?: t)
     }
 
     // ---- the panel ----
@@ -106,18 +107,26 @@ class ClipboardFeature(private val host: Host) {
     private lateinit var favs: GridPanel
     private var recent: List<ClipHistory.Entry> = emptyList()
     private var favItems: List<ClipHistory.Entry> = emptyList()
-    /** The kind shown ("" for all). */
-    private var filter = ""
+    /** The kind shown; null shows them all. */
+    private var filter: ClipKind? = null
 
     /** What a tap pastes: under a filter, only the part of the clip that matters. */
     private fun pasteText(e: ClipHistory.Entry): String =
-        if (filter.isEmpty()) e.text else ClipHistory.classify(e.text)?.value ?: e.text
+        if (filter == null) e.text else ClipHistory.classify(e.text)?.value ?: e.text
 
     /** Builds the panel for a new input view; [newHandle] makes a grab bar wired to the host. */
     fun build(newHandle: () -> SheetHandle): View {
         val dp = ctx.resources.displayMetrics.density
         panel = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        val fb: (String) -> Unit = { k -> host.haptics.play(when (k) { "popup" -> HapticEvent.POPUP; "tick" -> HapticEvent.OPTION; else -> HapticEvent.LETTER }) }
+        val fb: (Feel) -> Unit = { k ->
+            host.haptics.play(
+                when (k) {
+                    Feel.POPUP -> HapticEvent.POPUP
+                    Feel.TICK -> HapticEvent.OPTION
+                    else -> HapticEvent.LETTER
+                },
+            )
+        }
         strip = ClipStrip(ctx, prefs).apply {
             theme = host.kbTheme; overlay = host.overlay
             emptyText = "复制过的文字会出现在这里"
@@ -141,7 +150,7 @@ class ClipboardFeature(private val host: Host) {
         filters = TabStrip(ctx, prefs).apply {
             theme = host.kbTheme; compact = true
             onFeedback = { host.haptics.play(HapticEvent.OPTION) }
-            onTab = { k -> filter = k; refresh() }
+            onTab = { k -> filter = ClipKind.entries.firstOrNull { it.name == k }; refresh() }
         }
         applyLook()
         handle = newHandle()
@@ -171,23 +180,24 @@ class ClipboardFeature(private val host: Host) {
         val all = clips.entries()
         val kinds = all.associate { it.text to ClipHistory.classify(it.text) }
         // a filter for each kind there is; none at all while there is nothing to sort
-        val present = ClipHistory.KINDS.filter { k -> kinds.values.any { it?.name == k } }
-        if (filter.isNotEmpty() && filter !in present) filter = ""
+        val present = ClipKind.entries.filter { k -> kinds.values.any { it?.kind == k } }
+        val only = filter?.takeIf { it in present }
+        filter = only
         filters.visibility = if (present.isEmpty()) View.GONE else View.VISIBLE
-        filters.setTabs(listOf("" to "全部") + present.map { it to it }, filter)
-        fun shown(e: ClipHistory.Entry) = filter.isEmpty() || kinds[e.text]?.name == filter
+        filters.setTabs(listOf("" to "全部") + present.map { it.name to it.title }, only?.name.orEmpty())
+        fun shown(e: ClipHistory.Entry) = only == null || kinds[e.text]?.kind == only
         // under a filter a card shows what a tap pastes: the code, the link, the number
-        fun text(e: ClipHistory.Entry) = if (filter.isEmpty()) e.text else kinds[e.text]?.value ?: e.text
+        fun text(e: ClipHistory.Entry) = if (only == null) e.text else kinds[e.text]?.value ?: e.text
         // 最近 is what came in and is not kept: the kept ones are under 收藏
         recent = all.filter { !it.pinned && shown(it) }
         favItems = all.filter { it.pinned && shown(it) }
-        strip.emptyText = if (filter.isEmpty()) "复制过的文字会出现在这里" else "最近没有复制过$filter"
+        strip.emptyText = if (only == null) "复制过的文字会出现在这里" else "最近没有复制过${only.title}"
         strip.setCards(recent.map { e ->
-            if (ClipImages.isImage(e.text)) ClipStrip.Card("", "图片", e.pinned, isImage = true, image = thumb(e.text))
-            else ClipStrip.Card(text(e), kinds[e.text]?.name.orEmpty(), e.pinned)
+            if (ClipImages.isImage(e.text)) ClipStrip.Card("", ClipKind.IMAGE.title, e.pinned, isImage = true, image = thumb(e.text))
+            else ClipStrip.Card(text(e), kinds[e.text]?.kind?.title.orEmpty(), e.pinned)
         }, keep)
         favs.header = if (favItems.isEmpty()) "收藏" else "收藏 ${favItems.size}"
-        favs.tags = favItems.map { kinds[it.text]?.name.orEmpty() }
+        favs.tags = favItems.map { kinds[it.text]?.kind?.title.orEmpty() }
         favs.setItems(favItems.map { short(text(it)) }, resetScroll = !keep)
     }
 
@@ -239,6 +249,11 @@ class ClipboardFeature(private val host: Host) {
     private companion object { val SPACES = Regex("\\s+") }
 }
 
+/** What a clip is, in the order the clipboard's filter tabs show them; [title] is the tab's name and a card's tag. */
+enum class ClipKind(val title: String) {
+    IMAGE("图片"), CODE("验证码"), LINK("链接"), NUMBER("号码"), MAIL("邮箱"), FORMULA("公式"),
+}
+
 /**
  * Recent clipboard texts, newest first; pinned entries stay when the rest is cleared. Changes are
  * written to disk off the main thread, the newest state winning.
@@ -286,15 +301,12 @@ class ClipHistory(private val file: File, private val keep: () -> Int) {
     fun entries(): List<Entry> = list.toList()
     fun favorites(): List<Entry> = list.filter { it.pinned }
 
-    /** What a clip is (验证码, 链接 …) and the part of it that matters, e.g. the code in an SMS. */
-    data class Kind(val name: String, val value: String)
+    /** What a clip is, and the part of it that matters: the code in an SMS, the link in a share. */
+    data class Match(val kind: ClipKind, val value: String)
 
     companion object {
         /** The longest text kept of one copy. */
         const val MAX_CHARS = 20_000
-
-        /** The kinds the panel can filter by, in the order its tabs show them. */
-        val KINDS = listOf("图片", "验证码", "链接", "号码", "邮箱", "公式")
 
         private val LINK = Regex("(https?://|www\\.)[^\\s，。、；！？）)】」”\"'<>]+")
         private val MAIL = Regex("[\\w.+-]+@[\\w-]+(\\.[\\w-]+)+")
@@ -307,25 +319,22 @@ class ClipHistory(private val file: File, private val keep: () -> Int) {
         private val EQUATION = Regex("^[\\w\\s.+\\-*/^()=<>]{3,80}$")
 
         /** What [t] looks like, with the part of it worth pasting on its own; null for plain text. */
-        fun classify(t: String): Kind? {
-            if (ClipImages.isImage(t)) return Kind("图片", t)
+        fun classify(t: String): Match? {
+            if (ClipImages.isImage(t)) return Match(ClipKind.IMAGE, t)
             // a long text is judged by its start: the panel classifies every clip each time it shows
             val s = t.trim().let { if (it.length > 2000) it.substring(0, 2000) else it }
             if (s.isEmpty()) return null
             // a code: the whole clip, or a 4–8 digit run in a message that says it is one
-            if (s.length <= 8 && DIGITS.matches(s)) return Kind("验证码", s)
-            if (s.length <= 300 && CODE_WORDS.containsMatchIn(s)) DIGITS.find(s)?.let { return Kind("验证码", it.value) }
-            LINK.find(s)?.let { return Kind("链接", it.value.trimEnd('.', ',')) }
-            MAIL.find(s)?.let { return Kind("邮箱", it.value) }
-            MOBILE.find(s)?.let { return Kind("号码", it.value.filter { c -> c.isDigit() || c == '+' }) }
-            if (PHONE.matches(s) && s.count { it.isDigit() } >= 7) return Kind("号码", s)
+            if (s.length <= 8 && DIGITS.matches(s)) return Match(ClipKind.CODE, s)
+            if (s.length <= 300 && CODE_WORDS.containsMatchIn(s)) DIGITS.find(s)?.let { return Match(ClipKind.CODE, it.value) }
+            LINK.find(s)?.let { return Match(ClipKind.LINK, it.value.trimEnd('.', ',')) }
+            MAIL.find(s)?.let { return Match(ClipKind.MAIL, it.value) }
+            MOBILE.find(s)?.let { return Match(ClipKind.NUMBER, it.value.filter { c -> c.isDigit() || c == '+' }) }
+            if (PHONE.matches(s) && s.count { it.isDigit() } >= 7) return Match(ClipKind.NUMBER, s)
             if (s.length <= 400 && (LATEX.containsMatchIn(s) || MATH_SIGNS.containsMatchIn(s) ||
-                    (EQUATION.matches(s) && '=' in s && s.any { it in "+-*/^" } && s.any { it.isDigit() }))) return Kind("公式", s)
+                    (EQUATION.matches(s) && '=' in s && s.any { it in "+-*/^" } && s.any { it.isDigit() }))) return Match(ClipKind.FORMULA, s)
             return null
         }
-
-        /** A short tag for what a clip looks like. */
-        fun kind(t: String): String = classify(t)?.name.orEmpty()
     }
 }
 

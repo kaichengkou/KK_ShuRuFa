@@ -28,7 +28,8 @@ import kotlin.math.max
  * A vertically scrolling grid of text cells, in one of several styles:
  *  - SOLID / SOFT: key-like cells in fixed columns (symbols use SOFT);
  *  - RAIL: the category list beside symbols and emoji, with a highlight that glides between them;
- *  - FLAT: the expanded candidate grid; cells span 1..[columns] units by text length, separated by hairlines;
+ *  - FLAT: the expanded candidate grid; cells span 1..[columns] units by text length, rows ruled by
+ *    one unbroken hairline, words in a row parted by short ones;
  *  - CARD: two-line clipboard cards with a small tag;
  *  - PLAIN: emoji, with a corner mark on those that come in more forms.
  * Past either end the grid stretches a little and springs back.
@@ -59,7 +60,7 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     var longOptionRows: ((Int) -> List<List<Output>>)? = null
     var onLongOption: ((Int, Output) -> Unit)? = null
     /** Touch feedback: "press" when a cell is touched, "popup" when its menu opens. */
-    var onFeedback: ((String) -> Unit)? = null
+    var onFeedback: ((Feel) -> Unit)? = null
     /** Shown centered when there are no items. */
     var emptyText = ""
     /** Small section title drawn above the items (does not scroll). */
@@ -110,6 +111,20 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         scrollPos = scrollPos.coerceIn(0f, maxScroll)
         if (Motion.on(prefs) && resetScroll) { appear.set(0f); appear.animateTo(1f, dur(Motion.SWAP + 30), Motion.ENTER) }
         invalidate()
+        readerChanged()
+    }
+
+    // ---- 读屏 ----
+    init { readable { readables() } }
+
+    /** The cells in view, each named by what it shows: a card with its tag, a rare character with its reading. */
+    private fun readables(): List<Readable> = items.indices.mapNotNull { i ->
+        val shown = RectF(cells.getOrNull(i) ?: return@mapNotNull null).apply { offset(0f, -scrollPos) }
+        if (shown.bottom <= headerH() || shown.top >= height) return@mapNotNull null
+        // a correction mark (p→o) says nothing aloud; a reading (nǐ) does
+        val note = notes.getOrNull(i).orEmpty().takeUnless { '→' in it || '⇄' in it }.orEmpty()
+        val name = listOf(tags.getOrNull(i).orEmpty(), items[i], note).filter { it.isNotEmpty() }.joinToString("，")
+        Readable(name, shown) { onItem?.invoke(i) }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) { layoutCells(); layouts.clear(); fadeTop = null; fadeBottom = null }
@@ -229,6 +244,7 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         c.save()
         c.translate(0f, -scrollPos + (1 - a) * dp(10f))
         if (cellStyle == CellStyle.RAIL) again = drawRailHighlight(c, a) || again
+        if (cellStyle == CellStyle.FLAT) drawRowRules(c, a)
         for (i in items.indices) {
             val r = cells.getOrNull(i) ?: break
             if (r.bottom < scrollPos || r.top > scrollPos + height) continue
@@ -317,11 +333,33 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         } else label(c, s, r, sp(textSp), color, a, bold = sel)
     }
 
+    /**
+     * The FLAT grid's rows are ruled by one hairline each, edge to edge of the text, under every
+     * row but the last: a line per cell would break at each cell's edge and read as dashes.
+     */
+    private fun drawRowRules(c: Canvas, a: Float) {
+        val inset = dp(Ui.EDGE)
+        val hair = dp(0.7f)
+        bg.color = Colors.fade(theme.divider, a)
+        var last = Float.NaN
+        val final = cells.lastOrNull()?.bottom ?: return
+        for (r in cells) {
+            if (r.bottom == last || r.bottom == final) continue
+            last = r.bottom
+            if (r.bottom < scrollPos || r.bottom > scrollPos + height + hair) continue
+            c.drawRect(inset, r.bottom - hair, width - inset, r.bottom, bg)
+        }
+    }
+
     private fun drawFlatCell(c: Canvas, i: Int, s: String, r: RectF, a: Float) {
-        if (i == pressed) { bg.color = theme.soft; c.drawRect(r, bg) }
-        bg.color = theme.divider
-        c.drawRect(r.left + dp(6f), r.bottom - dp(0.7f), r.right - dp(6f), r.bottom, bg)
-        if (r.right < width - 1) c.drawRect(r.right - dp(0.7f), r.top + dp(14f), r.right, r.bottom - dp(14f), bg)
+        if (i == pressed) {
+            val rad = dp(prefs.keyRadiusDp)
+            bg.color = theme.soft
+            c.drawRoundRect(r.left + dp(3f), r.top + dp(3f), r.right - dp(3f), r.bottom - dp(3f), rad, rad, bg)
+        }
+        // words in a row are parted by a short hairline, not boxed
+        bg.color = Colors.fade(theme.divider, a)
+        if (r.right < width - 1) c.drawRect(r.right - dp(0.7f), r.top + dp(16f), r.right, r.bottom - dp(16f), bg)
         val note = notes.getOrNull(i).orEmpty()
         val color = if (highlightFirst && i == 0) theme.accent else theme.ink
         if (note.isNotEmpty()) {
@@ -404,7 +442,7 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         if (!rows.isNullOrEmpty()) overlay?.showOptionRows(r, dp(44f), rows, downX + layerOffset[0])
         else overlay?.showOptions(r, dp(44f), opts, downX + layerOffset[0])
         menuFor = i
-        onFeedback?.invoke("popup")
+        onFeedback?.invoke(Feel.POPUP)
         invalidate()
     }
 
@@ -430,7 +468,7 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 rawScroll = scrollPos
                 downAt = SystemClock.uptimeMillis()
                 pressed = hit(e.x, e.y)
-                if (pressed >= 0) onFeedback?.invoke("press")
+                if (pressed >= 0) onFeedback?.invoke(Feel.PRESS)
                 if (pressed >= 0 && (longOptions != null || longOptionRows != null)) handler.postDelayed(longRunnable, 420)
                 invalidate()
             }

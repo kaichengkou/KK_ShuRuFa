@@ -71,14 +71,14 @@ class VoiceFeature(private val host: Host, private val translate: TranslateServi
 
     private fun syncChips() {
         val engines = listOf(
-            PickList.Item("whisper", "本地模型", "SenseVoice · Whisper"),
-            PickList.Item("system", "系统识别", "Android"),
+            PickList.Item(VoiceEngine.LOCAL, "本地模型", "SenseVoice · Whisper"),
+            PickList.Item(VoiceEngine.SYSTEM, "系统识别", "Android"),
         ) + aiItems(prefs, Llm.speechTargets(prefs))
-        val cur = prefs.voiceEngine.let { if (it.contains('|')) Llm.resolve(prefs, it) ?: "whisper" else it }
+        val cur = prefs.voiceEngine.let { if (it.contains('|')) Llm.resolve(prefs, it) ?: VoiceEngine.LOCAL else it }
         view.engines = engines
         view.engine = cur
         view.engineName = when {
-            cur == "system" -> "系统识别"
+            cur == VoiceEngine.SYSTEM -> "系统识别"
             cur.contains('|') -> Llm.provider(Llm.targetId(cur)).title
             else -> if (engine().usesWhisper(lang())) "Whisper" else "SenseVoice"
         }

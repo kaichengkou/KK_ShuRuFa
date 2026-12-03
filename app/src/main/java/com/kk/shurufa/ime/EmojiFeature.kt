@@ -1,7 +1,5 @@
 package com.kk.shurufa.ime
 
-import com.kk.shurufa.keyboard.Fn
-import com.kk.shurufa.keyboard.Ui
 import android.content.Context
 import android.graphics.Paint
 import android.net.ConnectivityManager
@@ -9,9 +7,12 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import com.kk.shurufa.Prefs
+import com.kk.shurufa.keyboard.Feel
+import com.kk.shurufa.keyboard.Fn
 import com.kk.shurufa.keyboard.GridPanel
 import com.kk.shurufa.keyboard.Key
 import com.kk.shurufa.keyboard.Output
+import com.kk.shurufa.keyboard.Ui
 
 /**
  * 表情: the emoji panel (查找 · 最近 · the Unicode groups · 颜文字), skin tones on long-press, the
@@ -87,7 +88,7 @@ class EmojiFeature(private val host: Host) {
             theme = host.kbTheme; columns = 8; rowHeightDp = 42f; textSp = 23f; cellStyle = GridPanel.CellStyle.PLAIN
             emptyText = "发过的表情会出现在这里"
             onItem = { i -> shown.getOrNull(i)?.let { type(it) } }
-            onFeedback = { k -> host.haptics.play(if (k == "popup") HapticEvent.POPUP else HapticEvent.LETTER) }
+            onFeedback = { k -> host.haptics.play(if (k == Feel.POPUP) HapticEvent.POPUP else HapticEvent.LETTER) }
             overlay = host.overlay
             // 长按选肤色: the emoji and its forms, six to a row (one row per man/woman form)
             longOptionRows = { i -> shown.getOrNull(i)?.let { variantRows(it) }.orEmpty() }

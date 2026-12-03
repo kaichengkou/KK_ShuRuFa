@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.RectF
 import android.view.MotionEvent
 import com.kk.shurufa.Prefs
 import kotlin.math.abs
@@ -38,6 +39,18 @@ class TabStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
         if (first || current.isEmpty()) pill.snap(i.toFloat()) else if (selected != current) pill.animateTo(i.toFloat())
         current = selected
         invalidate()
+        readerChanged()
+    }
+
+    // ---- 读屏 ----
+    init {
+        readable {
+            tabs.mapIndexed { i, (id, name) ->
+                Readable(if (id == current) "$name，已选中" else name, RectF(edge(i), 0f, edge(i + 1), height.toFloat())) {
+                    if (id != current) { onFeedback?.invoke(); onTab?.invoke(id) }
+                }
+            }
+        }
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {

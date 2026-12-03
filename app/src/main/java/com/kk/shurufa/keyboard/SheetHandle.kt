@@ -23,7 +23,7 @@ class SheetHandle(context: Context, prefs: Prefs) : KbView(context, prefs) {
     var current = 0
     var onHeight: ((Int) -> Unit)? = null
     var onSettled: ((tall: Boolean) -> Unit)? = null
-    var onFeedback: ((String) -> Unit)? = null
+    var onFeedback: ((Feel) -> Unit)? = null
     /** After a drag, once the sheet has come to rest at a detent. */
     var onRest: (() -> Unit)? = null
     /** Being dragged or still settling: the app below should not be resized meanwhile. */
@@ -82,7 +82,7 @@ class SheetHandle(context: Context, prefs: Prefs) : KbView(context, prefs) {
         ticker.cancel()
         downY = rawY; startH = current; active = true; crossed = startH > (low + high) / 2
         grip.animateTo(1f, dur(Motion.PRESS + 60))
-        onFeedback?.invoke("press")
+        onFeedback?.invoke(Feel.PRESS)
         invalidate()
     }
 
@@ -95,7 +95,7 @@ class SheetHandle(context: Context, prefs: Prefs) : KbView(context, prefs) {
             else -> raw
         }.toInt()
         val nowCrossed = h > (low + high) / 2
-        if (nowCrossed != crossed) { crossed = nowCrossed; onFeedback?.invoke("press") }
+        if (nowCrossed != crossed) { crossed = nowCrossed; onFeedback?.invoke(Feel.PRESS) }
         current = h
         onHeight?.invoke(h)
     }
@@ -121,7 +121,7 @@ class SheetHandle(context: Context, prefs: Prefs) : KbView(context, prefs) {
         spring.enabled = Motion.on(prefs)
         spring.animateTo(target, velocity.coerceIn(-dp(4000f), dp(4000f)))
         if (spring.running) ticker.start() else { current = target.toInt(); onHeight?.invoke(current); onRest?.invoke() }
-        onFeedback?.invoke("gesture")
+        onFeedback?.invoke(Feel.GESTURE)
         onSettled?.invoke(tall)
     }
 

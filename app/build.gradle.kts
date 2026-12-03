@@ -133,6 +133,8 @@ tasks.named("preBuild") { dependsOn(prepareRimeData, prepareExtraData) }
 
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
+    // ExploreByTouchHelper: the drawn keys as TalkBack sees them
+    implementation("androidx.customview:customview:1.1.0")
     implementation("org.snakeyaml:snakeyaml-engine:2.9")
     implementation(platform("androidx.compose:compose-bom:2025.06.00"))
     implementation("androidx.activity:activity-compose:1.10.1")

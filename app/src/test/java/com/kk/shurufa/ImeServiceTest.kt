@@ -141,10 +141,10 @@ class ImeServiceTest {
             shot(view, "${tag}_$tool")
             if (tool == "clipboard") {
                 // the 验证码 filter: only the code, out of its message
-                ClipboardFeature::class.java.getDeclaredField("filter").apply { isAccessible = true }.set(clip, "验证码")
+                ClipboardFeature::class.java.getDeclaredField("filter").apply { isAccessible = true }.set(clip, com.kk.shurufa.ime.ClipKind.CODE)
                 clip.refresh(); idle()
                 shot(view, "${tag}_clipboard_codes")
-                ClipboardFeature::class.java.getDeclaredField("filter").apply { isAccessible = true }.set(clip, "")
+                ClipboardFeature::class.java.getDeclaredField("filter").apply { isAccessible = true }.set(clip, null)
             }
             // a second tap on the same button closes it again
             ime.onTool(tool); idle()

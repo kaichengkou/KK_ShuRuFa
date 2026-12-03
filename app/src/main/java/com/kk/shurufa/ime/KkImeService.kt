@@ -23,8 +23,10 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import com.kk.shurufa.AiPlace
 import com.kk.shurufa.Prefs
+import com.kk.shurufa.keyboard.BackspaceSwipe
 import com.kk.shurufa.keyboard.CandidateBar
 import com.kk.shurufa.keyboard.EditPanel
+import com.kk.shurufa.keyboard.Feel
 import com.kk.shurufa.keyboard.Fn
 import com.kk.shurufa.keyboard.KbTheme
 import com.kk.shurufa.keyboard.Key
@@ -40,6 +42,7 @@ import com.kk.shurufa.keyboard.SheetHandle
 import com.kk.shurufa.keyboard.FloatPills
 import com.kk.shurufa.keyboard.FrameRate
 import com.kk.shurufa.keyboard.SharkLife
+import com.kk.shurufa.keyboard.Shift
 import com.kk.shurufa.keyboard.TouchModel
 import com.kk.shurufa.online.AiBudget
 import com.kk.shurufa.online.Llm
@@ -127,7 +130,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
 
     private var lang = "zh"
     private var tempLang: String? = null
-    private var shift = 0
+    private var shift = Shift.OFF
     private var autoShift = false
     private var lastShiftTap = 0L
     private var lastSpaceAt = 0L
@@ -498,7 +501,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             (cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_DATETIME) && prefs.numberFieldMath -> Panel.NUM
             else -> Panel.LETTERS
         }
-        shift = 0; autoShift = false
+        shift = Shift.OFF; autoShift = false
         // 小K's line of the day: the first time the keyboard opens on a plain, empty text field
         greeting = null
         if (!restarting && panel == Panel.LETTERS && wordsHere && !prefs.incognito && clipboard.pendingChip() == null && kay.greetingDue() &&
@@ -846,7 +849,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     /** 面板高度档位: dragging the grab bar resizes the open panel live; it settles on one of two heights. */
     private fun newHandle() = SheetHandle(this, prefs).apply {
         theme = kbTheme
-        onFeedback = { k -> haptics.play(if (k == "gesture") HapticEvent.GESTURE else HapticEvent.OPTION) }
+        onFeedback = { k -> haptics.play(if (k == Feel.GESTURE) HapticEvent.GESTURE else HapticEvent.OPTION) }
         onHeight = { h -> content.getChildAt(0)?.let { v -> v.layoutParams = v.layoutParams.apply { height = h }; v.requestLayout() } }
         onSettled = { t -> tall = t }
         onRest = { root.requestLayout() }
@@ -856,7 +859,15 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         editPanel = EditPanel(this, prefs).apply {
             theme = kbTheme
             labels = prefs.cursorLabels
-            onFeedback = { k -> haptics.play(when (k) { "repeat" -> HapticEvent.REPEAT; "touch" -> HapticEvent.FUNCTION; else -> HapticEvent.CURSOR }) }
+            onFeedback = { k ->
+                haptics.play(
+                    when (k) {
+                        Feel.REPEAT -> HapticEvent.REPEAT
+                        Feel.TOUCH -> HapticEvent.FUNCTION
+                        else -> HapticEvent.CURSOR
+                    },
+                )
+            }
             onAction = { fn -> onEditAction(fn) }
         }
     }
@@ -1058,7 +1069,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
      * apps do not ask for sentence capitalization in their input type.
      */
     private fun updateAutoCap() {
-        if (!built || shift == 2) return
+        if (!built || shift == Shift.LOCKED) return
         val info = currentInputEditorInfo
         val cls = (info?.inputType ?: 0) and InputType.TYPE_MASK_CLASS
         val caps = panel == Panel.LETTERS && !isZh && prefs.autoCap && cls == InputType.TYPE_CLASS_TEXT && plainField && run {
@@ -1068,7 +1079,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             val t = before.trimEnd(' ')
             t.isEmpty() || t.last() in ".!?…\n。！？" && (before.endsWith(" ") || t.last() == '\n')
         }
-        val want = if (caps) 1 else if (autoShift) 0 else shift
+        val want = if (caps) Shift.ONCE else if (autoShift) Shift.OFF else shift
         if (want != shift || caps != autoShift) {
             shift = want; autoShift = caps
             keyboard.invalidate()
@@ -1105,7 +1116,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             // a query: Chinese letters still go through Rime, whose words then join the query
             if (isZh && isMain && t.length == 1 && t[0] in 'a'..'z' && rimeKey(t[0].code)) return
             finishComposing()
-            queryType(if (isMain && key.isLetter && shift > 0) t.uppercase() else t)
+            queryType(if (isMain && key.isLetter && shift.on) t.uppercase() else t)
             syncBar()
             return
         }
@@ -1136,7 +1147,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             syncBar()
             return
         }
-        val typed = if (isMain && key.isLetter && shift > 0) t.uppercase() else t
+        val typed = if (isMain && key.isLetter && shift.on) t.uppercase() else t
         if (ellipsis(typed)) {
             autoSpaced = false
             updateAutoCap()
@@ -1152,7 +1163,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         } else pangu(typed).let { made -> editor.type(made); madeAuto(made, typed) }
         if (fix != null) corrected = Correction(fix.first, fix.second, typed)
         autoSpaced = false
-        if (isMain && key.isLetter && shift == 1) { shift = 0; autoShift = false; keyboard.invalidate() }
+        if (isMain && key.isLetter && shift == Shift.ONCE) { shift = Shift.OFF; autoShift = false; keyboard.invalidate() }
         updateAutoCap()
         if (panel == Panel.LETTERS) { suggestWords(); syncBar() }
     }
@@ -1232,12 +1243,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             }
             Fn.SHIFT -> {
                 val now = SystemClock.uptimeMillis()
-                shift = when {
-                    shift == 2 -> 0
-                    shift == 1 && now - lastShiftTap < 350 -> 2
-                    shift == 1 -> 0
-                    else -> 1
-                }
+                shift = shift.tapped(quick = now - lastShiftTap < 350)
                 autoShift = false
                 lastShiftTap = now
                 keyboard.invalidate()
@@ -1302,7 +1308,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             t == "§clip" -> showPanel(Panel.CLIPBOARD)
             t == "§newline" -> editor.type("\n", pairable = false)
             t == "§action" -> editor.performEnter()
-            t == "§caps" -> { shift = 2; keyboard.invalidate() }
+            t == "§caps" -> { shift = Shift.LOCKED; keyboard.invalidate() }
         }
     }
 
@@ -1337,7 +1343,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         finishComposing()
         tempLang = null
         lang = id
-        shift = 0; autoShift = false
+        shift = Shift.OFF; autoShift = false
         predictions = emptyList()
         currentInputEditorInfo?.packageName?.let { if (prefs.perAppLanguage) prefs.setAppLanguage(it, id) }
         // the whole keyboard moves with the finger, as the space label does: swiped left, the
@@ -1352,8 +1358,9 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         if (deleted) haptics.play(HapticEvent.REPEAT)
     }
 
-    override fun onBackspaceGesture(action: String) {
-        if (action == "clear") clearAll() else undo()
+    override fun onBackspaceGesture(action: BackspaceSwipe) = when (action) {
+        BackspaceSwipe.CLEAR -> clearAll()
+        BackspaceSwipe.UNDO -> undo()
     }
 
     override fun onPress(key: Key) {
@@ -1671,13 +1678,15 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         notice(if (ok) "已删除学习记录，下次不再排在前面" else "这个词没有学习记录")
     }
 
-    override fun onFeedback(kind: String) {
+    override fun onFeedback(kind: Feel) {
         haptics.play(
             when (kind) {
-                "popup" -> HapticEvent.POPUP
-                "press" -> HapticEvent.LETTER
-                "cancel" -> HapticEvent.OPTION
-                else -> HapticEvent.GESTURE
+                Feel.POPUP -> HapticEvent.POPUP
+                Feel.PRESS -> HapticEvent.LETTER
+                Feel.CANCEL, Feel.TICK -> HapticEvent.OPTION
+                Feel.REPEAT -> HapticEvent.REPEAT
+                Feel.TOUCH -> HapticEvent.FUNCTION
+                Feel.GESTURE -> HapticEvent.GESTURE
             },
         )
     }
