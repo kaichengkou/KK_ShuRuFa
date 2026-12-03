@@ -30,8 +30,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kk.shurufa.AiAssist
+import com.kk.shurufa.AiPlace
 import com.kk.shurufa.Prefs
 import com.kk.shurufa.keyboard.Key
+import com.kk.shurufa.online.Llm
 
 // 设置 · AI 服务 and 小鲨鱼 (小K, 提示词, the model each AI feature uses).
 
@@ -41,7 +44,7 @@ private fun ProviderCard(prefs: Prefs, p: com.kk.shurufa.online.Llm.Provider, on
     val main = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
     var open by remember { mutableStateOf(L.configured(prefs, p.id)) }
     var key by remember { mutableStateOf(L.key(prefs, p.id)) }
-    var base by remember { mutableStateOf(prefs.sp.getString("llm_${p.id}_base", "")!!) }
+    var base by remember { mutableStateOf(prefs.string(Llm.Keys.base(p.id))) }
     var shown by remember { mutableStateOf(false) }
     var test by remember { mutableStateOf("") }
     var tick by remember { mutableIntStateOf(0) }
@@ -57,12 +60,12 @@ private fun ProviderCard(prefs: Prefs, p: com.kk.shurufa.online.Llm.Provider, on
             Text(if (open) "收起" else "设置", color = MaterialTheme.colorScheme.primary)
         }
         if (!open) return@Column
-        OutlinedTextField(key, { key = it.trim(); prefs.put("llm_${p.id}_key", key); onChanged() }, Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        OutlinedTextField(key, { key = it.trim(); prefs.put(Llm.Keys.key(p.id), key); onChanged() }, Modifier.fillMaxWidth().padding(vertical = 4.dp),
             label = { Text("API Key") }, singleLine = true, placeholder = { Text(p.keyHint) },
             visualTransformation = if (shown) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
             trailingIcon = { TextButton(onClick = { shown = !shown }) { Text(if (shown) "隐藏" else "显示") } })
-        if (p.id == "custom") Choice(prefs, "llm_custom_protocol", "接口格式", L.PROTOCOLS)
-        if (p.id != "claude") OutlinedTextField(base, { base = it.trim(); prefs.put("llm_${p.id}_base", base); onChanged() }, Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        if (p.id == "custom") Choice(prefs, Llm.Keys.CUSTOM_PROTOCOL, "接口格式", Llm.Protocol.entries.map { it.id to it.title })
+        if (p.id != "claude") OutlinedTextField(base, { base = it.trim(); prefs.put(Llm.Keys.base(p.id), base); onChanged() }, Modifier.fillMaxWidth().padding(vertical = 4.dp),
             label = { Text("接口地址") }, singleLine = true, placeholder = { Text(p.defaultBase.ifEmpty { "https://…/v1" }) })
         // models: the default one (tap for the list of enabled ones), and 管理模型 to enable more
         var pickDefault by remember { mutableStateOf(false) }
@@ -84,15 +87,15 @@ private fun ProviderCard(prefs: Prefs, p: com.kk.shurufa.online.Llm.Provider, on
         }
         if (fetching.isNotEmpty() && fetching != "…") Text(fetching, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         if (pickDefault) PickerDialog("${p.title} 默认模型", enabled.map { it to it }, current, onPick = { m ->
-            prefs.put("llm_${p.id}_model", m); tick++; onChanged() }, onClose = { pickDefault = false })
+            prefs.put(Llm.Keys.model(p.id), m); tick++; onChanged() }, onClose = { pickDefault = false })
         if (manage) {
             val all = (L.cachedModels(prefs, p.id) + L.MODEL_SUGGESTIONS[p.id].orEmpty() + enabled).distinct()
             var checked by remember { mutableStateOf(enabled.toSet()) }
             PickerDialog("选中启用（${p.title}）", all.map { it to it }, null, checked, onPick = {}, onToggle = { m, on ->
                 checked = if (on) checked + m else checked - m
                 L.setEnabledModels(prefs, p.id, all.filter { it in checked })
-                if (on && checked.size == 1) prefs.put("llm_${p.id}_model", m)
-                if (!on && m == L.model(prefs, p.id)) checked.firstOrNull()?.let { prefs.put("llm_${p.id}_model", it) }
+                if (on && checked.size == 1) prefs.put(Llm.Keys.model(p.id), m)
+                if (!on && m == L.model(prefs, p.id)) checked.firstOrNull()?.let { prefs.put(Llm.Keys.model(p.id), it) }
                 tick++; onChanged()
             }, onClose = { manage = false })
         }
@@ -102,7 +105,7 @@ private fun ProviderCard(prefs: Prefs, p: com.kk.shurufa.online.Llm.Provider, on
                 placeholder = { Text("手动添加模型名") })
             TextButton(enabled = manual.isNotBlank(), onClick = {
                 L.setEnabledModels(prefs, p.id, enabled + manual)
-                if (enabled.isEmpty() || L.model(prefs, p.id).isBlank()) prefs.put("llm_${p.id}_model", manual)
+                if (enabled.isEmpty() || L.model(prefs, p.id).isBlank()) prefs.put(Llm.Keys.model(p.id), manual)
                 manual = ""; tick++; onChanged()
             }) { Text("添加") }
         }
@@ -257,35 +260,36 @@ internal fun OnlinePage(prefs: Prefs, openServices: () -> Unit) {
     Group("AI 帮打字") {
         LocalPageKeys.current?.add(Prefs.AI_ASSIST)
         var mode by remember { mutableStateOf(prefs.aiAssist) }
-        val options = listOf("off" to "关", "cloud" to "云联想", "candidate" to "AI 候选")
+        val options = listOf(AiAssist.OFF to "关", AiAssist.CLOUD to "云联想", AiAssist.CANDIDATE to "AI 候选")
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("两种只能开一种")
-            ResetMark(mode != "off") { mode = "off"; prefs.put(Prefs.AI_ASSIST, "off") }
+            ResetMark(mode != AiAssist.OFF) { mode = AiAssist.OFF; prefs.put(Prefs.AI_ASSIST, AiAssist.OFF) }
         }
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-            options.forEachIndexed { i, (id, name) ->
-                SegmentedButton(selected = mode == id, onClick = { mode = id; prefs.put(Prefs.AI_ASSIST, id) },
+            options.forEachIndexed { i, (choice, name) ->
+                SegmentedButton(selected = mode == choice, onClick = { mode = choice; prefs.put(Prefs.AI_ASSIST, choice) },
                     shape = SegmentedButtonDefaults.itemShape(i, options.size)) { Text(name, maxLines = 1) }
             }
         }
         when (mode) {
-            "cloud" -> {
+            AiAssist.CLOUD -> {
                 Note("打字停顿时，把光标前的字发给 AI，它给的几种接法显示出来。临时模式、密码和地址栏里不发。")
                 IntSlider(prefs, Prefs.CLOUD_PAUSE, "停顿多久再问", 300, 150..1500, " 毫秒", "短一些来得快，长一些问得少、省电也省额度")
                 Toggle(prefs, Prefs.AI_UNMETERED, "只在 Wi-Fi 下问", "用流量时不发请求：移动网络每次联网都要唤醒基带，比键盘本身耗电得多", false)
                 IntSlider(prefs, Prefs.CLOUD_CONTEXT, "带上前文", 80, 20..200, " 字", "越多越懂上下文，也发出去越多")
                 IntSlider(prefs, Prefs.CLOUD_COUNT, "给几种接法", 3, 1..5, " 种")
             }
-            "candidate" -> {
+            AiAssist.CANDIDATE -> {
                 Note("打长拼音停顿时，把拼音和前面几个字发给 AI，它给出一个整句。密码和地址栏里不发。")
                 IntSlider(prefs, Prefs.AI_CAND_SYLLABLES, "几个音节起问", 3, 2..8, " 个")
                 IntSlider(prefs, Prefs.AI_CAND_PAUSE, "停顿多久再问", 450, 200..1500, " 毫秒")
                 Toggle(prefs, Prefs.AI_UNMETERED, "只在 Wi-Fi 下问", "用流量时不发请求：移动网络每次联网都要唤醒基带，比键盘本身耗电得多", false)
                 IntSlider(prefs, Prefs.AI_CAND_CONTEXT, "带上前文", 20, 0..80, " 字")
             }
+            AiAssist.OFF -> {}
         }
-        if (mode != "off") {
-            Choice(prefs, Prefs.AI_PLACE, "显示在", listOf("float" to "键盘右上角", "bar" to "候选栏里"), def = "float")
+        if (mode != AiAssist.OFF) {
+            Choice(prefs, Prefs.AI_PLACE, "显示在", listOf(AiPlace.FLOAT.id to "键盘右上角", AiPlace.BAR.id to "候选栏里"), def = AiPlace.FLOAT.id)
             if (targets.isNotEmpty()) {
                 var pickQuick by remember { mutableStateOf(false) }
                 val q = prefs.quickTarget.takeIf { it.isNotEmpty() }?.let { com.kk.shurufa.online.Llm.resolve(prefs, it) }

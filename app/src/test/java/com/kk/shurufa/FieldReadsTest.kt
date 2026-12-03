@@ -10,6 +10,7 @@ import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import androidx.test.core.app.ApplicationProvider
 import com.kk.shurufa.ime.KkImeService
+import com.kk.shurufa.keyboard.Fn
 import com.kk.shurufa.keyboard.Key
 import com.kk.shurufa.keyboard.Output
 import org.junit.Assert.assertEquals
@@ -50,7 +51,7 @@ class FieldReadsTest {
         val per = StringBuilder()
         for (ch in s) {
             val r0 = field.reads
-            if (ch == ' ') ime.onFunction(Key(fn = "space")) else { val k = Key(main = Output.of(ch.toString())); ime.onOutput(k, k.main!!) }
+            if (ch == ' ') ime.onFunction(Key(fn = Fn.SPACE)) else { val k = Key(main = Output.of(ch.toString())); ime.onOutput(k, k.main!!) }
             per.append(ch).append(field.reads - r0).append(' ')
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(5))
         }

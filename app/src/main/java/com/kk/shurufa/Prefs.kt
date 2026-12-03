@@ -3,6 +3,34 @@ package com.kk.shurufa
 import android.content.Context
 import android.content.SharedPreferences
 
+/** A setting with a few named values: [id] is what the settings file holds. */
+interface Named {
+    val id: String
+}
+
+/** 明暗: as the system is, or always light, or always dark. */
+enum class Brightness(override val id: String) : Named {
+    SYSTEM("system"), LIGHT("light"), DARK("dark");
+
+    fun isDark(systemDark: Boolean) = when (this) {
+        SYSTEM -> systemDark
+        LIGHT -> false
+        DARK -> true
+    }
+
+    /** The quick panel's tile steps through them in this order. */
+    fun next() = entries[(ordinal + 1) % entries.size]
+}
+
+/** AI 帮打字, one at a time: 云联想 when typing pauses, or an AI 候选 for long pinyin. */
+enum class AiAssist(override val id: String) : Named { OFF("off"), CLOUD("cloud"), CANDIDATE("candidate") }
+
+/** Where AI suggestions show: a small card at the keyboard's top right, or among the candidates. */
+enum class AiPlace(override val id: String) : Named { FLOAT("float"), BAR("bar") }
+
+/** What sliding along the space key does. */
+enum class SpaceSwipe(override val id: String) : Named { LANGUAGE("language"), CURSOR("cursor"), NONE("none") }
+
 /**
  * Every user setting in one place. The settings screen and the input method both read from
  * here. What the keyboard merely remembers while it is used (recent emoji and symbols, the
@@ -22,9 +50,14 @@ class Prefs(context: Context) {
     private fun i(key: String, def: Int) = sp.getInt(key, def)
     private fun f(key: String, def: Float) = sp.getFloat(key, def)
     private fun s(key: String, def: String) = sp.getString(key, def) ?: def
+    /** A text setting by its name, for settings whose names are made (each AI service's own). */
+    fun string(key: String, def: String = "") = s(key, def)
+    /** A [Named] setting; a value this version does not know reads as [def]. */
+    private inline fun <reified E> named(key: String, def: E): E where E : Enum<E>, E : Named =
+        sp.getString(key, null)?.let { v -> enumValues<E>().firstOrNull { it.id == v } } ?: def
 
     // Appearance
-    val theme get() = s(THEME, "system")                 // system | light | dark
+    val theme get() = named(THEME, Brightness.SYSTEM)
     /** 风格: modern (cool grey, sans) or paper (纸墨: rice paper and ink, 宋体 candidates). */
     val style get() = s(STYLE, "modern")
     val keyHeightDp get() = i(KEY_HEIGHT, 48)
@@ -67,8 +100,9 @@ class Prefs(context: Context) {
     // Gestures
     val flickDp get() = f(FLICK_DP, 22f)
     val longPressMs get() = i(LONG_PRESS_MS, 300)
-    val spaceSwipe get() = s(SPACE_SWIPE, "language")     // language | cursor | none
-    val spaceLongPress get() = s(SPACE_LONG_PRESS, "cursor") // cursor | none
+    val spaceSwipe get() = named(SPACE_SWIPE, SpaceSwipe.LANGUAGE)
+    /** A long press on space drags the caret (stored as cursor | none). */
+    val spaceHoldMovesCaret get() = s(SPACE_LONG_PRESS, "cursor") == "cursor"
     val cursorStepDp get() = f(CURSOR_STEP_DP, 11f)
     val backspaceSwipe get() = b(BACKSPACE_SWIPE, true)   // up = clear, down = undo
     val backspaceRepeatMs get() = i(BACKSPACE_REPEAT, 55)
@@ -114,14 +148,14 @@ class Prefs(context: Context) {
      * AI 帮打字, one at a time: off, candidate (AI 候选 for long pinyin) or cloud (云联想 when
      * typing pauses). Before it was one setting, each had its own switch; those are read once.
      */
-    val aiAssist: String get() = sp.getString(AI_ASSIST, null) ?: when {
-        b(CLOUD_PREDICT, false) -> "cloud"
-        b(AI_CANDIDATE, false) -> "candidate"
-        else -> "off"
+    val aiAssist: AiAssist get() = when {
+        sp.contains(AI_ASSIST) -> named(AI_ASSIST, AiAssist.OFF)
+        b(CLOUD_PREDICT, false) -> AiAssist.CLOUD
+        b(AI_CANDIDATE, false) -> AiAssist.CANDIDATE
+        else -> AiAssist.OFF
     }
-    val aiCandidate get() = aiAssist == "candidate"
-    /** Where AI suggestions show: float (a small card at the keyboard's top right) or bar (among the candidates). */
-    val aiPlace get() = s(AI_PLACE, "float")
+    val aiCandidate get() = aiAssist == AiAssist.CANDIDATE
+    val aiPlace get() = named(AI_PLACE, AiPlace.FLOAT)
     /** 小K: its name, the line of the day (written by the AI or not), talks a day. */
     val kayName get() = s(KAY_NAME, "小K").ifBlank { "小K" }
     val kayGreet get() = b(KAY_GREET, true)
@@ -198,7 +232,7 @@ class Prefs(context: Context) {
     val aiCandPauseMs get() = sp.getInt(AI_CAND_PAUSE, 450)
     val aiCandContext get() = sp.getInt(AI_CAND_CONTEXT, 20)
     /** 云联想: the AI service suggests how the text goes on (sends the last 80 characters). */
-    val cloudPredict get() = aiAssist == "cloud"
+    val cloudPredict get() = aiAssist == AiAssist.CLOUD
     /** The service and model for 云联想 and AI 候选 ("id|model"); empty: the one for 改写. */
     val quickTarget get() = s(QUICK_TARGET, "")
     val pinyinMode get() = b(PINYIN_MODE, false)
@@ -267,6 +301,8 @@ class Prefs(context: Context) {
             is Int -> e.putInt(key, v)
             is Float -> e.putFloat(key, v)
             is String -> e.putString(key, v)
+            is Named -> e.putString(key, v.id)
+            else -> throw IllegalArgumentException("$key: a setting cannot hold ${v::class.simpleName}")
         }
         e.apply()
     }

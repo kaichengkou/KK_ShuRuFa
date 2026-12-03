@@ -12,6 +12,7 @@ import com.anthropic.errors.UnauthorizedException
 import com.anthropic.models.beta.messages.BetaOutputConfig
 import com.anthropic.models.beta.messages.BetaStopReason
 import com.anthropic.models.beta.messages.MessageCreateParams
+import com.kk.shurufa.Named
 import com.kk.shurufa.Prefs
 import org.json.JSONArray
 import org.json.JSONObject
@@ -24,28 +25,54 @@ import java.net.URL
  * protocol; Gemini has its own. All stream, so text appears while it is written.
  */
 object Llm {
-    /** [protocol]: "claude" (Anthropic Messages, official SDK), "openai" (Chat Completions) or "gemini". */
-    class Provider(val id: String, val title: String, val defaultModel: String, val defaultBase: String, val keyHint: String, val site: String, val protocol: String)
+    /** How a service is spoken to: Chat Completions, Anthropic Messages (the official SDK) or Gemini's own. */
+    enum class Protocol(override val id: String, val title: String) : Named {
+        OPENAI("openai", "OpenAI 格式"), CLAUDE("claude", "Anthropic 格式"), GEMINI("gemini", "Gemini 格式"),
+    }
 
-    val PROVIDERS = listOf(
-        Provider("claude", "Claude", "claude-opus-5-5", "", "sk-ant-…", "console.anthropic.com", "claude"),
-        Provider("openai", "OpenAI", "gpt-5-mini", "https://api.openai.com/v1", "sk-…", "platform.openai.com", "openai"),
-        Provider("gemini", "Gemini", "gemini-3.5-flash-lite", "https://generativelanguage.googleapis.com/v1beta", "AIza…", "aistudio.google.com", "gemini"),
-        Provider("deepseek", "DeepSeek", "deepseek-chat", "https://api.deepseek.com/v1", "sk-…", "platform.deepseek.com", "openai"),
-        Provider("qwen", "通义千问", "qwen-plus", "https://dashscope.aliyuncs.com/compatible-mode/v1", "sk-…", "bailian.console.aliyun.com", "openai"),
-        Provider("kimi", "Kimi", "moonshot-v1-8k", "https://api.moonshot.cn/v1", "sk-…", "platform.moonshot.cn", "openai"),
-        Provider("glm", "智谱 GLM", "glm-4-flash", "https://open.bigmodel.cn/api/paas/v4", "", "open.bigmodel.cn", "openai"),
-        Provider("doubao", "豆包（火山方舟）", "", "https://ark.cn-beijing.volces.com/api/v3", "", "console.volcengine.com/ark（模型填接入点 ID）", "openai"),
-        Provider("siliconflow", "硅基流动", "deepseek-ai/DeepSeek-V3", "https://api.siliconflow.cn/v1", "sk-…", "cloud.siliconflow.cn", "openai"),
-        Provider("openrouter", "OpenRouter", "openai/gpt-5-mini", "https://openrouter.ai/api/v1", "sk-or-…", "openrouter.ai", "openai"),
-        Provider("grok", "Grok（xAI）", "grok-4", "https://api.x.ai/v1", "xai-…", "console.x.ai", "openai"),
-        Provider("mistral", "Mistral", "mistral-small-latest", "https://api.mistral.ai/v1", "", "console.mistral.ai", "openai"),
-        Provider("custom", "自定义", "", "", "", "任何服务，选择接口格式", "openai"),
+    class Provider(
+        val id: String,
+        val title: String,
+        val defaultModel: String,
+        val defaultBase: String,
+        val keyHint: String,
+        val site: String,
+        val protocol: Protocol,
     )
 
-    val PROTOCOLS = listOf("openai" to "OpenAI 格式", "claude" to "Anthropic 格式", "gemini" to "Gemini 格式")
+    /** The settings file's names for each service's own settings (`llm_gemini_key` …). */
+    object Keys {
+        fun key(id: String) = "llm_${id}_key"
+        fun model(id: String) = "llm_${id}_model"
+        fun base(id: String) = "llm_${id}_base"
+        /** The models switched on (选中启用), one a line. */
+        fun enabled(id: String) = "llm_${id}_enabled"
+        /** The service's model list as last fetched, one a line. */
+        fun models(id: String) = "llm_${id}_models"
+        /** The protocol of the 自定义 service. */
+        const val CUSTOM_PROTOCOL = "llm_custom_protocol"
+    }
+
+    val PROVIDERS = listOf(
+        Provider("claude", "Claude", "claude-opus-5-5", "", "sk-ant-…", "console.anthropic.com", Protocol.CLAUDE),
+        Provider("openai", "OpenAI", "gpt-5-mini", "https://api.openai.com/v1", "sk-…", "platform.openai.com", Protocol.OPENAI),
+        Provider("gemini", "Gemini", "gemini-3.5-flash-lite", "https://generativelanguage.googleapis.com/v1beta", "AIza…", "aistudio.google.com", Protocol.GEMINI),
+        Provider("deepseek", "DeepSeek", "deepseek-chat", "https://api.deepseek.com/v1", "sk-…", "platform.deepseek.com", Protocol.OPENAI),
+        Provider("qwen", "通义千问", "qwen-plus", "https://dashscope.aliyuncs.com/compatible-mode/v1", "sk-…", "bailian.console.aliyun.com", Protocol.OPENAI),
+        Provider("kimi", "Kimi", "moonshot-v1-8k", "https://api.moonshot.cn/v1", "sk-…", "platform.moonshot.cn", Protocol.OPENAI),
+        Provider("glm", "智谱 GLM", "glm-4-flash", "https://open.bigmodel.cn/api/paas/v4", "", "open.bigmodel.cn", Protocol.OPENAI),
+        Provider("doubao", "豆包（火山方舟）", "", "https://ark.cn-beijing.volces.com/api/v3", "", "console.volcengine.com/ark（模型填接入点 ID）", Protocol.OPENAI),
+        Provider("siliconflow", "硅基流动", "deepseek-ai/DeepSeek-V3", "https://api.siliconflow.cn/v1", "sk-…", "cloud.siliconflow.cn", Protocol.OPENAI),
+        Provider("openrouter", "OpenRouter", "openai/gpt-5-mini", "https://openrouter.ai/api/v1", "sk-or-…", "openrouter.ai", Protocol.OPENAI),
+        Provider("grok", "Grok（xAI）", "grok-4", "https://api.x.ai/v1", "xai-…", "console.x.ai", Protocol.OPENAI),
+        Provider("mistral", "Mistral", "mistral-small-latest", "https://api.mistral.ai/v1", "", "console.mistral.ai", Protocol.OPENAI),
+        Provider("custom", "自定义", "", "", "", "任何服务，选择接口格式", Protocol.OPENAI),
+    )
+
     /** The protocol a provider speaks (the custom one is chosen in settings). */
-    fun protocol(prefs: Prefs, id: String) = if (id == "custom") prefs.sp.getString("llm_custom_protocol", "openai")!! else provider(id).protocol
+    fun protocol(prefs: Prefs, id: String): Protocol =
+        if (id == "custom") Protocol.entries.firstOrNull { it.id == prefs.string(Keys.CUSTOM_PROTOCOL) } ?: Protocol.OPENAI
+        else provider(id).protocol
 
     /** Suggested models per provider (any model name can be typed in settings). */
     val MODEL_SUGGESTIONS = mapOf(
@@ -56,9 +83,9 @@ object Llm {
     )
 
     fun provider(id: String) = PROVIDERS.firstOrNull { it.id == id } ?: PROVIDERS[0]
-    fun key(prefs: Prefs, id: String) = prefs.sp.getString("llm_${id}_key", if (id == "claude") prefs.aiKey else "")!!.trim()
-    fun model(prefs: Prefs, id: String) = prefs.sp.getString("llm_${id}_model", "")!!.trim().ifEmpty { provider(id).defaultModel }
-    fun base(prefs: Prefs, id: String) = prefs.sp.getString("llm_${id}_base", "")!!.trim().ifEmpty { provider(id).defaultBase }.trimEnd('/')
+    fun key(prefs: Prefs, id: String) = prefs.string(Keys.key(id), if (id == "claude") prefs.aiKey else "").trim()
+    fun model(prefs: Prefs, id: String) = prefs.string(Keys.model(id)).trim().ifEmpty { provider(id).defaultModel }
+    fun base(prefs: Prefs, id: String) = prefs.string(Keys.base(id)).trim().ifEmpty { provider(id).defaultBase }.trimEnd('/')
     fun configured(prefs: Prefs, id: String) = key(prefs, id).isNotEmpty() && model(prefs, id).isNotEmpty() && (id == "claude" || base(prefs, id).isNotEmpty())
     fun configuredIds(prefs: Prefs) = PROVIDERS.map { it.id }.filter { configured(prefs, it) }
 
@@ -66,11 +93,11 @@ object Llm {
 
     /** Models switched on for [id] (选中启用); the default model when none are. */
     fun enabledModels(prefs: Prefs, id: String): List<String> =
-        prefs.sp.getString("llm_${id}_enabled", "")!!.split('\n').filter { it.isNotBlank() }.ifEmpty { listOf(model(prefs, id)).filter { it.isNotBlank() } }
-    fun setEnabledModels(prefs: Prefs, id: String, models: List<String>) = prefs.put("llm_${id}_enabled", models.distinct().joinToString("\n"))
+        prefs.string(Keys.enabled(id)).split('\n').filter { it.isNotBlank() }.ifEmpty { listOf(model(prefs, id)).filter { it.isNotBlank() } }
+    fun setEnabledModels(prefs: Prefs, id: String, models: List<String>) = prefs.put(Keys.enabled(id), models.distinct().joinToString("\n"))
     /** The last fetched model list, kept so it can be searched without fetching again. */
-    fun cachedModels(prefs: Prefs, id: String): List<String> = prefs.sp.getString("llm_${id}_models", "")!!.split('\n').filter { it.isNotBlank() }
-    fun setCachedModels(prefs: Prefs, id: String, models: List<String>) = prefs.put("llm_${id}_models", models.joinToString("\n"))
+    fun cachedModels(prefs: Prefs, id: String): List<String> = prefs.string(Keys.models(id)).split('\n').filter { it.isNotBlank() }
+    fun setCachedModels(prefs: Prefs, id: String, models: List<String>) = prefs.put(Keys.models(id), models.joinToString("\n"))
 
     /** Every service and model that can be picked: ("id|model", "Service · model"). */
     fun targets(prefs: Prefs): List<Pair<String, String>> = configuredIds(prefs).flatMap { id ->
@@ -149,7 +176,7 @@ object Llm {
      * Gemini's light models; for the services' own addresses their quick model.
      */
     private fun fallbacks(prefs: Prefs, id: String): List<String> = when {
-        protocol(prefs, id) == "gemini" -> GEMINI_FALLBACK
+        protocol(prefs, id) == Protocol.GEMINI -> GEMINI_FALLBACK
         id == "claude" -> listOf("claude-haiku-5-5")
         id in FAST && base(prefs, id) == provider(id).defaultBase -> listOfNotNull(FAST[id])
         else -> emptyList()
@@ -221,7 +248,7 @@ object Llm {
      */
     fun warm(prefs: Prefs, target: String) {
         val id = targetId(target)
-        if (!configured(prefs, id) || protocol(prefs, id) == "claude") return
+        if (!configured(prefs, id) || protocol(prefs, id) == Protocol.CLAUDE) return
         val b = base(prefs, id)
         val now = android.os.SystemClock.elapsedRealtime()
         val last = warmedAt[b]
@@ -240,18 +267,41 @@ object Llm {
     private const val QUICK_CONNECT_MS = 4_000
     private const val QUICK_READ_MS = 8_000
 
-    private fun completeQuickRun(prefs: Prefs, id: String, m: String, system: String, user: String, cancelled: () -> Boolean, think: String): String {
-        return when (protocol(prefs, id)) {
-            "claude" -> try {
-                claude(key(prefs, id), m, system, user, {}, cancelled, if (id == "claude") null else base(prefs, id), think)
-            } catch (e: IllegalStateException) {
-                // the SDK's rate limit comes back as a message; it means the same as a 429
-                if (e.message?.contains("频繁") == true) throw HttpError(429, e.message.orEmpty()) else throw e
-            }
-            "gemini" -> gemini(base(prefs, id), key(prefs, id), m, system, user, {}, cancelled, think = think)
-            else -> openAi(base(prefs, id), key(prefs, id), m, system, user, {}, cancelled, id, think)
-        }.trim()
+    /**
+     * One request to a model: the service's address and key, the [model], and what it is told.
+     * [onText] gets the answer so far while it streams; [cancelled] is asked as it does. [think]
+     * is how hard the model may think (off, low, medium, high); [search] lets it look things up
+     * where the service can (Gemini's Google Search).
+     */
+    private data class Ask(
+        val base: String,
+        val key: String,
+        val model: String,
+        val system: String,
+        val user: String,
+        val onText: (String) -> Unit,
+        val cancelled: () -> Boolean,
+        val think: String,
+        val search: Boolean = false,
+    )
+
+    /** Sends [ask] to service [id] in the protocol it speaks. */
+    private fun send(prefs: Prefs, id: String, ask: Ask): String = when (protocol(prefs, id)) {
+        // Claude itself, or a service that speaks the Anthropic format at its own address
+        Protocol.CLAUDE -> claude(ask, ownAddress = id == "claude")
+        Protocol.GEMINI -> gemini(ask)
+        Protocol.OPENAI -> openAi(ask, id)
     }
+
+    private fun completeQuickRun(prefs: Prefs, id: String, m: String, system: String, user: String, cancelled: () -> Boolean, think: String): String =
+        try {
+            val asked = Ask(base(prefs, id), key(prefs, id), m, system, user, onText = {}, cancelled = cancelled, think = think)
+            send(prefs, id, asked).trim()
+        } catch (e: IllegalStateException) {
+            // the Claude SDK's rate limit comes back as a message; it means the same as a 429
+            if (protocol(prefs, id) == Protocol.CLAUDE && e.message?.contains("频繁") == true) throw HttpError(429, e.message.orEmpty())
+            throw e
+        }
 
     /** [search]: the service may look things up on the web first (Gemini's Google Search; others answer from what they know). */
     fun completeTarget(prefs: Prefs, target: String, system: String, user: String, onText: (String) -> Unit = {}, cancelled: () -> Boolean = { false }, search: Boolean = false): String =
@@ -278,12 +328,10 @@ object Llm {
                 if (cancelled()) return ""
                 var streamed = false
                 try {
-                    return withFirstToken(firstMs) { when (protocol(prefs, id)) {
-                        // Claude itself, or a service that speaks the Anthropic format at its own address
-                        "claude" -> claude(key(prefs, id), m, system, user, { streamed = true; onText(it) }, cancelled, if (id == "claude") null else base(prefs, id), think)
-                        "gemini" -> gemini(base(prefs, id), key(prefs, id), m, system, user, { streamed = true; onText(it) }, cancelled, search, think)
-                        else -> openAi(base(prefs, id), key(prefs, id), m, system, user, { streamed = true; onText(it) }, cancelled, id, think)
-                    } }.trim().also { if (m != m0) remember(prefs, id, model, m0, m, last) }
+                    val streaming: (String) -> Unit = { streamed = true; onText(it) }
+                    val asked = Ask(base(prefs, id), key(prefs, id), m, system, user, streaming, cancelled, think, search)
+                    return withFirstToken(firstMs) { send(prefs, id, asked) }.trim()
+                        .also { if (m != m0) remember(prefs, id, model, m0, m, last) }
                 } catch (e: SlowStart) {
                     // nothing within the time: the next, lighter model at once
                     markSlow(id, m); slowOne = m
@@ -303,7 +351,7 @@ object Llm {
 
     /** The default model was retired and a fallback answered: make that the default from now on. */
     private fun remember(prefs: Prefs, id: String, asked: String?, m0: String, m: String, why: HttpError?) {
-        if (asked.isNullOrBlank() && why?.gone == true && model(prefs, id) == m0) prefs.put("llm_${id}_model", m)
+        if (asked.isNullOrBlank() && why?.gone == true && model(prefs, id) == m0) prefs.put(Keys.model(id), m)
     }
 
     /** Gemini models to fall back on when the chosen one is overloaded or retired. */
@@ -384,7 +432,7 @@ object Llm {
         val key = key(prefs, id)
         if (key.isEmpty()) error("先填 API Key")
         return when (protocol(prefs, id)) {
-            "claude" -> {
+            Protocol.CLAUDE -> {
                 val client = AnthropicOkHttpClient.builder().apiKey(key).apply { if (id != "claude") baseUrl(base(prefs, id)) }.build()
                 try {
                     val out = ArrayList<String>()
@@ -395,7 +443,7 @@ object Llm {
                 } catch (e: AnthropicIoException) { error("连不上服务器，检查一下网络或地址")
                 } finally { client.close() }
             }
-            "gemini" -> {
+            Protocol.GEMINI -> {
                 val root = JSONObject(get("${base(prefs, id)}/models?pageSize=1000", mapOf("x-goog-api-key" to key)))
                 val arr = root.optJSONArray("models") ?: JSONArray()
                 (0 until arr.length()).map { arr.getJSONObject(it) }
@@ -437,7 +485,7 @@ object Llm {
     // ---- speech to text ----
 
     /** Targets that can transcribe audio (OpenAI-format audio endpoint, or Gemini listening to it). */
-    fun speechTargets(prefs: Prefs): List<Pair<String, String>> = targets(prefs).filter { (t, _) -> protocol(prefs, targetId(t)) != "claude" }
+    fun speechTargets(prefs: Prefs): List<Pair<String, String>> = targets(prefs).filter { (t, _) -> protocol(prefs, targetId(t)) != Protocol.CLAUDE }
 
     /**
      * Transcribes 16 kHz mono [pcm] with an AI service. [lang] is "zh", "en", "ru" or "auto".
@@ -447,15 +495,15 @@ object Llm {
         val id = targetId(target); val model = targetModel(prefs, target)
         if (!configured(prefs, id)) error("还没有设置 ${provider(id).title} 的 API Key")
         val wav = wav16(pcm)
-        val gemini = protocol(prefs, id) == "gemini"
+        val gemini = protocol(prefs, id) == Protocol.GEMINI
         val models = if (gemini) listOf(model) + GEMINI_FALLBACK.filter { it != model } else listOf(model)
         var last: HttpError? = null
         for (m in models) {
             for (attempt in 0..2) {
                 try {
                     return when (protocol(prefs, id)) {
-                        "gemini" -> geminiListen(base(prefs, id), key(prefs, id), m, wav, lang)
-                        "claude" -> error("${provider(id).title} 不支持语音识别")
+                        Protocol.GEMINI -> geminiListen(base(prefs, id), key(prefs, id), m, wav, lang)
+                        Protocol.CLAUDE -> error("${provider(id).title} 不支持语音识别")
                         else -> openAiTranscribe(base(prefs, id), key(prefs, id), m, wav, lang)
                     }.trim()
                 } catch (e: HttpError) {
@@ -538,18 +586,24 @@ object Llm {
         return claudeClients.getOrPut(id) { AnthropicOkHttpClient.builder().apiKey(key).apply { if (baseUrl != null) baseUrl(baseUrl) }.build() }
     }
 
-    private fun claude(key: String, model: String, system: String, user: String, onText: (String) -> Unit, cancelled: () -> Boolean, baseUrl: String? = null, thinking: String = "off"): String {
-        val client = claudeClient(key, baseUrl)
-        val out = Stream(onText)
+    /** [ownAddress]: Claude itself, not a service that speaks its format at an address of its own. */
+    private fun claude(ask: Ask, ownAddress: Boolean): String {
+        val model = ask.model
+        val client = claudeClient(ask.key, if (ownAddress) null else ask.base)
+        val out = Stream(ask.onText)
         val b = MessageCreateParams.builder()
             .model(model)
             .maxTokens(8000L)
-            .system(system)
-            .addUserMessage(user)
-        if (baseUrl == null) {
+            .system(ask.system)
+            .addUserMessage(ask.user)
+        if (ownAddress) {
             // Claude: short rewrites and translations are quick at low effort, and if a safety
             // classifier declines, the API retries on a suitable model by itself
-            val effort = when (thinking) { "medium" -> BetaOutputConfig.Effort.MEDIUM; "high" -> BetaOutputConfig.Effort.HIGH; else -> BetaOutputConfig.Effort.LOW }
+            val effort = when (ask.think) {
+                "medium" -> BetaOutputConfig.Effort.MEDIUM
+                "high" -> BetaOutputConfig.Effort.HIGH
+                else -> BetaOutputConfig.Effort.LOW
+            }
             b.outputConfig(BetaOutputConfig.builder().effort(effort).build())
                 .addBeta("server-side-fallback-2026-07-01")
                 .putAdditionalBodyProperty("fallbacks", JsonValue.from("default"))
@@ -562,7 +616,7 @@ object Llm {
                 firstToken.get()?.attach { stream.close() }
                 val it = stream.stream().iterator()
                 while (it.hasNext()) {
-                    if (cancelled()) break
+                    if (ask.cancelled()) break
                     val ev = it.next()
                     ev.contentBlockDelta().ifPresent { d -> firstToken.get()?.got(); d.delta().text().ifPresent { t -> sb.append(t.text()); out.text(sb) } }
                     ev.messageDelta().ifPresent { m -> m.delta().stopReason().ifPresent { r -> if (r == BetaStopReason.REFUSAL) refused = true } }
@@ -652,24 +706,27 @@ object Llm {
 
     // ---- OpenAI, DeepSeek and compatible services: Chat Completions ----
 
-    private fun openAi(base: String, key: String, model: String, system: String, user: String, onText: (String) -> Unit, cancelled: () -> Boolean, id: String = "", thinking: String = "off"): String {
+    private fun openAi(ask: Ask, id: String): String {
+        val model = ask.model
         fun body(reason: Boolean) = JSONObject()
             .put("model", model)
             .put("stream", true)
             .put("messages", JSONArray()
-                .put(JSONObject().put("role", "system").put("content", system))
-                .put(JSONObject().put("role", "user").put("content", user)))
-            .also { if (reason) openAiThinking(id, model, it, thinking) }
+                .put(JSONObject().put("role", "system").put("content", ask.system))
+                .put(JSONObject().put("role", "user").put("content", ask.user)))
+            .also { if (reason) openAiThinking(id, model, it, ask.think) }
+        val url = "${ask.base}/chat/completions"
+        val auth = mapOf("Authorization" to "Bearer ${ask.key}")
         val reason = model !in noReasoning
-        val c = try { post("$base/chat/completions", mapOf("Authorization" to "Bearer $key"), body(reason)) } catch (e: HttpError) {
+        val c = try { post(url, auth, body(reason)) } catch (e: HttpError) {
             // a model that does not take the reasoning setting: without it, and remembered
             if (!reason || e.code != 400) throw e
             noReasoning += model
-            post("$base/chat/completions", mapOf("Authorization" to "Bearer $key"), body(false))
+            post(url, auth, body(false))
         }
         val sb = StringBuilder()
-        val out = Stream(onText)
-        sse(c, cancelled) { d ->
+        val out = Stream(ask.onText)
+        sse(c, ask.cancelled) { d ->
             val choice = runCatching { JSONObject(d).getJSONArray("choices").optJSONObject(0) }.getOrNull() ?: return@sse
             val t = choice.optJSONObject("delta")?.optString("content").orEmpty()
             if (t.isNotEmpty() && t != "null") { sb.append(t); out.text(sb) }
@@ -682,22 +739,27 @@ object Llm {
 
     private class NoTools : RuntimeException()
 
-    private fun gemini(base: String, key: String, model: String, system: String, user: String, onText: (String) -> Unit, cancelled: () -> Boolean, search: Boolean = false, think: String = "off"): String =
-        try { geminiRun(base, key, model, system, user, onText, cancelled, search, think) } catch (e: NoTools) { geminiRun(base, key, model, system, user, onText, cancelled, false, think) }
+    private fun gemini(ask: Ask): String =
+        try { geminiRun(ask) } catch (e: NoTools) { geminiRun(ask.copy(search = false)) }
 
-    private fun geminiRun(base: String, key: String, model: String, system: String, user: String, onText: (String) -> Unit, cancelled: () -> Boolean, search: Boolean, think: String): String {
-        // some models (Gemma, the transcribe model) refuse a system instruction: put it in the message instead
-        val tools = search && model !in noTools && android.os.SystemClock.elapsedRealtime() >= (searchPausedUntil[model] ?: 0L)
+    private fun geminiRun(ask: Ask): String {
+        val model = ask.model
+        val system = ask.system
+        val user = ask.user
+        val auth = mapOf("x-goog-api-key" to ask.key)
+        val tools = ask.search && model !in noTools && android.os.SystemClock.elapsedRealtime() >= (searchPausedUntil[model] ?: 0L)
+        // some models (Gemma, the transcribe model) refuse a system instruction: [fold] puts it in the message instead
         fun body(fold: Boolean) = JSONObject().apply {
             if (!fold) put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
             // 帮忙查: Google Search, where the model can use it
             if (tools) put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
-            put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", if (fold) "$system\n\n$user" else user)))))
+            val text = if (fold) "$system\n\n$user" else user
+            put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", text)))))
         }
-        val url = "$base/models/$model:streamGenerateContent?alt=sse"
-        val c = withThinking(model, think) { cfg ->
-            if (model in noSystem) post(url, mapOf("x-goog-api-key" to key), body(true).put("generationConfig", cfg))
-            else try { post(url, mapOf("x-goog-api-key" to key), body(false).put("generationConfig", cfg)) } catch (e: HttpError) {
+        val url = "${ask.base}/models/$model:streamGenerateContent?alt=sse"
+        val c = withThinking(model, ask.think) { cfg ->
+            if (model in noSystem) post(url, auth, body(true).put("generationConfig", cfg))
+            else try { post(url, auth, body(false).put("generationConfig", cfg)) } catch (e: HttpError) {
                 // a model without search: asked again without it, and not offered it again
                 if (tools && e.code == 400 && (e.detail.contains("tool", true) || e.detail.contains("search", true))) { noTools += model; throw NoTools() }
                 // the search's own quota (none at all on many free keys) is not the model's: asked
@@ -705,12 +767,12 @@ object Llm {
                 if (tools && e.code == 429) { searchPausedUntil[model] = android.os.SystemClock.elapsedRealtime() + SEARCH_PAUSE_MS; throw NoTools() }
                 if (e.code != 400 || !e.detail.contains("instruction", true)) throw e
                 noSystem += model
-                post(url, mapOf("x-goog-api-key" to key), body(true).put("generationConfig", cfg))
+                post(url, auth, body(true).put("generationConfig", cfg))
             }
         }
         val sb = StringBuilder()
-        val out = Stream(onText)
-        sse(c, cancelled) { d ->
+        val out = Stream(ask.onText)
+        sse(c, ask.cancelled) { d ->
             val parts = runCatching { JSONObject(d).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts") }.getOrNull() ?: return@sse
             for (i in 0 until parts.length()) {
                 val p = parts.getJSONObject(i)

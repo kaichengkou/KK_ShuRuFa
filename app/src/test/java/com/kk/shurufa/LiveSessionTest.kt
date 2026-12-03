@@ -10,6 +10,7 @@ import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import androidx.test.core.app.ApplicationProvider
 import com.kk.shurufa.ime.KkImeService
+import com.kk.shurufa.keyboard.Fn
 import com.kk.shurufa.keyboard.Key
 import com.kk.shurufa.keyboard.Output
 import org.junit.Assume.assumeTrue
@@ -43,14 +44,14 @@ class LiveSessionTest {
     private lateinit var field: Field
     private fun log(s: String) = println("[sim] $s")
     private fun idle(ms: Long = 30) { Thread.sleep(ms); shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms)) }
-    private fun lang(id: String) { ime.onOption(Key(fn = "language"), Output("", "§lang:$id")); idle() }
+    private fun lang(id: String) { ime.onOption(Key(fn = Fn.LANGUAGE), Output("", "§lang:$id")); idle() }
     private val keyNs = ArrayList<Long>()
     private fun type(s: String) {
         for (ch in s) {
             val t0 = System.nanoTime()
             when (ch) {
-                ' ' -> ime.onFunction(Key(fn = "space"))
-                '\n' -> ime.onFunction(Key(fn = "enter"))
+                ' ' -> ime.onFunction(Key(fn = Fn.SPACE))
+                '\n' -> ime.onFunction(Key(fn = Fn.ENTER))
                 else -> { val k = Key(main = Output.of(ch.toString())); ime.onOutput(k, k.main!!) }
             }
             keyNs += System.nanoTime() - t0
@@ -95,7 +96,7 @@ class LiveSessionTest {
         val aiCand = get(ime, "aiCand")!!
         val wa = waitUntil(15_000) { aiCand.javaClass.getMethod("answerFor", String::class.java).invoke(aiCand, "womenzaixuexiaomenkoujianmian") != null }
         log("AI 候选 ${wa} ms → ${aiCand.javaClass.getMethod("answerFor", String::class.java).invoke(aiCand, "womenzaixuexiaomenkoujianmian")} (浮窗: ${get(ime, "floatCand")})")
-        ime.onFunction(Key(fn = "enter")); idle()
+        ime.onFunction(Key(fn = Fn.ENTER)); idle()
         log("回车上屏字母 → 「${field.text}」")
         // 3. Русский, with 云联想
         p.put(Prefs.AI_ASSIST, "cloud")
@@ -117,7 +118,7 @@ class LiveSessionTest {
         type("я очень устал сегодня")
         val wt = waitUntil(20_000) { (get(tr, "result") as String).isNotEmpty() }
         log("翻译 ${wt} ms → ${get(tr, "result")}")
-        ime.onFunction(Key(fn = "enter")); idle(200)
+        ime.onFunction(Key(fn = Fn.ENTER)); idle(200)
         log("翻译上屏后 → 「${field.text.toString().substringAfterLast('\n')}」")
         // 6. 小K 聊天
         val ai = get(ime, "ai")!!

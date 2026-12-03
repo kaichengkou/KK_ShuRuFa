@@ -11,6 +11,7 @@ import android.view.inputmethod.EditorInfo
 import androidx.test.core.app.ApplicationProvider
 import com.kk.shurufa.ime.KkImeService
 import com.kk.shurufa.ime.WordPredictor
+import com.kk.shurufa.keyboard.Fn
 import com.kk.shurufa.keyboard.Key
 import com.kk.shurufa.keyboard.Output
 import org.junit.Assert.assertEquals
@@ -166,7 +167,7 @@ class WordPredictTest {
         fun idle() { Thread.sleep(30); shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(30)) }
         fun type(s: String) {
             for (ch in s) {
-                if (ch == ' ') ime.onFunction(Key(fn = "space"))
+                if (ch == ' ') ime.onFunction(Key(fn = Fn.SPACE))
                 else { val k = Key(main = Output.of(ch.toString())); ime.onOutput(k, k.main!!) }
                 idle()
             }
@@ -174,7 +175,7 @@ class WordPredictTest {
         @Suppress("UNCHECKED_CAST")
         fun predictions() = KkImeService::class.java.getDeclaredField("predictions").apply { isAccessible = true }.get(ime) as List<String>
         // the tables load in the background on first use
-        type("п"); while (predictions().isEmpty() && System.currentTimeMillis() < until) { idle(); ime.onFunction(Key(fn = "backspace")); type("п") }
+        type("п"); while (predictions().isEmpty() && System.currentTimeMillis() < until) { idle(); ime.onFunction(Key(fn = Fn.BACKSPACE)); type("п") }
         type("ри")
         val i = predictions().indexOfFirst { it.equals("привет", ignoreCase = true) }
         assertTrue("${predictions()}", i >= 0)

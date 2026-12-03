@@ -13,6 +13,7 @@ import com.kk.shurufa.ime.KkImeService
 import com.kk.shurufa.ime.Muted
 import com.kk.shurufa.ime.PinyinTones
 import com.kk.shurufa.ime.WordPredictor
+import com.kk.shurufa.keyboard.Fn
 import com.kk.shurufa.keyboard.KbTheme
 import com.kk.shurufa.keyboard.Key
 import com.kk.shurufa.keyboard.Output
@@ -108,8 +109,8 @@ class DetailsTest {
         android.inputmethodservice.InputMethodService::class.java.getDeclaredField("mStartedInputConnection").apply { isAccessible = true }.set(ime, field)
         ime.onStartInputView(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT; packageName = "test.app" }, false)
         fun idle() { Thread.sleep(20); shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20)) }
-        fun type(s: String) { for (ch in s) { if (ch == ' ') ime.onFunction(Key(fn = "space")) else { val k = Key(main = Output.of(ch.toString())); ime.onOutput(k, k.main!!) }; idle() } }
-        fun back() { ime.onFunction(Key(fn = "backspace")); idle() }
+        fun type(s: String) { for (ch in s) { if (ch == ' ') ime.onFunction(Key(fn = Fn.SPACE)) else { val k = Key(main = Output.of(ch.toString())); ime.onOutput(k, k.main!!) }; idle() } }
+        fun back() { ime.onFunction(Key(fn = Fn.BACKSPACE)); idle() }
         field.text.append("ok"); Selection.setSelection(field.text, 2); ime.onUpdateSelection(0, 0, 2, 2, -1, -1)
         // 双击空格 made a full stop: backspace gives the two spaces back
         type("  ")

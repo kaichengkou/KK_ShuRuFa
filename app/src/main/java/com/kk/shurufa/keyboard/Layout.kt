@@ -17,9 +17,34 @@ data class Output(val label: String, val text: String, val tex: String = text) {
 /** NORMAL solid (letters, digits), FUNC/SOFT translucent ink (functions, symbols), ACTION accent (enter), TINT translucent accent (a way to another panel). */
 enum class KeyStyle { NORMAL, FUNC, SOFT, ACTION, TINT }
 
-private fun defaultStyle(fn: String?) = when (fn) {
-    null, "space" -> KeyStyle.NORMAL
-    "enter" -> KeyStyle.ACTION
+/**
+ * What a function key does. [id] is its name in the layout files (`fn: backspace`) and the name
+ * of its icon in [Icons]. A layout that names a function not listed here fails to load, so a
+ * typo in an edited layout is reported instead of leaving a key that does nothing.
+ */
+enum class Fn(val id: String) {
+    BACKSPACE("backspace"), SPACE("space"), ENTER("enter"), SHIFT("shift"),
+    LANGUAGE("language"), VOICE("voice"), ABC("abc"),
+    SYMBOLS("symbols"), MORE_SYMBOLS("more_symbols"), NUM("num"), SCI("sci"), SIMPLE("simple"), MATH("math"),
+    COLLAPSE("collapse"), REINPUT("reinput"), UNDO("undo"), LOCK("lock"), NEXT_SLOT("next_slot"),
+    LEFT("left"), RIGHT("right"), UP("up"), DOWN("down"),
+    WORD_LEFT("word_left"), WORD_RIGHT("word_right"), HOME("home"), END("end"),
+    SELECT("select"), SELECT_ALL("select_all"), COPY("copy"), CUT("cut"), PASTE("paste");
+
+    /** Moves the caret (with shift held while selecting). */
+    val movesCaret get() = this in CARET
+
+    companion object {
+        private val CARET = setOf(LEFT, RIGHT, UP, DOWN, WORD_LEFT, WORD_RIGHT, HOME, END)
+        private val byId = entries.associateBy { it.id }
+
+        fun of(id: String): Fn = byId[id] ?: throw IllegalArgumentException("未知的功能键 $id")
+    }
+}
+
+private fun defaultStyle(fn: Fn?) = when (fn) {
+    null, Fn.SPACE -> KeyStyle.NORMAL
+    Fn.ENTER -> KeyStyle.ACTION
     else -> KeyStyle.FUNC
 }
 
@@ -30,7 +55,7 @@ class Key(
     val main: Output? = null,
     val flicks: Map<Dir, Output> = emptyMap(),
     val long: List<Output> = emptyList(),
-    val fn: String? = null,
+    val fn: Fn? = null,
     val label: String? = null,
     val width: Float = 1f,
     val style: KeyStyle = defaultStyle(fn),
@@ -176,11 +201,14 @@ class LayoutRepo(
             val w = (node["w"] as? Number)?.toFloat() ?: 1f
             when {
                 node.containsKey("spacer") -> Key(spacer = true, width = (node["spacer"] as Number).toFloat())
-                node.containsKey("fn") -> Key(
-                    fn = node["fn"].toString(), label = node["label"]?.toString(), width = w,
-                    long = outputs(node["long"]),
-                    style = styleOf(node["style"]) ?: defaultStyle(node["fn"].toString()),
-                )
+                node.containsKey("fn") -> {
+                    val fn = Fn.of(node["fn"].toString())
+                    Key(
+                        fn = fn, label = node["label"]?.toString(), width = w,
+                        long = outputs(node["long"]),
+                        style = styleOf(node["style"]) ?: defaultStyle(fn),
+                    )
+                }
                 else -> {
                     val main = node["key"].toString()
                     val fl = mutableMapOf<Dir, Output>()

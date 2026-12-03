@@ -27,6 +27,7 @@ class AiBudgetTest {
         assertFalse(AiBudget.limited(t)); assertFalse(AiBudget.mayAsk(t + 10_000)); assertTrue(AiBudget.mayAsk(t + AiBudget.SHORT_PAUSE_MS + 1))
         assertFalse(AiBudget.limited(t)); assertTrue(AiBudget.limited(t))
         assertFalse(AiBudget.mayAsk(t + AiBudget.SHORT_PAUSE_MS + 1)); assertTrue(AiBudget.mayAsk(t + AiBudget.LONG_PAUSE_MS + 1))
-        assertTrue(AiBudget.justPaused)
+        assertTrue("told of once", AiBudget.takePauseNotice())
+        assertFalse(AiBudget.takePauseNotice())
     }
 }

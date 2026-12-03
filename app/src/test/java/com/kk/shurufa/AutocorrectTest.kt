@@ -11,6 +11,7 @@ import android.view.inputmethod.EditorInfo
 import androidx.test.core.app.ApplicationProvider
 import com.kk.shurufa.ime.KkImeService
 import com.kk.shurufa.ime.WordPredictor
+import com.kk.shurufa.keyboard.Fn
 import com.kk.shurufa.keyboard.Key
 import com.kk.shurufa.keyboard.Output
 import org.junit.Assert.assertEquals
@@ -127,12 +128,12 @@ class AutocorrectTest {
         fun idle() { Thread.sleep(30); shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(30)) }
         fun type(s: String) {
             for (ch in s) {
-                if (ch == ' ') ime.onFunction(Key(fn = "space"))
+                if (ch == ' ') ime.onFunction(Key(fn = Fn.SPACE))
                 else { val k = Key(main = Output.of(ch.toString())); ime.onOutput(k, k.main!!) }
                 idle()
             }
         }
-        fun back() { ime.onFunction(Key(fn = "backspace")); idle() }
+        fun back() { ime.onFunction(Key(fn = Fn.BACKSPACE)); idle() }
         @Suppress("UNCHECKED_CAST")
         fun predictions() = KkImeService::class.java.getDeclaredField("predictions").apply { isAccessible = true }.get(ime) as List<String>
         // the tables load in the background on first use
@@ -155,7 +156,7 @@ class AutocorrectTest {
         type(" ")
         assertTrue("a key after the correction ends it: ${predictions()}", predictions().firstOrNull() != "becuase")
         type("thier")
-        ime.onFunction(Key(fn = "space")); idle()
+        ime.onFunction(Key(fn = Fn.SPACE)); idle()
         assertEquals("ok teh because, their ", field.text.toString())
         ime.onCandidate(-1); idle()
         assertEquals("ok teh because, thier ", field.text.toString())

@@ -106,7 +106,7 @@ class SettingsActivity : ComponentActivity() {
                 prefs.sp.registerOnSharedPreferenceChangeListener(l)
                 onDispose { prefs.sp.unregisterOnSharedPreferenceChangeListener(l) }
             }
-            val dark = when (prefs.theme) { "dark" -> true; "light" -> false; else -> isSystemInDarkTheme() }
+            val dark = prefs.theme.isDark(systemDark = isSystemInDarkTheme())
             val kb = remember(accentTick, dark) { KbTheme.resolve(this, prefs) }
             val scheme = remember(kb) { settingsColors(kb) }
             MaterialTheme(colorScheme = scheme) {

@@ -1,5 +1,6 @@
 package com.kk.shurufa.ime
 
+import com.kk.shurufa.keyboard.Fn
 import com.kk.shurufa.keyboard.Ui
 import android.view.View
 import android.view.ViewGroup
@@ -43,9 +44,9 @@ internal class CandidatePanel(
         val side = host.newKeyboard().apply {
             heightScale = 0.9f
             setRows(listOf(
-                listOf(Key(fn = "collapse", label = "收起")),
-                listOf(Key(fn = "backspace")),
-                listOf(Key(fn = "reinput", label = "重输")),
+                listOf(Key(fn = Fn.COLLAPSE, label = "收起")),
+                listOf(Key(fn = Fn.BACKSPACE)),
+                listOf(Key(fn = Fn.REINPUT, label = "重输")),
             ))
         }
         val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }

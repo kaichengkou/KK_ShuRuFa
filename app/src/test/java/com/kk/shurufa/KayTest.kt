@@ -15,6 +15,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.kk.shurufa.ime.Kay
 import com.kk.shurufa.ime.KayLines
 import com.kk.shurufa.ime.KkImeService
+import com.kk.shurufa.keyboard.Fn
 import com.kk.shurufa.keyboard.KbTheme
 import com.kk.shurufa.keyboard.Key
 import com.kk.shurufa.keyboard.Output
@@ -324,7 +325,7 @@ class KayTest {
             assertNull("once a day", greeting())
         }
         // the toolbar, with 小K where ✦ was
-        field.text.clear(); idle(); ime.onFunction(Key(fn = "backspace")); idle()
+        field.text.clear(); idle(); ime.onFunction(Key(fn = Fn.BACKSPACE)); idle()
         shot("kay_toolbar")
         ime.onDestroy()
         prefs.sp.edit().remove(Prefs.LANGUAGES).apply()

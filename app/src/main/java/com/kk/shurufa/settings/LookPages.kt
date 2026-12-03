@@ -39,7 +39,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kk.shurufa.Brightness
 import com.kk.shurufa.Prefs
+import com.kk.shurufa.SpaceSwipe
 import com.kk.shurufa.ime.HapticEvent
 import com.kk.shurufa.ime.Haptics
 import com.kk.shurufa.keyboard.KbTheme
@@ -53,7 +55,7 @@ internal fun LookPage(prefs: Prefs) {
     Group("主题") {
         Choice(prefs, Prefs.STYLE, "风格", listOf("modern" to "简约", "paper" to "纸墨"), def = "modern")
         Note(if (prefs.style == "paper") "纸墨：宣纸色的底、细微的纸纹，墨色的字，默认宋体、朱砂色。" else "简约：冷灰的底、白色的键，默认黑体。")
-        Choice(prefs, Prefs.THEME, "明暗", listOf("system" to "跟随系统", "light" to "浅色", "dark" to "深色"))
+        Choice(prefs, Prefs.THEME, "明暗", listOf(Brightness.SYSTEM.id to "跟随系统", Brightness.LIGHT.id to "浅色", Brightness.DARK.id to "深色"))
         var accent by remember { mutableStateOf(prefs.accent) }
         Text("主体色", modifier = Modifier.padding(top = 6.dp))
         Row(Modifier.fillMaxWidth().horizontalScroll(androidx.compose.foundation.rememberScrollState()).padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -217,7 +219,7 @@ internal fun GesturesPage(prefs: Prefs) {
         }) { Text(if (reset) "已清除，下次打开键盘时生效" else "清除学到的落点") }
     }
     Group("空格") {
-        Choice(prefs, Prefs.SPACE_SWIPE, "左右滑", listOf("language" to "切换语言", "cursor" to "移动光标", "none" to "无"))
+        Choice(prefs, Prefs.SPACE_SWIPE, "左右滑", listOf(SpaceSwipe.LANGUAGE.id to "切换语言", SpaceSwipe.CURSOR.id to "移动光标", SpaceSwipe.NONE.id to "无"))
         Choice(prefs, Prefs.SPACE_LONG_PRESS, "长按", listOf("cursor" to "拖动光标", "none" to "无"))
         FloatSlider(prefs, Prefs.CURSOR_STEP_DP, "光标移动一格的距离", 11f, 5f..24f, "dp", "越小越灵敏")
     }

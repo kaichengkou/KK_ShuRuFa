@@ -1,5 +1,6 @@
 package com.kk.shurufa.ime
 
+import com.kk.shurufa.Brightness
 import com.kk.shurufa.Prefs
 import com.kk.shurufa.keyboard.QuickPanel
 
@@ -14,7 +15,7 @@ internal object QuickTiles {
      * [isZh] and [lang]: the language in use.
      */
     fun sections(prefs: Prefs, isZh: Boolean, lang: String): List<QuickPanel.Section> {
-        val themeName = when (prefs.theme) { "light" -> "浅色"; "dark" -> "深色"; else -> "自动" }
+        val themeName = when (prefs.theme) { Brightness.LIGHT -> "浅色"; Brightness.DARK -> "深色"; Brightness.SYSTEM -> "自动" }
         val onBar = prefs.toolbar.toSet()
         val tools = listOf("ai" to "AI 改写", "mic" to "语音", "translate" to "翻译", "cursor" to "文字编辑", "clipboard" to "剪贴板", "emoji" to "表情")
             .filter { it.first !in onBar }

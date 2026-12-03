@@ -12,6 +12,7 @@ import com.kk.shurufa.ime.ClipboardFeature
 import com.kk.shurufa.ime.KkImeService
 import com.kk.shurufa.ime.Panel
 import com.kk.shurufa.ime.Sink
+import com.kk.shurufa.keyboard.Fn
 import com.kk.shurufa.keyboard.Key
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -150,17 +151,17 @@ class ImeServiceTest {
             assertEquals(Panel.LETTERS, ime.panel)
         }
         // !#1 opens the number pad; 符号 and 学术 from there
-        ime.onFunction(Key(fn = "symbols")); idle()
+        ime.onFunction(Key(fn = Fn.SYMBOLS)); idle()
         assertEquals(Panel.NUM, ime.panel)
         shot(view, "${tag}_num")
-        ime.onFunction(Key(fn = "more_symbols")); idle()
+        ime.onFunction(Key(fn = Fn.MORE_SYMBOLS)); idle()
         assertEquals(Panel.SYMBOLS, ime.panel)
         shot(view, "${tag}_symbols")
-        ime.onFunction(Key(fn = "sci")); idle()
+        ime.onFunction(Key(fn = Fn.SCI)); idle()
         assertEquals(Panel.MATH, ime.panel)
         shot(view, "${tag}_math")
-        ime.onFunction(Key(fn = "simple")); idle()
-        ime.onFunction(Key(fn = "abc")); idle()
+        ime.onFunction(Key(fn = Fn.SIMPLE)); idle()
+        ime.onFunction(Key(fn = Fn.ABC)); idle()
         assertEquals(Panel.LETTERS, ime.panel)
         // the queries: translation, emoji search, 改写
         ime.onTool("translate"); idle()

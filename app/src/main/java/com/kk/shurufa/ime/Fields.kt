@@ -3,6 +3,13 @@ package com.kk.shurufa.ime
 import android.text.InputType
 import android.view.inputmethod.EditorInfo
 
+/** A field nothing typed in is learned from or sent anywhere, and that is written in Latin letters. */
+internal enum class Guarded {
+    PASSWORD,
+    /** A mail or web address, or an account name. */
+    ADDRESS,
+}
+
 /** What a text field is, read from what the app says about it: its kind, and the marks its number pad offers. */
 internal object Fields {
     /** 运算符列 of the standard number pad: five on screen, the rest by scrolling. */
@@ -19,22 +26,27 @@ internal object Fields {
     private val ACCOUNT_APPS = setOf("com.google.android.gms", "com.google.android.gsf.login")
     private val ADDRESSES = setOf(InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, InputType.TYPE_TEXT_VARIATION_URI, InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS)
 
+    /** Enter sends what was written (a chat's 发送), and the app has not asked enter to stay a new line. */
+    fun sends(info: EditorInfo?): Boolean = info != null &&
+        (info.imeOptions and EditorInfo.IME_MASK_ACTION) == EditorInfo.IME_ACTION_SEND &&
+        (info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) == 0
+
     /**
-     * "password", "address" (a mail or web address, an account name) or null, by what the field
+     * [Guarded.PASSWORD], [Guarded.ADDRESS] or null (an ordinary field), by what the field
      * says it is, and, for fields that do not say (login pages often don't), by its hint
      * ("邮箱或手机号", "Email or phone", "Пароль") and by the app (Google's own account screens).
      */
-    fun kind(info: EditorInfo): String? {
+    fun kind(info: EditorInfo): Guarded? {
         val cls = info.inputType and InputType.TYPE_MASK_CLASS
         if (cls != InputType.TYPE_CLASS_TEXT) return null
         val variation = info.inputType and InputType.TYPE_MASK_VARIATION
-        if (variation in PASSWORDS) return "password"
-        if (variation in ADDRESSES) return "address"
+        if (variation in PASSWORDS) return Guarded.PASSWORD
+        if (variation in ADDRESSES) return Guarded.ADDRESS
         if (variation != InputType.TYPE_TEXT_VARIATION_NORMAL && variation != InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT) return null
         val words = listOfNotNull(info.hintText, info.label).joinToString(" ").lowercase()
-        if (PASSWORD_WORDS.any { it in words }) return "password"
-        if (ACCOUNT_WORDS.any { it in words }) return "address"
-        if (info.packageName in ACCOUNT_APPS) return "address"
+        if (PASSWORD_WORDS.any { it in words }) return Guarded.PASSWORD
+        if (ACCOUNT_WORDS.any { it in words }) return Guarded.ADDRESS
+        if (info.packageName in ACCOUNT_APPS) return Guarded.ADDRESS
         return null
     }
 

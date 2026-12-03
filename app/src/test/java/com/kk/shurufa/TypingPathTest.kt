@@ -12,6 +12,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.kk.shurufa.ime.KkImeService
 import com.kk.shurufa.ime.Panel
 import com.kk.shurufa.ime.ZhComposer
+import com.kk.shurufa.keyboard.Fn
 import com.kk.shurufa.keyboard.Key
 import com.kk.shurufa.keyboard.Output
 import org.junit.After
@@ -71,20 +72,20 @@ class TypingPathTest {
 
     private fun idle() { Thread.sleep(20); shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(30)) }
 
-    private fun lang(id: String) { ime.onOption(Key(fn = "language"), Output("", "§lang:$id")); idle() }
+    private fun lang(id: String) { ime.onOption(Key(fn = Fn.LANGUAGE), Output("", "§lang:$id")); idle() }
 
     private fun type(s: String) {
         for (ch in s) {
             when (ch) {
-                ' ' -> ime.onFunction(Key(fn = "space"))
-                '\n' -> ime.onFunction(Key(fn = "enter"))
+                ' ' -> ime.onFunction(Key(fn = Fn.SPACE))
+                '\n' -> ime.onFunction(Key(fn = Fn.ENTER))
                 else -> { val k = Key(main = Output.of(ch.toString())); ime.onOutput(k, k.main!!) }
             }
             idle()
         }
     }
 
-    private fun back(times: Int = 1) = repeat(times) { ime.onFunction(Key(fn = "backspace")); idle() }
+    private fun back(times: Int = 1) = repeat(times) { ime.onFunction(Key(fn = Fn.BACKSPACE)); idle() }
 
     private val text get() = field.text.toString()
 

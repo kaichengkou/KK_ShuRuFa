@@ -11,6 +11,7 @@ import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import androidx.test.core.app.ApplicationProvider
 import com.kk.shurufa.ime.KkImeService
+import com.kk.shurufa.keyboard.Fn
 import com.kk.shurufa.keyboard.Key
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -66,7 +67,7 @@ class BackspaceTest {
         val field = SelectOnly(view)
         android.inputmethodservice.InputMethodService::class.java.getDeclaredField("mStartedInputConnection").apply { isAccessible = true }.set(ime, field)
         ime.onStartInputView(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT; packageName = "com.samsung.android.app.notes" }, false)
-        repeat(2) { ime.onFunction(Key(fn = "backspace")); shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20)) }
+        repeat(2) { ime.onFunction(Key(fn = Fn.BACKSPACE)); shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20)) }
         assertEquals("a", field.text.toString())
         ime.onDestroy()
         Prefs(ctx).sp.edit().remove(Prefs.LANGUAGES).apply()
@@ -79,7 +80,7 @@ class BackspaceTest {
         val field = Rich(view)
         android.inputmethodservice.InputMethodService::class.java.getDeclaredField("mStartedInputConnection").apply { isAccessible = true }.set(ime, field)
         ime.onStartInputView(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT; packageName = "com.example.richnotes" }, false)
-        repeat(2) { ime.onFunction(Key(fn = "backspace")); shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20)) }
+        repeat(2) { ime.onFunction(Key(fn = Fn.BACKSPACE)); shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20)) }
         assertEquals("a", field.text.toString())
         assertTrue(field.keys >= 2)
         ime.onDestroy()

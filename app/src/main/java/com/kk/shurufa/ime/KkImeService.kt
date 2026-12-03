@@ -21,9 +21,11 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import com.kk.shurufa.AiPlace
 import com.kk.shurufa.Prefs
 import com.kk.shurufa.keyboard.CandidateBar
 import com.kk.shurufa.keyboard.EditPanel
+import com.kk.shurufa.keyboard.Fn
 import com.kk.shurufa.keyboard.KbTheme
 import com.kk.shurufa.keyboard.Key
 import com.kk.shurufa.keyboard.KeyboardLayout
@@ -289,11 +291,11 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
      * What may be learned and recorded in this field: never from passwords, addresses or fields
      * that ask not to be learned from, and nothing at all in 临时模式.
      */
-    private fun applyPrivacy(info: EditorInfo, kind: String? = Fields.kind(info)) {
+    private fun applyPrivacy(info: EditorInfo, kind: Guarded? = Fields.kind(info)) {
         val cls = info.inputType and InputType.TYPE_MASK_CLASS
         plainField = kind == null
-        val isPassword = kind == "password"
-        val isAddress = kind == "address"
+        val isPassword = kind == Guarded.PASSWORD
+        val isAddress = kind == Guarded.ADDRESS
         val noLearning = (info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0 || prefs.incognito
         editor.recording = prefs.typingStats && !isPassword && !isAddress && !noLearning
         editor.secret = isPassword
@@ -483,8 +485,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         val cls = info.inputType and InputType.TYPE_MASK_CLASS
         if (prefs.perAppLanguage && !restarting) prefs.appLanguage(info.packageName ?: "")?.takeIf { it in prefs.languages }?.let { lang = it }
         val kind = Fields.kind(info)
-        val isPassword = kind == "password"
-        val isAddress = kind == "address"
+        val isPassword = kind == Guarded.PASSWORD
+        val isAddress = kind == Guarded.ADDRESS
         if ((isPassword || isAddress) && (isZh || curLang == "ru")) tempLang = latinLanguage()
         // 打字数据: never from passwords, addresses or fields that ask not to be learned from
         applyPrivacy(info, kind)
@@ -731,30 +733,39 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         floats.show(floatCand?.let { listOf(it) } ?: floatCloud)
         // the opened candidates without a composition: back to the letters
         if (panel == Panel.CANDIDATES && !composing) showPanel(Panel.LETTERS)
-        if (AiBudget.justPaused) {
-            AiBudget.justPaused = false
+        if (AiBudget.takePauseNotice()) {
             notice("AI 服务说请求太多（免费额度可能用完了），云联想先歇 30 分钟")
         }
     }
 
     private fun syncBarOnly() {
-        val s = sink
-        val letters = panel == Panel.LETTERS
-        when {
-            panel == Panel.MATH -> bar.showMath(prefs.mathFormat, simple = false)
-            panel == Panel.NUM -> bar.showMath(prefs.mathFormat, simple = true)
-            // a query the user opened comes first: it works without the Chinese engine
-            s == Sink.TRANSLATE && !composing && letters -> { bar.showToolbar(); translate.sync() }
-            greeting != null && s == null && letters && !composing && predictions.isEmpty() -> bar.showGreeting(greeting!!, Llm.resolve(prefs, prefs.quickTarget.ifEmpty { prefs.aiProvider }) != null)
-            s == Sink.EMOJI && !composing && letters -> showEmojiSearch()
-            isZh && RimeEngine.state == RimeEngine.State.DEPLOYING && letters -> bar.showMessage("正在部署雾凇拼音词库，首次约需一分钟…", busy = true)
-            isZh && RimeEngine.state == RimeEngine.State.PREPARING && letters -> bar.showMessage("正在准备中文词库…", busy = true)
-            isZh && RimeEngine.state == RimeEngine.State.FAILED && letters -> bar.showMessage("中文引擎没有启动 · 点按重试", tappable = true)
-            composing && pinyinEdit -> bar.showEdit(RimeBridge.input(), RimeBridge.caretPos(), zh.gaps(RimeBridge.input(), RimeBridge.preedit()))
-            composing -> showComposition()
-            predictions.isNotEmpty() && letters -> showSuggestions()
-            clipboard.pendingChip() != null && letters && !prefs.incognito -> clipboard.chip()?.let { (text, kind) -> bar.showClip(text, kind) }
-            else -> bar.showToolbar()
+        val mode = BarMode.of(
+            BarMode.Inputs(
+                panel = panel, sink = sink, composing = composing, pinyinEdit = pinyinEdit, isZh = isZh,
+                rime = RimeEngine.state, greeting = greeting != null, predictions = predictions.isNotEmpty(),
+                clipPending = clipboard.pendingChip() != null, incognito = prefs.incognito,
+            ),
+        )
+        when (mode) {
+            BarMode.MATH -> bar.showMath(prefs.mathFormat, simple = false)
+            BarMode.NUM -> bar.showMath(prefs.mathFormat, simple = true)
+            BarMode.TRANSLATE -> { bar.showToolbar(); translate.sync() }
+            BarMode.GREETING -> greeting?.let { line ->
+                val canAnswer = Llm.resolve(prefs, prefs.quickTarget.ifEmpty { prefs.aiProvider }) != null
+                bar.showGreeting(line, canAnswer)
+            }
+            BarMode.EMOJI_SEARCH -> showEmojiSearch()
+            BarMode.DEPLOYING -> bar.showMessage("正在部署雾凇拼音词库，首次约需一分钟…", busy = true)
+            BarMode.PREPARING -> bar.showMessage("正在准备中文词库…", busy = true)
+            BarMode.ENGINE_FAILED -> bar.showMessage("中文引擎没有启动 · 点按重试", tappable = true)
+            BarMode.PINYIN_EDIT -> {
+                val input = RimeBridge.input()
+                bar.showEdit(input, RimeBridge.caretPos(), zh.gaps(input, RimeBridge.preedit()))
+            }
+            BarMode.COMPOSITION -> showComposition()
+            BarMode.SUGGESTIONS -> showSuggestions()
+            BarMode.CLIP -> clipboard.chip()?.let { (text, kind) -> bar.showClip(text, kind) }
+            BarMode.TOOLBAR -> bar.showToolbar()
         }
     }
 
@@ -779,7 +790,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         aheadCloud(pre, cands.firstOrNull().orEmpty())
         val aiAnswer = aiCand.answerFor(input)
         // in the 浮窗 it leaves the bar as Rime has it
-        val floating = prefs.aiPlace == "float"
+        val floating = prefs.aiPlace == AiPlace.FLOAT
         if (floating) floatCand = aiAnswer
         val ai = aiAnswer.takeIf { !floating }
         aiShown = ai != null
@@ -804,7 +815,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         val cloudHere = predictionLabel.isEmpty() && !revert
         if (cloudHere) askCloud(before)
         cloudShown = if (cloudHere) cloud.answerFor(before) else emptyList()
-        if (prefs.aiPlace == "float" && cloudShown.isNotEmpty()) { floatCloud = cloudShown; cloudShown = emptyList() }
+        if (prefs.aiPlace == AiPlace.FLOAT && cloudShown.isNotEmpty()) { floatCloud = cloudShown; cloudShown = emptyList() }
         when {
             revert -> bar.showPredictions(predictions, predictionLabel, listOf("原"))
             cloudShown.isEmpty() -> bar.showPredictions(predictions, predictionLabel)
@@ -846,7 +857,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             theme = kbTheme
             labels = prefs.cursorLabels
             onFeedback = { k -> haptics.play(when (k) { "repeat" -> HapticEvent.REPEAT; "touch" -> HapticEvent.FUNCTION; else -> HapticEvent.CURSOR }) }
-            onAction = { id -> onEditAction(id) }
+            onAction = { fn -> onEditAction(fn) }
         }
     }
 
@@ -863,35 +874,36 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         editPanel.hasSelection = editor.hasSelection
     }
 
-    private fun onEditAction(id: String) {
-        when (id) {
-            "undo" -> undo()
-            "select" -> {
+    private fun onEditAction(fn: Fn) {
+        when (fn) {
+            Fn.UNDO -> undo()
+            Fn.SELECT -> {
                 editor.selectMode = !editor.selectMode
                 // leaving selection mode drops the selection back to a caret at its end
                 if (!editor.selectMode && editor.hasSelection) editor.collapseSelection()
             }
-            in CARET_ACTIONS -> caretAction(id)
-            "select_all" -> { editor.contextMenu(android.R.id.selectAll); editor.selectMode = true }
-            "backspace" -> { haptics.play(HapticEvent.REPEAT); editor.deleteBackward() }
-            "copy" -> { copied(editor.copySelection(cut = false), "已复制"); editor.selectMode = false; editor.collapseSelection() }
-            "cut" -> { copied(editor.copySelection(cut = true), "已剪切"); editor.selectMode = false }
-            "paste" -> { editor.contextMenu(android.R.id.paste); editor.selectMode = false }
+            Fn.SELECT_ALL -> { editor.contextMenu(android.R.id.selectAll); editor.selectMode = true }
+            Fn.BACKSPACE -> { haptics.play(HapticEvent.REPEAT); editor.deleteBackward() }
+            Fn.COPY -> { copied(editor.copySelection(cut = false), "已复制"); editor.selectMode = false; editor.collapseSelection() }
+            Fn.CUT -> { copied(editor.copySelection(cut = true), "已剪切"); editor.selectMode = false }
+            Fn.PASTE -> { editor.contextMenu(android.R.id.paste); editor.selectMode = false }
+            else -> if (fn.movesCaret) caretAction(fn)
         }
         syncEditPanel()
     }
 
     /** The caret keys of the edit panel and the academic keyboard (with shift while selecting). */
-    private fun caretAction(id: String) {
-        when (id) {
-            "left" -> editor.caretStep(KeyEvent.KEYCODE_DPAD_LEFT)
-            "right" -> editor.caretStep(KeyEvent.KEYCODE_DPAD_RIGHT)
-            "up" -> editor.caretStep(KeyEvent.KEYCODE_DPAD_UP)
-            "down" -> editor.caretStep(KeyEvent.KEYCODE_DPAD_DOWN)
-            "word_left" -> editor.sendKey(KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.META_CTRL_ON or editor.shiftMeta())
-            "word_right" -> editor.sendKey(KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.META_CTRL_ON or editor.shiftMeta())
-            "home" -> editor.sendKey(KeyEvent.KEYCODE_MOVE_HOME, editor.shiftMeta())
-            "end" -> editor.sendKey(KeyEvent.KEYCODE_MOVE_END, editor.shiftMeta())
+    private fun caretAction(fn: Fn) {
+        when (fn) {
+            Fn.LEFT -> editor.caretStep(KeyEvent.KEYCODE_DPAD_LEFT)
+            Fn.RIGHT -> editor.caretStep(KeyEvent.KEYCODE_DPAD_RIGHT)
+            Fn.UP -> editor.caretStep(KeyEvent.KEYCODE_DPAD_UP)
+            Fn.DOWN -> editor.caretStep(KeyEvent.KEYCODE_DPAD_DOWN)
+            Fn.WORD_LEFT -> editor.sendKey(KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.META_CTRL_ON or editor.shiftMeta())
+            Fn.WORD_RIGHT -> editor.sendKey(KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.META_CTRL_ON or editor.shiftMeta())
+            Fn.HOME -> editor.sendKey(KeyEvent.KEYCODE_MOVE_HOME, editor.shiftMeta())
+            Fn.END -> editor.sendKey(KeyEvent.KEYCODE_MOVE_END, editor.shiftMeta())
+            else -> {}
         }
     }
 
@@ -922,7 +934,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             "correct" -> { prefs.put(Prefs.ZH_CORRECTION, !prefs.zhCorrection); notice("正在重新部署词库…") }
             "pinyin" -> prefs.put(Prefs.PINYIN_MODE, !prefs.pinyinMode)
             "stress" -> prefs.put(Prefs.STRESS_MODE, !prefs.stressMode)
-            "theme" -> prefs.put(Prefs.THEME, when (prefs.theme) { "system" -> "light"; "light" -> "dark"; else -> "system" })
+            "theme" -> prefs.put(Prefs.THEME, prefs.theme.next())
             "vibrate" -> prefs.put(Prefs.VIBRATE, !prefs.vibrate)
             "sound" -> prefs.put(Prefs.SOUND, !prefs.sound)
             "picker" -> (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
@@ -976,7 +988,12 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             predictions = if (out.any { isCjk(it) }) zhSuggestions(fallback = out) else emptyList()
             predictionLabel = ""
         } else if (prefs.zhPreeditInline && RimeBridge.input().isEmpty()) editor.finishComposingText()
-        if (RimeBridge.input().isEmpty()) { zh.reset(); pinyinEdit = false; aiCand.clear(); aiShown = false }
+        if (RimeBridge.input().isEmpty()) {
+            zh.reset()
+            pinyinEdit = false
+            aiCand.clear()
+            aiShown = false
+        }
         // the opened grid first: it fetches the most, and the bar then reads from what it fetched
         if (panel == Panel.CANDIDATES && composing) {
             val (c, comments) = zhCandidates(GRID_CANDIDATES)
@@ -1120,7 +1137,12 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             return
         }
         val typed = if (isMain && key.isLetter && shift > 0) t.uppercase() else t
-        if (ellipsis(typed)) { autoSpaced = false; updateAutoCap(); if (panel == Panel.LETTERS) { suggestWords(); syncBar() }; return }
+        if (ellipsis(typed)) {
+            autoSpaced = false
+            updateAutoCap()
+            if (panel == Panel.LETTERS) { suggestWords(); syncBar() }
+            return
+        }
         val wordChar = typed.isNotEmpty() && typed.all { WordPredictor.isWordChar(it) }
         val fix = if (!wordChar && typed.length == 1 && typed[0] in ",.!?;:)…\"") autocorrect() else null
         if (!wordChar) learnWordBefore()
@@ -1151,7 +1173,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         editor.dirty()
         dropGreeting()
         when (key.fn) {
-            "backspace" -> {
+            Fn.BACKSPACE -> {
                 predictions = emptyList()
                 when {
                     composing -> rimeKey(RimeBridge.XK_BackSpace)
@@ -1160,11 +1182,15 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
                     else -> {
                         punct.deleting()
                         learning.deleting { n -> editor.textBefore(n) }
-                        editor.deleteBackward(); updateAutoCap(); suggestAfterDelete(); if (panel == Panel.NUM) numbers.showMoneyChip(); syncBar()
+                        editor.deleteBackward()
+                        updateAutoCap()
+                        suggestAfterDelete()
+                        if (panel == Panel.NUM) numbers.showMoneyChip()
+                        syncBar()
                     }
                 }
             }
-            "space" -> {
+            Fn.SPACE -> {
                 if (composing) { rimeKey(RimeBridge.XK_space); return }
                 if (sink != null) { queryType(" "); syncBar(); return }
                 predictions = emptyList()
@@ -1187,19 +1213,24 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
                 suggestWords()
                 syncBar()
             }
-            "enter" -> when {
+            Fn.ENTER -> when {
                 composing -> rimeKey(RimeBridge.XK_Return)
                 sink == Sink.TRANSLATE -> translate.enter()
                 sink == Sink.EMOJI -> searchResults.firstOrNull()?.let { emoji.type(it) }
                 else -> {
                     // 发送: 小K jumps for the message that went out
-                    val info = currentInputEditorInfo
-                    if (info != null && (info.imeOptions and EditorInfo.IME_MASK_ACTION) == EditorInfo.IME_ACTION_SEND &&
-                        (info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) == 0) { SharkLife.sent(SystemClock.uptimeMillis()); keyboard.invalidate(); bar.invalidate() }
-                    predictions = emptyList(); editor.performEnter(); updateAutoCap(); syncBar()
+                    if (Fields.sends(currentInputEditorInfo)) {
+                        SharkLife.sent(SystemClock.uptimeMillis())
+                        keyboard.invalidate()
+                        bar.invalidate()
+                    }
+                    predictions = emptyList()
+                    editor.performEnter()
+                    updateAutoCap()
+                    syncBar()
                 }
             }
-            "shift" -> {
+            Fn.SHIFT -> {
                 val now = SystemClock.uptimeMillis()
                 shift = when {
                     shift == 2 -> 0
@@ -1211,29 +1242,29 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
                 lastShiftTap = now
                 keyboard.invalidate()
             }
-            "language" -> switchLanguage(1)
-            "voice" -> onTool("mic")
-            "symbols" -> {
+            Fn.LANGUAGE -> switchLanguage(1)
+            Fn.VOICE -> onTool("mic")
+            Fn.SYMBOLS -> {
                 finishComposing()
                 // back to the symbols if they were used a moment ago, otherwise the number keyboard
                 showPanel(if (symbols.recentlyUsed()) Panel.SYMBOLS else numbers.panel())
             }
-            "sci" -> { prefs.put(Prefs.NUM_MODE, "sci"); showPanel(Panel.MATH) }
-            "simple" -> { prefs.put(Prefs.NUM_MODE, "simple"); showPanel(Panel.NUM) }
-            "num" -> showPanel(numbers.panel())
-            "more_symbols" -> showPanel(Panel.SYMBOLS)
-            "math" -> { finishComposing(); showPanel(Panel.MATH) }
-            "abc" -> { editor.selectMode = false; showPanel(Panel.LETTERS) }
-            "collapse" -> { toneFilter.reset(); showPanel(Panel.LETTERS) }
-            "reinput" -> { RimeBridge.clearComposition(); flushRime(); showPanel(Panel.LETTERS) }
-            "undo" -> undo()
-            "lock" -> symbols.toggleLock()
-            in CARET_ACTIONS -> caretAction(key.fn.orEmpty())
-            "select_all" -> editor.contextMenu(android.R.id.selectAll)
-            "copy" -> { copied(editor.copySelection(cut = false), "已复制"); editor.selectMode = false }
-            "cut" -> { copied(editor.copySelection(cut = true), "已剪切"); editor.selectMode = false }
-            "paste" -> editor.contextMenu(android.R.id.paste)
-            "next_slot" -> editor.nextSlot()
+            Fn.SCI -> { prefs.put(Prefs.NUM_MODE, "sci"); showPanel(Panel.MATH) }
+            Fn.SIMPLE -> { prefs.put(Prefs.NUM_MODE, "simple"); showPanel(Panel.NUM) }
+            Fn.NUM -> showPanel(numbers.panel())
+            Fn.MORE_SYMBOLS -> showPanel(Panel.SYMBOLS)
+            Fn.MATH -> { finishComposing(); showPanel(Panel.MATH) }
+            Fn.ABC -> { editor.selectMode = false; showPanel(Panel.LETTERS) }
+            Fn.COLLAPSE -> { toneFilter.reset(); showPanel(Panel.LETTERS) }
+            Fn.REINPUT -> { RimeBridge.clearComposition(); flushRime(); showPanel(Panel.LETTERS) }
+            Fn.UNDO -> undo()
+            Fn.LOCK -> symbols.toggleLock()
+            Fn.SELECT_ALL -> editor.contextMenu(android.R.id.selectAll)
+            Fn.COPY -> { copied(editor.copySelection(cut = false), "已复制"); editor.selectMode = false }
+            Fn.CUT -> { copied(editor.copySelection(cut = true), "已剪切"); editor.selectMode = false }
+            Fn.PASTE -> editor.contextMenu(android.R.id.paste)
+            Fn.NEXT_SLOT -> editor.nextSlot()
+            else -> key.fn?.let { if (it.movesCaret) caretAction(it) }
         }
     }
 
@@ -1245,14 +1276,14 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         return letterKeys.longOptionRows(key, panel, shift, curLang) { lettersRows() }
     }
 
-    private fun fnOptions(fn: String, key: Key): List<Output> = when (fn) {
-        "language", "voice" -> prefs.languages.map { Output(layout(it).label, "§lang:$it") } +
+    private fun fnOptions(fn: Fn, key: Key): List<Output> = when (fn) {
+        Fn.LANGUAGE, Fn.VOICE -> prefs.languages.map { Output(layout(it).label, "§lang:$it") } +
             listOf(Output("切换输入法", "§picker"), Output("设置", "§settings"))
-        "symbols" -> listOf(Output("数字", "§num"), Output("符号", "§sym"), Output("学术键盘", "§sci"), Output("文字编辑", "§cursor"), Output("剪贴板", "§clip"))
-        "more_symbols" -> listOf(Output("全部符号", "§sym"), Output("数学", "§math"))
-        "sci" -> listOf(Output("全部符号", "§sym"))
-        "enter" -> listOf(Output("换行", "§newline"), Output(editor.enterActionName(), "§action"))
-        "shift" -> listOf(Output("大写锁定", "§caps"))
+        Fn.SYMBOLS -> listOf(Output("数字", "§num"), Output("符号", "§sym"), Output("学术键盘", "§sci"), Output("文字编辑", "§cursor"), Output("剪贴板", "§clip"))
+        Fn.MORE_SYMBOLS -> listOf(Output("全部符号", "§sym"), Output("数学", "§math"))
+        Fn.SCI -> listOf(Output("全部符号", "§sym"))
+        Fn.ENTER -> listOf(Output("换行", "§newline"), Output(editor.enterActionName(), "§action"))
+        Fn.SHIFT -> listOf(Output("大写锁定", "§caps"))
         else -> key.long.map { Output(it.label, "§" + it.text) }
     }
 
@@ -1263,9 +1294,9 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             t.startsWith("§lang:") -> setLanguage(t.removePrefix("§lang:"))
             t == "§picker" -> (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
             t == "§settings" -> openSettings()
-            t == "§num" -> onFunction(Key(fn = "simple"))
+            t == "§num" -> onFunction(Key(fn = Fn.SIMPLE))
             t == "§sym" || t == "§全部符号" -> showPanel(Panel.SYMBOLS)
-            t == "§sci" -> onFunction(Key(fn = "sci"))
+            t == "§sci" -> onFunction(Key(fn = Fn.SCI))
             t == "§math" || t == "§数学" -> showPanel(Panel.MATH)
             t == "§cursor" -> showPanel(Panel.CURSOR)
             t == "§clip" -> showPanel(Panel.CLIPBOARD)
@@ -1328,13 +1359,13 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     override fun onPress(key: Key) {
         // 小K feels the keys: quick typing, a run of deletes
         val now = SystemClock.uptimeMillis()
-        if (key.fn == "backspace") SharkLife.delete(now) else SharkLife.key(now)
-        if (key.fn == "backspace" || key.fn == null) keyboard.invalidate()
+        if (key.fn == Fn.BACKSPACE) SharkLife.delete(now) else SharkLife.key(now)
+        if (key.fn == Fn.BACKSPACE || key.fn == null) keyboard.invalidate()
         haptics.play(when (key.fn) {
             null -> HapticEvent.LETTER
-            "space" -> HapticEvent.SPACE
-            "backspace" -> HapticEvent.BACKSPACE
-            "enter" -> HapticEvent.ENTER
+            Fn.SPACE -> HapticEvent.SPACE
+            Fn.BACKSPACE -> HapticEvent.BACKSPACE
+            Fn.ENTER -> HapticEvent.ENTER
             else -> HapticEvent.FUNCTION
         })
         haptics.click(key.fn)
@@ -1641,10 +1672,17 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     }
 
     override fun onFeedback(kind: String) {
-        haptics.play(when (kind) { "popup" -> HapticEvent.POPUP; "press" -> HapticEvent.LETTER; "cancel" -> HapticEvent.OPTION; else -> HapticEvent.GESTURE })
+        haptics.play(
+            when (kind) {
+                "popup" -> HapticEvent.POPUP
+                "press" -> HapticEvent.LETTER
+                "cancel" -> HapticEvent.OPTION
+                else -> HapticEvent.GESTURE
+            },
+        )
     }
 
-    override fun onNumMode(mode: String) = onFunction(Key(fn = if (mode == "sci") "sci" else "simple"))
+    override fun onNumMode(mode: String) = onFunction(Key(fn = if (mode == "sci") Fn.SCI else Fn.SIMPLE))
 
     /** 点拼音改拼音: maps a tap in the preedit to a position in the typed letters and moves Rime's caret there. */
     override fun onPreeditTap(index: Int) {
@@ -1746,7 +1784,6 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     internal companion object {
         /** The tool panels the back key closes (back to the letters) before it closes the keyboard. */
         val BACK_CLOSES = setOf(Panel.CANDIDATES, Panel.CLIPBOARD, Panel.EMOJI, Panel.AI, Panel.VOICE, Panel.CURSOR, Panel.QUICK)
-        val CARET_ACTIONS = setOf("left", "right", "up", "down", "word_left", "word_right", "home", "end")
         /** Candidates fetched for the bar at first: more than fit; the row asks for more as it is scrolled. */
         const val CANDIDATES_ON_BAR = 20
         /** …and how many more each time it does. */

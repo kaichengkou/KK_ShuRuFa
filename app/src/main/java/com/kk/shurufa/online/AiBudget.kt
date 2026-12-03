@@ -21,8 +21,8 @@ object AiBudget {
     private val times = ArrayDeque<Long>()
     private var pausedUntil = 0L
     private var strikes = 0
-    /** Set when a long pause starts, so the keyboard can say so once. */
-    @Volatile var justPaused = false
+    /** A long pause started that the keyboard has not told of yet (see [takePauseNotice]). */
+    private var pauseUntold = false
 
     @Synchronized fun mayAsk(now: Long = SystemClock.elapsedRealtime()): Boolean {
         if (now < pausedUntil) return false
@@ -48,16 +48,19 @@ object AiBudget {
     @Synchronized fun ok() { strikes = 0 }
 
     /** For tests: a new minute, no pause. */
-    @Synchronized internal fun reset() { times.clear(); pausedUntil = 0; strikes = 0; justPaused = false }
+    @Synchronized internal fun reset() { times.clear(); pausedUntil = 0; strikes = 0; pauseUntold = false }
 
     /** The service said too many: wait. True when this starts a long pause. */
     @Synchronized fun limited(now: Long = SystemClock.elapsedRealtime()): Boolean {
         strikes++
         val long = strikes >= 3
         pausedUntil = now + if (long) LONG_PAUSE_MS else SHORT_PAUSE_MS
-        if (long) { strikes = 0; justPaused = true }
+        if (long) { strikes = 0; pauseUntold = true }
         return long
     }
+
+    /** True once for each long pause: the keyboard says so the first time it looks. */
+    @Synchronized fun takePauseNotice(): Boolean = pauseUntold.also { pauseUntold = false }
 
     /** Requests made today (by the keyboard while typing). */
     fun today(prefs: Prefs): Int = if (prefs.state.getString(DAY, "") == today()) prefs.state.getInt(COUNT, 0) else 0

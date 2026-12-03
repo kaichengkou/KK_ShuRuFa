@@ -2,6 +2,7 @@ package com.kk.shurufa
 
 import com.kk.shurufa.ime.Calc
 import com.kk.shurufa.keyboard.Dir
+import com.kk.shurufa.keyboard.Fn
 import com.kk.shurufa.keyboard.LayoutRepo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -23,7 +24,7 @@ class LayoutTest {
         val z = zh.rows[2].first { it.main?.text == "z" }
         assertEquals("（", z.flicks[Dir.UP]!!.text)
         assertEquals("'", zh.rows[2][0].main!!.text)
-        assertEquals("backspace", zh.rows[2].last().fn)
+        assertEquals(Fn.BACKSPACE, zh.rows[2].last().fn)
         val comma = zh.rows[3].first { it.main?.text == "，" }
         assertTrue(comma.long.any { it.text == "、" })
     }
@@ -36,7 +37,7 @@ class LayoutTest {
         assertEquals("\"", ru.rows[2].first { it.main?.text == "с" }.flicks[Dir.UP]!!.text)
         assertEquals(",", ru.rows[2].first { it.main?.text == "т" }.flicks[Dir.UP]!!.text)
         assertTrue(ru.rows[0].first { it.main?.text == "е" }.long.any { it.text == "ё" })
-        assertEquals("shift", ru.rows[2][0].fn)
+        assertEquals(Fn.SHIFT, ru.rows[2][0].fn)
     }
 
     @Test fun otherLayoutsParse() {

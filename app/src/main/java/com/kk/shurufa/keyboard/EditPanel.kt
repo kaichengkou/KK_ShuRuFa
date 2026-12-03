@@ -18,7 +18,7 @@ import com.kk.shurufa.Prefs
  */
 @SuppressLint("ViewConstructor")
 class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
-    var onAction: ((String) -> Unit)? = null
+    var onAction: ((Fn) -> Unit)? = null
     var onFeedback: ((String) -> Unit)? = null
     var selecting = false
         set(v) { if (field != v) { field = v; selAnim.animateTo(if (v) 1f else 0f, dur(180), Motion.MOVE) }; invalidate() }
@@ -34,20 +34,28 @@ class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private val handler = Handler(Looper.getMainLooper())
 
     private enum class Kind { ARROW, SELECT, SOFT }
-    private class Btn(val id: String, val icon: String, val text: String, val kind: Kind, val repeat: Boolean) {
+    private class Btn(val fn: Fn, val icon: String, val text: String, val kind: Kind, val repeat: Boolean) {
         val r = RectF()
         val press = Tween(0f)
     }
 
     private val buttons = listOf(
-        Btn("home", "home", "行首", Kind.SOFT, false), Btn("select_all", "select_all", "全选", Kind.SOFT, false), Btn("end", "end", "行尾", Kind.SOFT, false),
-        Btn("backspace", "backspace", "删除", Kind.SOFT, true), Btn("copy", "copy", "复制", Kind.SOFT, false),
-        Btn("cut", "cut", "剪切", Kind.SOFT, false), Btn("paste", "paste", "粘贴", Kind.SOFT, false),
+        Btn(Fn.HOME, "home", "行首", Kind.SOFT, false),
+        Btn(Fn.SELECT_ALL, "select_all", "全选", Kind.SOFT, false),
+        Btn(Fn.END, "end", "行尾", Kind.SOFT, false),
+        Btn(Fn.BACKSPACE, "backspace", "删除", Kind.SOFT, true),
+        Btn(Fn.COPY, "copy", "复制", Kind.SOFT, false),
+        Btn(Fn.CUT, "cut", "剪切", Kind.SOFT, false),
+        Btn(Fn.PASTE, "paste", "粘贴", Kind.SOFT, false),
     )
     // the dial: its four sectors and the center are buttons too, hit by angle and distance
-    private val arrows = mapOf(Dir.UP to Btn("up", "up", "", Kind.ARROW, true), Dir.DOWN to Btn("down", "down", "", Kind.ARROW, true),
-        Dir.LEFT to Btn("left", "left", "", Kind.ARROW, true), Dir.RIGHT to Btn("right", "right", "", Kind.ARROW, true))
-    private val center = Btn("select", "cursor", "选择", Kind.SELECT, false)
+    private val arrows = mapOf(
+        Dir.UP to Btn(Fn.UP, "up", "", Kind.ARROW, true),
+        Dir.DOWN to Btn(Fn.DOWN, "down", "", Kind.ARROW, true),
+        Dir.LEFT to Btn(Fn.LEFT, "left", "", Kind.ARROW, true),
+        Dir.RIGHT to Btn(Fn.RIGHT, "right", "", Kind.ARROW, true),
+    )
+    private val center = Btn(Fn.SELECT, "cursor", "选择", Kind.SELECT, false)
     private var dcx = 0f
     private var dcy = 0f
     private var dr = 0f
@@ -88,7 +96,7 @@ class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         dr = minOf(leftW, areaBottom - top) / 2
     }
 
-    private fun enabled(b: Btn) = when (b.id) { "copy", "cut" -> hasSelection || selecting; else -> true }
+    private fun enabled(b: Btn) = when (b.fn) { Fn.COPY, Fn.CUT -> hasSelection || selecting; else -> true }
 
     override fun onDraw(c: Canvas) {
         c.drawColor(theme.background)
@@ -232,7 +240,7 @@ class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private fun fire(b: Btn, repeat: Boolean = false) {
         if (!enabled(b)) return
         onFeedback?.invoke(if (repeat) "repeat" else "press")
-        onAction?.invoke(b.id)
+        onAction?.invoke(b.fn)
     }
 
     private fun release(b: Btn?) {

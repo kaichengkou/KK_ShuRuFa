@@ -9,6 +9,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import com.kk.shurufa.Prefs
+import com.kk.shurufa.keyboard.Fn
 import java.util.concurrent.ConcurrentHashMap
 
 /** Every moment the keyboard can vibrate for; each one has its own effect, strength and length. */
@@ -68,12 +69,12 @@ class Haptics(context: Context, private val prefs: Prefs) {
     }
 
     /** The key sound for a key with function [fn] (null for characters), when 按键音 is on. */
-    fun click(fn: String?) {
+    fun click(fn: Fn?) {
         if (!prefs.sound) return
         val fx = when (fn) {
-            "backspace" -> AudioManager.FX_KEYPRESS_DELETE
-            "space" -> AudioManager.FX_KEYPRESS_SPACEBAR
-            "enter" -> AudioManager.FX_KEYPRESS_RETURN
+            Fn.BACKSPACE -> AudioManager.FX_KEYPRESS_DELETE
+            Fn.SPACE -> AudioManager.FX_KEYPRESS_SPACEBAR
+            Fn.ENTER -> AudioManager.FX_KEYPRESS_RETURN
             else -> AudioManager.FX_KEYPRESS_STANDARD
         }
         val vol = prefs.soundVolume

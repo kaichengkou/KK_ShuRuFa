@@ -12,6 +12,7 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import com.kk.shurufa.Prefs
+import com.kk.shurufa.SpaceSwipe
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
@@ -72,7 +73,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
     var padTopDp = 6f
     var padBottom = true
     /** Overrides the space swipe setting for this keyboard ("cursor" on the academic panel). */
-    var spaceSwipeOverride: String? = null
+    var spaceSwipeOverride: SpaceSwipe? = null
 
     private var rows: List<List<Key>> = emptyList()
     /** Where the spacer keys are (space left for another view, like the number pad's operator strip). */
@@ -114,7 +115,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         // only a key drawn as an icon with a motion of its own (删除, 回车, Shift …): the space
         // key and keys with a word on them have none, and would redraw the board for nothing
         val fn = k.fn ?: return
-        if (!Motion.on(prefs) || !(fn == "shift" || (k.label == null && Icons.hasTapMotion(fn)))) return
+        if (!Motion.on(prefs) || !(fn == Fn.SHIFT || (k.label == null && Icons.hasTapMotion(fn.id)))) return
         tappedKey = k; keyTapT.set(0f); keyTapT.animateTo(1f, dur(KEY_TAP_MS), Motion.LINEAR); postShortFrame()
     }
     private fun tapOf(k: Key) = if (k === tappedKey) keyTapT.value else 1f
@@ -259,7 +260,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
             val press = pressAnim[k]
             val pv = press?.value ?: 0f
             if (press?.running == true) animating = true
-            val armed = k.fn == "backspace" && bsArmed != null
+            val armed = k.fn == Fn.BACKSPACE && bsArmed != null
             val style = if (armed) KeyStyle.ACTION else k.style
             val inset = pressInset * pv
             val sink = pressDy * pv
@@ -271,7 +272,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 KeyStyle.TINT -> Colors.blend(t.accentSoft, t.accent, pv * 0.3f)
             }
             // the trackpad: every key but space melts into the same soft surface
-            val isSpace = k.fn == "space"
+            val isSpace = k.fn == Fn.SPACE
             if (tp > 0f && !isSpace) fill = Colors.blend(fill, t.soft, tp)
             if (style == KeyStyle.NORMAL && borders && (tp < 1f || isSpace)) {
                 keyPaint.color = Colors.fade(t.shadow, (if (isSpace) 1f else 1f - tp) * (1f - pv))
@@ -337,31 +338,31 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val fn = k.fn
         if (fn != null) {
             when {
-                fn == "backspace" && bsArmed != null -> {
+                fn == Fn.BACKSPACE && bsArmed != null -> {
                     textPaint.textSize = sp(Ui.KEY_WORD)
                     textPaint.typeface = Ui.medium
                     drawText(c, if (bsArmed == "clear") "清空" else "撤销", cx, cy, textPaint)
                 }
-                fn == "shift" -> {
+                fn == Fn.SHIFT -> {
                     val st = listener?.shiftState() ?: 0
                     if (st > 0) { iconPaint.color = theme.accent; iconPaint.alpha = a }
                     Icons.draw(c, "shift", cx, cy, dp(Ui.KEY_ICON), iconPaint, filled = st > 0, t = tapOf(k))
                     // caps lock: a bar under the arrow
                     if (st == 2) c.drawRoundRect(cx - dp(6f), cy + dp(12f), cx + dp(6f), cy + dp(13.6f), dp(1f), dp(1f), iconPaint)
                 }
-                fn == "lock" -> {
+                fn == Fn.LOCK -> {
                     if (lockOn) { iconPaint.color = theme.accent; iconPaint.alpha = a }
                     Icons.draw(c, if (lockOn) "lock" else "unlock", cx, cy, dp(Ui.KEY_ICON), iconPaint)
                 }
-                k.label != null || !Icons.all.containsKey(fn) -> {
+                k.label != null || !Icons.all.containsKey(fn.id) -> {
                     val tint = k.style == KeyStyle.TINT
                     textPaint.textSize = sp(Ui.KEY_WORD * look.labelScale)
                     textPaint.typeface = if (tint) Ui.medium else Ui.regular
-                    val label = k.label ?: fn
+                    val label = k.label ?: fn.id
                     fitText(label, rect.width() - dp(8f), textPaint)
                     drawText(c, label, cx, cy, textPaint)
                 }
-                else -> Icons.draw(c, fn, cx, cy, dp(Ui.KEY_ICON), iconPaint, t = tapOf(k))
+                else -> Icons.draw(c, fn.id, cx, cy, dp(Ui.KEY_ICON), iconPaint, t = tapOf(k))
             }
             return
         }
@@ -717,7 +718,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val k = keys[hit]
         touch?.let { m ->
             val now = SystemClock.uptimeMillis()
-            if (!learnTaps) {} else if (k.fn == "backspace") m.undone(now) else if (learnable(k)) m.tapped(k.main!!.text, rects[hit], x, y, now)
+            if (!learnTaps) {} else if (k.fn == Fn.BACKSPACE) m.undone(now) else if (learnable(k)) m.tapped(k.main!!.text, rects[hit], x, y, now)
         }
         pointerId = e.getPointerId(index)
         active = k
@@ -730,7 +731,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         invalidate()
         listener?.onPress(k)
         if (k.main != null && prefs.keyPreview) overlay?.showPreview(previewRect(rects[hit]), displayLabel(k), null)
-        val delay = if (k.fn == "backspace") 420L else prefs.longPressMs.toLong()
+        val delay = if (k.fn == Fn.BACKSPACE) 420L else prefs.longPressMs.toLong()
         handler.postDelayed(longPressRunnable, delay)
     }
 
@@ -791,7 +792,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 // wandering off to say "never mind") cancels the key.
                 val w = activeRect?.width() ?: threshold
                 val held = SystemClock.uptimeMillis() - downTime
-                if (prefs.dragCancel && k.fn != "space" && k.fn != "backspace" && held > SLOW_DRAG_MS &&
+                if (prefs.dragCancel && k.fn != Fn.SPACE && k.fn != Fn.BACKSPACE && held > SLOW_DRAG_MS &&
                     hypot(dx, dy) > max(threshold * 4f, w * 2.2f)) {
                     mode = Mode.CANCELLED
                     flick = null
@@ -809,11 +810,12 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 } else {
                     handler.removeCallbacks(longPressRunnable)
                     when {
-                        k.fn == "space" && abs(dx) > abs(dy) -> when (spaceSwipeOverride ?: prefs.spaceSwipe) {
-                            "language" -> { mode = Mode.SPACE_SWIPE; move(x, y); return }
-                            "cursor" -> { enterCursor(); lastX = downX; move(x, y); return }
+                        k.fn == Fn.SPACE && abs(dx) > abs(dy) -> when (spaceSwipeOverride ?: prefs.spaceSwipe) {
+                            SpaceSwipe.LANGUAGE -> { mode = Mode.SPACE_SWIPE; move(x, y); return }
+                            SpaceSwipe.CURSOR -> { enterCursor(); lastX = downX; move(x, y); return }
+                            SpaceSwipe.NONE -> {}
                         }
-                        k.fn == "backspace" && prefs.backspaceSwipe -> { mode = Mode.BS_GESTURE; move(x, y); return }
+                        k.fn == Fn.BACKSPACE && prefs.backspaceSwipe -> { mode = Mode.BS_GESTURE; move(x, y); return }
                         k.main != null -> {
                             val d = if (abs(dx) > abs(dy)) (if (dx > 0) Dir.RIGHT else Dir.LEFT) else (if (dy > 0) Dir.DOWN else Dir.UP)
                             if (d != flick) {
@@ -843,8 +845,8 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val k = active ?: return
         if (mode != Mode.PRESS) return
         when {
-            k.fn == "space" -> if (prefs.spaceLongPress == "cursor") enterCursor()
-            k.fn == "backspace" -> {
+            k.fn == Fn.SPACE -> if (prefs.spaceHoldMovesCaret) enterCursor()
+            k.fn == Fn.BACKSPACE -> {
                 mode = Mode.BS_REPEAT
                 listener?.onBackspaceRepeat()
                 handler.postDelayed(repeatRunnable, prefs.backspaceRepeatMs.toLong())

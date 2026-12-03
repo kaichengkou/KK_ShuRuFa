@@ -9,6 +9,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import androidx.test.core.app.ApplicationProvider
 import com.kk.shurufa.keyboard.CandidateBar
+import com.kk.shurufa.keyboard.Fn
 import com.kk.shurufa.keyboard.Key
 import com.kk.shurufa.keyboard.KeyboardListener
 import com.kk.shurufa.keyboard.KeyboardView
@@ -45,7 +46,7 @@ class KeyboardRenderTest {
 
     private val listener = object : KeyboardListener {
         override fun onOutput(key: Key, output: Output) { events += "out:${output.text}" }
-        override fun onFunction(key: Key) { events += "fn:${key.fn}" }
+        override fun onFunction(key: Key) { events += "fn:${key.fn?.id}" }
         override fun longOptions(key: Key): List<Output> =
             if (key.main?.text == "a") listOf(Output.of("～"), Output.of("A"), Output.of("a"), Output.of("á")) else emptyList()
         override fun longOptionRows(key: Key): List<List<Output>> =
@@ -125,7 +126,7 @@ class KeyboardRenderTest {
         val model = com.kk.shurufa.keyboard.TouchModel(prefs.state)
         kb.touch = model
         assertEquals("before anything is learned, the key shapes decide", "q", tap(edgeX, y))
-        val bs = kb.keyRect { it.fn == "backspace" }!!
+        val bs = kb.keyRect { it.fn == Fn.BACKSPACE }!!
         // mistakes: w tapped far right, each undone at once; they must not count
         repeat(30) { tap(w.right - 2f, y); tap(bs.centerX(), bs.centerY()) }
         assertEquals("q", tap(edgeX, y))
@@ -173,7 +174,7 @@ class KeyboardRenderTest {
         assertTrue(layer.isDirty)
         assertTrue("a shark frame must not repaint the keyboard", !k2.isDirty)
         host.draw(Canvas(b))
-        val r = k2.keyRect { it.fn == "space" }!!
+        val r = k2.keyRect { it.fn == Fn.SPACE }!!
         val top = (r.top - 20).toInt().coerceAtLeast(0)
         val crop = Bitmap.createBitmap(b, 0, top, b.width, minOf((r.height() + 40).toInt(), b.height - top))
         File(File("build/screens").apply { mkdirs() }, "shark_space.png").outputStream().use { crop.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -240,7 +241,7 @@ class KeyboardRenderTest {
         assertTrue(events.toString(), "opt:?" in events)
 
         // swipe space left → next language
-        val (sx, sy) = keyCenter { it.fn == "space" }
+        val (sx, sy) = keyCenter { it.fn == Fn.SPACE }
         touch(MotionEvent.ACTION_DOWN, sx, sy); touch(MotionEvent.ACTION_MOVE, sx - 60, sy); touch(MotionEvent.ACTION_MOVE, sx - 200, sy); touch(MotionEvent.ACTION_UP, sx - 200, sy)
 
         // long-press space, then drag to move the cursor
@@ -251,7 +252,7 @@ class KeyboardRenderTest {
         touch(MotionEvent.ACTION_UP, sx + 100, sy)
 
         // swipe up on backspace clears, swipe down undoes
-        val (bx, by) = keyCenter { it.fn == "backspace" }
+        val (bx, by) = keyCenter { it.fn == Fn.BACKSPACE }
         touch(MotionEvent.ACTION_DOWN, bx, by); touch(MotionEvent.ACTION_MOVE, bx, by - 50); touch(MotionEvent.ACTION_MOVE, bx, by - 120)
         shot("zh_backspace_clear")
         touch(MotionEvent.ACTION_UP, bx, by - 120)
@@ -368,7 +369,7 @@ class KeyboardRenderTest {
         val grid = com.kk.shurufa.keyboard.GridPanel(ctx, prefs).apply { cellStyle = com.kk.shurufa.keyboard.GridPanel.CellStyle.FLAT; columns = 8; rowHeightDp = 50f; highlightFirst = true }
         cand.addView(grid, LinearLayout.LayoutParams(0, -1, 1f))
         cand.addView(KeyboardView(ctx, prefs).apply { heightScale = 0.9f; listener = this@KeyboardRenderTest.listener
-            setRows(listOf(listOf(Key(fn = "collapse", label = "收起")), listOf(Key(fn = "backspace")), listOf(Key(fn = "reinput", label = "重输")))) },
+            setRows(listOf(listOf(Key(fn = Fn.COLLAPSE, label = "收起")), listOf(Key(fn = Fn.BACKSPACE)), listOf(Key(fn = Fn.REINPUT, label = "重输")))) },
             LinearLayout.LayoutParams((ctx.resources.displayMetrics.density * 68).toInt(), -1))
         val words = listOf("你好", "拟好", "你好啊朋友", "你好吗", "👋", "你还", "你", "尼", "泥", "逆", "拟", "倪", "妮", "腻", "匿", "霓", "昵", "旎", "睨", "伲", "嶷", "猊")
         grid.notes = words.map { w -> when (w) { "拟好" -> "p→o"; "旎" -> "nǐ"; "睨" -> "nì"; "伲" -> "nǐ"; "嶷" -> "nì"; "猊" -> "ní"; else -> "" } }

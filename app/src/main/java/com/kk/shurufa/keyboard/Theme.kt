@@ -72,11 +72,9 @@ data class KbTheme(
             return if (dark) pair.second else pair.first
         }
 
-        fun isDark(context: Context, prefs: Prefs) = when (prefs.theme) {
-            "dark" -> true
-            "light" -> false
-            else -> (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-        }
+        fun isDark(context: Context, prefs: Prefs) = prefs.theme.isDark(
+            systemDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES,
+        )
 
         /**
          * 临时模式: 黛蓝 night, a muted slate blue with a moonlit accent: plainly not the usual

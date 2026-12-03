@@ -10,6 +10,7 @@ import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import androidx.test.core.app.ApplicationProvider
 import com.kk.shurufa.ime.KkImeService
+import com.kk.shurufa.keyboard.Fn
 import com.kk.shurufa.keyboard.KbTheme
 import com.kk.shurufa.keyboard.Key
 import com.kk.shurufa.keyboard.Output
@@ -51,7 +52,7 @@ class IncognitoTest {
         android.inputmethodservice.InputMethodService::class.java.getDeclaredField("mStartedInputConnection").apply { isAccessible = true }.set(ime, field)
         ime.onStartInputView(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT; packageName = "test.app" }, false)
         for (ch in "Зюзюкин Зюзюкин ") {
-            if (ch == ' ') ime.onFunction(Key(fn = "space")) else { val k = Key(main = Output.of(ch.toString())); ime.onOutput(k, k.main!!) }
+            if (ch == ' ') ime.onFunction(Key(fn = Fn.SPACE)) else { val k = Key(main = Output.of(ch.toString())); ime.onOutput(k, k.main!!) }
             Thread.sleep(5); shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10))
         }
         ime.onWindowHidden(); Thread.sleep(300); shadowOf(Looper.getMainLooper()).idle()
@@ -65,7 +66,7 @@ class IncognitoTest {
         shadowOf(Looper.getMainLooper()).idle()
         ime.onStartInputView(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT; packageName = "test.app" }, true)
         for (ch in "Зюзюкин ") {
-            if (ch == ' ') ime.onFunction(Key(fn = "space")) else { val k = Key(main = Output.of(ch.toString())); ime.onOutput(k, k.main!!) }
+            if (ch == ' ') ime.onFunction(Key(fn = Fn.SPACE)) else { val k = Key(main = Output.of(ch.toString())); ime.onOutput(k, k.main!!) }
             Thread.sleep(5); shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10))
         }
         ime.onWindowHidden(); Thread.sleep(500); shadowOf(Looper.getMainLooper()).idle()
