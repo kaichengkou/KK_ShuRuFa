@@ -39,6 +39,7 @@ import com.kk.shurufa.R
 import com.kk.shurufa.Prefs
 import com.kk.shurufa.keyboard.Key
 import com.kk.shurufa.keyboard.LayoutRepo
+import com.kk.shurufa.said
 
 // 设置 · 关于与更新, 备份与恢复 and 布局文件.
 
@@ -56,7 +57,7 @@ internal fun AboutPage() {
             val r = com.kk.shurufa.online.Updates.latest()
             main.post {
                 busy = false
-                r.fold({ x -> rel = x; state = if (x.newer) "有新版本 ${x.version}" else "已经是最新版本（${x.version}）" }, { state = it.message ?: "检查失败" })
+                r.fold({ x -> rel = x; state = if (x.newer) "有新版本 ${x.version}" else "已经是最新版本（${x.version}）" }, { state = it.said("检查失败") })
             }
         }.start()
     }
@@ -102,7 +103,7 @@ internal fun BackupPage() {
             val r = runCatching { ctx.contentResolver.openOutputStream(uri)?.use { com.kk.shurufa.Backup.export(ctx, it) } ?: error("写不进这个位置") }
             main.post {
                 busy = false
-                status = r.fold({ s -> "已备份：${s.settings} 项设置、${s.words} 条学到的词、${s.phrases} 条自定义词、${s.dicts} 个导入词库" }, { "备份失败：${it.message}" })
+                status = r.fold({ s -> "已备份：${s.settings} 项设置、${s.words} 条学到的词、${s.phrases} 条自定义词、${s.dicts} 个导入词库" }, { "备份失败：${it.said("文件写不进去")}" })
             }
         }.start()
     }
@@ -113,7 +114,7 @@ internal fun BackupPage() {
             val r = runCatching { ctx.contentResolver.openInputStream(uri)?.use { com.kk.shurufa.Backup.restore(ctx, it) } ?: error("读不到文件") }
             main.post {
                 busy = false
-                r.fold({ s -> restored = s; status = "" }, { status = "恢复失败：${it.message}" })
+                r.fold({ s -> restored = s; status = "" }, { status = "恢复失败：${it.said("读不出这个备份文件")}" })
             }
         }.start()
     }
@@ -124,7 +125,7 @@ internal fun BackupPage() {
     val saveSettings = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         val r = runCatching { ctx.contentResolver.openOutputStream(uri)?.use { com.kk.shurufa.Backup.exportSettings(ctx, it) } ?: error("写不进这个位置") }
-        status = r.fold({ n -> "已导出 $n 项设置" }, { "导出失败：${it.message}" })
+        status = r.fold({ n -> "已导出 $n 项设置" }, { "导出失败：${it.said("文件写不进去")}" })
     }
     Group("导出设置") {
         Note("只导出设置本身，存成一个 .json 文件：不含学到的词、剪贴板、打字数据，也不含任何 AI 服务的 Key、地址和模型。可以拿来做别的手机上的初始设置。")

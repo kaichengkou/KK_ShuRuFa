@@ -12,6 +12,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import com.kk.shurufa.said
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -202,7 +203,7 @@ class KayVoice(context: Context) {
                 }
                 queue.put(endChunk)
             } catch (_: InterruptedException) {
-            } catch (e: Exception) { post(my) { end(my, "小K 没说出来：${e.message ?: "语音引擎出错了"}") } }
+            } catch (e: Exception) { post(my) { end(my, "小K 没说出来：${e.said("语音引擎出错了")}") } }
         }, "kay-voice").apply { isDaemon = true; start() }
         player = Thread({ play(my, say, queue) }, "kay-voice-play").apply { isDaemon = true; start() }
     }
@@ -248,7 +249,7 @@ class KayVoice(context: Context) {
             finished = true
         } catch (_: InterruptedException) {
         } catch (e: Exception) {
-            post(my) { end(my, "小K 没说出来：${e.message ?: "声音出错了"}") }
+            post(my) { end(my, "小K 没说出来：${e.said("声音出错了")}") }
         } finally {
             synchronized(lock) { if (track === tr) track = null; runCatching { tr?.pause(); tr?.flush(); tr?.release() } }
         }

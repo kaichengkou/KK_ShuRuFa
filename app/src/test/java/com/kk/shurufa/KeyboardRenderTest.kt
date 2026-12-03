@@ -9,6 +9,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import androidx.test.core.app.ApplicationProvider
+import com.kk.shurufa.Tool
 import com.kk.shurufa.keyboard.BackspaceSwipe
 import com.kk.shurufa.keyboard.CandidateBar
 import com.kk.shurufa.keyboard.Fn
@@ -320,10 +321,39 @@ class KeyboardRenderTest {
         assertEquals("Q", said { it.main?.text == "q" })
     }
 
+    /** What a screen reader finds on [v], in order. */
+    private fun spoken(v: View): List<String> {
+        val reader = v.accessibilityNodeProvider!!
+        return generateSequence(0) { it + 1 }
+            .map { reader.createAccessibilityNodeInfo(it)?.contentDescription?.toString().orEmpty() }
+            .takeWhile { it.isNotEmpty() }.toList()
+    }
+
+    /** 读屏 on the panels: a switch says whether it is on, a clip says what kind it is. */
+    @Test fun screenReaderReadsTilesAndClips() {
+        val quick = com.kk.shurufa.keyboard.QuickPanel(ctx, prefs)
+        val tapped = mutableListOf<String>()
+        quick.onTile = { tapped += it }
+        quick.sections = listOf(com.kk.shurufa.keyboard.QuickPanel.Section(com.kk.shurufa.keyboard.QuickPanel.Kind.SWITCHES, "", listOf(
+            com.kk.shurufa.keyboard.QuickPanel.Tile("incognito", "临时模式", on = false),
+            com.kk.shurufa.keyboard.QuickPanel.Tile("vibrate", "振动", on = true),
+        )))
+        panelShot("reader_quick", quick)
+        assertEquals(listOf("临时模式，已关闭", "振动，已开启"), spoken(quick))
+        assertTrue(quick.accessibilityNodeProvider!!.performAction(1, AccessibilityNodeInfo.ACTION_CLICK, null))
+        assertEquals(listOf("vibrate"), tapped)
+
+        val strip = com.kk.shurufa.keyboard.ClipStrip(ctx, prefs)
+        strip.onClear = {}
+        strip.setCards(listOf(com.kk.shurufa.keyboard.ClipStrip.Card("482913", "验证码", starred = false), com.kk.shurufa.keyboard.ClipStrip.Card("好的，明天见", "", starred = true)), false)
+        panelShot("reader_clips", strip, 160)
+        assertEquals(listOf("清空最近", "验证码，482913", "好的，明天见，已收藏"), spoken(strip))
+    }
+
     /** 读屏 on the bar: the pinyin is read, a candidate is picked by its name, the tools have Chinese names. */
     @Test fun screenReaderPicksCandidates() {
         bar.listener = object : CandidateBar.Listener {
-            override fun onTool(id: String) { events += "tool:$id" }
+            override fun onTool(tool: Tool) { events += "tool:${tool.id}" }
             override fun onCandidate(index: Int) { events += "cand:$index" }
             override fun onExpand() { events += "expand" }
             override fun onMathFormat(format: String) {}
@@ -333,12 +363,7 @@ class KeyboardRenderTest {
         bar.showCandidates("ni hao", listOf("你好", "拟好", "你"))
         layoutRoot(); shot("reader_candidates")
         val reader = bar.accessibilityNodeProvider!!
-        fun names(): List<String> {
-            val ids = mutableListOf<Int>()
-            var i = 0
-            while (true) { val n = reader.createAccessibilityNodeInfo(i) ?: break; if (n.contentDescription.isNullOrEmpty()) break; ids += i; i++ }
-            return ids.map { reader.createAccessibilityNodeInfo(it)!!.contentDescription.toString() }
-        }
+        fun names() = spoken(bar)
         val seen = names()
         assertEquals(listOf("拼音 ni hao", "你好", "拟好", "你", "更多候选"), seen)
         events.clear()
@@ -355,7 +380,7 @@ class KeyboardRenderTest {
         val frame = FrameLayout(ctx)
         val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         val b = CandidateBar(ctx, prefs)
-        b.activeTool = when (name) { "quick" -> "quick"; "clipboard" -> "clipboard"; "emoji" -> "emoji"; else -> null }
+        b.activeTool = Tool.of(name)?.takeIf { it == Tool.QUICK || it == Tool.CLIPBOARD || it == Tool.EMOJI }
         setup?.invoke(b)
         if (!noBar) col.addView(b)
         (v.parent as? android.view.ViewGroup)?.removeView(v)
@@ -410,9 +435,9 @@ class KeyboardRenderTest {
         panelShot("symbols", sym, fam + 50, noBar = true)
         // 文字编辑
         val edit = com.kk.shurufa.keyboard.EditPanel(ctx, prefs)
-        panelShot("cursor", edit, 220) { it.activeTool = "cursor" }
+        panelShot("cursor", edit, 220) { it.activeTool = Tool.CURSOR }
         edit.selecting = true; edit.hasSelection = true
-        panelShot("cursor_selecting", edit, 220) { it.activeTool = "cursor" }
+        panelShot("cursor_selecting", edit, 220) { it.activeTool = Tool.CURSOR }
         // quick panel
         val q = com.kk.shurufa.keyboard.QuickPanel(ctx, prefs)
         q.sections = listOf(
@@ -483,22 +508,22 @@ class KeyboardRenderTest {
             partial = "明天下午三点在学校门口"; mode = "转文字"; canUndo = true
         }
         vp.setLevel(0.6f); idle(200)
-        panelShot("voice", vp) { it.activeTool = "mic" }
+        panelShot("voice", vp) { it.activeTool = Tool.MIC }
         vp.translating = true; vp.mode = "译成English"; vp.partial = "明天下午三点在学校门口"
-        panelShot("voice_translate", vp) { it.activeTool = "mic" }
+        panelShot("voice_translate", vp) { it.activeTool = Tool.MIC }
         val ap = com.kk.shurufa.keyboard.AiPanel(ctx, prefs).apply {
             actions = com.kk.shurufa.online.AiWriter.ACTIONS.map { com.kk.shurufa.keyboard.AiPanel.Act(it.id, it.title, it.group) }
             sourceLabel = "全文"; source = "今天天气真好我门去公园吧，顺便买点水果"; provider = "Claude · opus-5-5"; doneTitle = "纠错"
             setResult("今天天气真好，我们去公园吧，顺便买点水果。", "今天天气真好我门去公园吧，顺便买点水果")
         }
-        panelShot("ai", ap) { it.activeTool = "ai" }
+        panelShot("ai", ap) { it.activeTool = Tool.AI }
         val tstrip = com.kk.shurufa.keyboard.TranslateStrip(ctx, prefs).apply {
             modeLabel = "翻译"; optLabel = "中文 → English"; engineName = "DeepSeek"
             source = "明天下午三点在学校门口见"; result = "See you at the school gate at three tomorrow afternoon."; action = "commit" to "上屏"
         }
         val tcol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         tcol.addView(tstrip, LinearLayout.LayoutParams(-1, -2))
-        tcol.addView(CandidateBar(ctx, prefs).apply { activeTool = "translate" }, LinearLayout.LayoutParams(-1, -2))
+        tcol.addView(CandidateBar(ctx, prefs).apply { activeTool = Tool.TRANSLATE }, LinearLayout.LayoutParams(-1, -2))
         tcol.addView(KeyboardView(ctx, prefs).apply { listener = this@KeyboardRenderTest.listener; setRows(LayoutRepo(ctx).keyboard("zh").rows) }, LinearLayout.LayoutParams(-1, -2))
         panelShotWrap("translate", tcol, noBar = true)
         // 长按选肤色: rows of the emoji's forms
@@ -520,6 +545,6 @@ class KeyboardRenderTest {
         // 查找: the bar lists matches for the word before the cursor
         val found = com.kk.shurufa.ime.EmojiData(ctx).apply { load() }.search("开心").take(20)
         val kb2 = KeyboardView(ctx, prefs).apply { listener = this@KeyboardRenderTest.listener; setRows(LayoutRepo(ctx).keyboard("zh").rows) }
-        panelShot("emoji_search", kb2, 200) { it.showPredictions(found, "查找「开心」· 点按发送"); it.activeTool = "emoji" }
+        panelShot("emoji_search", kb2, 200) { it.showPredictions(found, "查找「开心」· 点按发送"); it.activeTool = Tool.EMOJI }
     }
 }

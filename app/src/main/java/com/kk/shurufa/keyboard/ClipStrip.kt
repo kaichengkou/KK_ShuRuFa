@@ -40,6 +40,8 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private val clearRect = RectF()
     private var clearDown = false
     private val clearAskMs = 2500L
+    /** 清空 was tapped once a moment ago, and a second tap now clears (never before the first). */
+    private val asking get() = clearAsked > 0L && android.os.SystemClock.uptimeMillis() - clearAsked < clearAskMs
     var emptyText = ""
     var overlay: PopupOverlay? = null
     var onTap: ((Int) -> Unit)? = null
@@ -68,6 +70,7 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
         scrollPos = scrollPos.coerceIn(0f, maxScroll)
         if (Motion.on(prefs) && !keepPosition) { appear.set(0f); appear.animateTo(1f, dur(Motion.SWAP + 60), Motion.ENTER) }
         invalidate()
+        readerChanged()
     }
 
     private val titleH get() = dp(20f)
@@ -155,7 +158,6 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     private fun drawClear(c: Canvas, a: Float) {
         if (onClear == null) { clearRect.setEmpty(); return }
-        val asking = android.os.SystemClock.uptimeMillis() - clearAsked < clearAskMs
         val label = if (asking) "再点一次清空" else "清空"
         tp.textAlign = Paint.Align.RIGHT; tp.textSize = sp(Ui.SMALL); tp.typeface = if (asking) Ui.medium else Ui.regular
         tp.color = Colors.fade(if (asking) theme.accent else theme.hint, a * (if (clearDown) 0.5f else 1f))
@@ -306,15 +308,36 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
         return (lefts[nearest(scrollPos + coast)] - pad).coerceIn(0f, maxScroll)
     }
 
+    /** 清空 was tapped: the first tap asks, a second soon after clears. */
+    private fun clearTapped() {
+        if (asking) { clearAsked = 0L; onClear?.invoke() } else { clearAsked = android.os.SystemClock.uptimeMillis(); onFeedback?.invoke(Feel.TICK) }
+        invalidate()
+    }
+
+    // ---- 读屏: the cards in view, by their kind and text, and 清空 ----
+    init {
+        readable {
+            val out = ArrayList<Readable>()
+            if (!clearRect.isEmpty) {
+                out += Readable(if (asking) "再点一次清空" else "清空$title", RectF(clearRect)) { clearTapped() }
+            }
+            for (i in cards.indices) {
+                val r = RectF(rectOf(i))
+                if (r.right <= 0f || r.left >= width) continue
+                val c = cards[i]
+                val what = if (c.isImage) "图片" else listOf(c.tag, c.text.take(120)).filter { it.isNotEmpty() }.joinToString("，")
+                out += Readable(if (c.starred) "$what，已收藏" else what, r) { onTap?.invoke(i) }
+            }
+            out
+        }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (clearDown) {
             if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) {
                 clearDown = false
-                if (e.actionMasked == MotionEvent.ACTION_UP && clearRect.contains(e.x, e.y)) {
-                    val now = android.os.SystemClock.uptimeMillis()
-                    if (now - clearAsked < clearAskMs) { clearAsked = 0L; onClear?.invoke() } else { clearAsked = now; onFeedback?.invoke(Feel.TICK) }
-                }
+                if (e.actionMasked == MotionEvent.ACTION_UP && clearRect.contains(e.x, e.y)) clearTapped()
                 invalidate()
             }
             return true

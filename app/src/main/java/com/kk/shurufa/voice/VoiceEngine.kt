@@ -17,6 +17,7 @@ import android.speech.SpeechRecognizer
 import com.kk.shurufa.Prefs
 import com.kk.shurufa.rime.RimeBridge
 import com.kk.shurufa.rime.RimeEngine
+import com.kk.shurufa.said
 import java.io.File
 import kotlin.math.sqrt
 
@@ -165,7 +166,7 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
         Thread {
             // models load first (about a second the first time); the microphone opens after
             val loaded = CountDown()
-            decode.post { try { loadModels(lang); loaded.ok() } catch (e: Throwable) { loaded.fail(e.message ?: "模型加载失败") } }
+            decode.post { try { loadModels(lang); loaded.ok() } catch (e: Throwable) { loaded.fail(e.said("模型加载失败")) } }
             loaded.await()?.let { post(State.ERROR, it, id); running = false; return@Thread }
             if (id != session || !running) return@Thread
             listen(id, lang)
@@ -243,7 +244,7 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
         if (pcm.size < 16000 / 4) return
         decode.post {
             if (id != session) return@post
-            val t = try { recognize(lang, pcm) } catch (e: Throwable) { post(State.ERROR, "识别失败：${e.message}"); return@post }
+            val t = try { recognize(lang, pcm) } catch (e: Throwable) { post(State.ERROR, "识别失败：${e.said("再说一次试试")}"); return@post }
             main.post { if (id == session) listener?.onSegment(t, pauseMs) }
         }
     }

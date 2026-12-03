@@ -8,6 +8,7 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import androidx.test.core.app.ApplicationProvider
+import com.kk.shurufa.Tool
 import com.kk.shurufa.keyboard.CandidateBar
 import com.kk.shurufa.keyboard.KeyboardView
 import com.kk.shurufa.keyboard.LayoutRepo
@@ -132,7 +133,7 @@ class MenuRenderTest {
             engines = listOf(PickList.Item("whisper", "本地模型", "SenseVoice · Whisper"), PickList.Item("system", "系统识别", "Android")) + models
             engine = "gemini|gemini-3.5-flash-lite"
         }
-        val f1 = frame(250, CandidateBar(ctx, prefs).apply { activeTool = "mic" }, vp.also { it.layoutParams = LinearLayout.LayoutParams(-1, (240 * d).toInt()) })
+        val f1 = frame(250, CandidateBar(ctx, prefs).apply { activeTool = Tool.MIC }, vp.also { it.layoutParams = LinearLayout.LayoutParams(-1, (240 * d).toInt()) })
         setPicking(vp, true); f1.invalidate(); idle(100)
         f1.layout(0, 0, f1.width, f1.height); save("pick_voice", f1)
         val ap = com.kk.shurufa.keyboard.AiPanel(ctx, prefs).apply {
@@ -140,7 +141,7 @@ class MenuRenderTest {
             sourceLabel = "全文"; source = "今天天气真好我门去公园吧"; provider = "Gemini 3.5 Flash Lite"
             targets = models.filter { !it.name.contains("Transcribe") }; currentTarget = "gemini|gemini-3.5-flash-lite"
         }
-        val f2 = frame(250, CandidateBar(ctx, prefs).apply { activeTool = "ai" }, ap.also { it.layoutParams = LinearLayout.LayoutParams(-1, (240 * d).toInt()) })
+        val f2 = frame(250, CandidateBar(ctx, prefs).apply { activeTool = Tool.AI }, ap.also { it.layoutParams = LinearLayout.LayoutParams(-1, (240 * d).toInt()) })
         // the actions of each kind, wrapped onto lines; the switch picks the kind
         f2.invalidate(); idle(100); save("ai_rewrite", f2)
         ap.javaClass.getDeclaredField("group").apply { isAccessible = true }.set(ap, "翻译")

@@ -42,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kk.shurufa.Prefs
 import com.kk.shurufa.rime.RimeEngine
+import com.kk.shurufa.said
 
 // 设置 · 扩展词库 (语法模型, 词库订阅, 导入, 雾凇词库更新) and 自定义词库.
 
@@ -130,7 +131,7 @@ private fun PackGroups(prefs: Prefs) {
             val r = runCatching { com.kk.shurufa.rime.DictPacks.install(ctx, p) }
             main.post {
                 busy = busy - p.id; installed = com.kk.shurufa.rime.ImportedDicts.list(ctx)
-                status = r.fold({ n -> RimeEngine.redeploySoon(ctx); "「${p.name}」装好了，$n 个词；稍后重新部署（约一分钟）" }, { "「${p.name}」安装失败：${it.message ?: "网络错误"}" })
+                status = r.fold({ n -> RimeEngine.redeploySoon(ctx); "「${p.name}」装好了，$n 个词；稍后重新部署（约一分钟）" }, { "「${p.name}」安装失败：${it.said("网络错误")}" })
             }
         }.start()
     }
@@ -209,7 +210,7 @@ private fun ImportGroup() {
             }
             main.post {
                 dicts = com.kk.shurufa.rime.ImportedDicts.list(ctx)
-                status = r.fold({ n -> RimeEngine.redeploySoon(ctx); "导入了 $n 个词，稍后重新部署（约一分钟）" }, { "导入失败：${it.message}" })
+                status = r.fold({ n -> RimeEngine.redeploySoon(ctx); "导入了 $n 个词，稍后重新部署（约一分钟）" }, { "导入失败：${it.said("文件读不出来")}" })
             }
         }.start()
     }
@@ -241,7 +242,7 @@ private fun ImportGroup() {
                 }
                 main.post {
                     dicts = com.kk.shurufa.rime.ImportedDicts.list(ctx)
-                    status = r.fold({ (n, t) -> RimeEngine.redeploySoon(ctx); link = ""; "导入了「$t」$n 个词，稍后重新部署（约一分钟）" }, { "导入失败：${it.message ?: "网络错误"}" })
+                    status = r.fold({ (n, t) -> RimeEngine.redeploySoon(ctx); link = ""; "导入了「$t」$n 个词，稍后重新部署（约一分钟）" }, { "导入失败：${it.said("网络错误")}" })
                 }
             }.start()
         }, modifier = Modifier.padding(vertical = 6.dp)) { Text("从链接导入") }
@@ -392,7 +393,7 @@ private fun DictUpdateGroup() {
                     main.post {
                         busy = false
                         r.onSuccess { p -> plan = p; status = if (p.changed.isEmpty()) "已是最新" else "有 ${p.changed.size} 个词库文件更新，共 ${"%.1f".format(p.bytes / 1e6)} MB" }
-                         .onFailure { status = "检查失败：${it.message ?: "网络错误"}" }
+                         .onFailure { status = "检查失败：${it.said("网络错误")}" }
                     }
                 }.start()
             }) { Text("检查更新") }
@@ -404,7 +405,7 @@ private fun DictUpdateGroup() {
                     val r = runCatching { com.kk.shurufa.online.DictUpdater.apply(ctx, p) { f -> main.post { progress = f } } }
                     main.post {
                         busy = false; progress = -1f; plan = null
-                        status = r.fold({ "已下载，正在重新部署词库（约一分钟，期间中文暂不可用）" }, { "下载失败：${it.message ?: "网络错误"}" })
+                        status = r.fold({ "已下载，正在重新部署词库（约一分钟，期间中文暂不可用）" }, { "下载失败：${it.said("网络错误")}" })
                     }
                 }.start()
             }) { Text("下载并部署") }

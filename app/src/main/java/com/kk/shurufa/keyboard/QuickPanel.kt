@@ -31,7 +31,21 @@ class QuickPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
             v.flatMap { it.tiles }.forEach { t -> fills.getOrPut(t.id) { Tween(if (t.on == true) 1f else 0f) }.animateTo(if (t.on == true) 1f else 0f, dur(Motion.SWAP + 60)) }
             field = v
             invalidate()
+            readerChanged()
         }
+
+    // ---- 读屏: each tile by its name, its value, and a switch's state ----
+    init {
+        readable {
+            val tiles = sections.flatMap { it.tiles }.associateBy { it.id }
+            hits.all().mapNotNull { (id, r) ->
+                val t = tiles[id] ?: return@mapNotNull null
+                val sub = if (t.sub.isNotEmpty()) "，${t.sub}" else ""
+                val state = when (t.on) { true -> "，已开启"; false -> "，已关闭"; null -> "" }
+                Readable(t.title + sub + state, r) { onPress?.invoke(); onTile?.invoke(id) }
+            }
+        }
+    }
 
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
     private val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }

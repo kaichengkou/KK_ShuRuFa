@@ -10,6 +10,7 @@ import com.kk.shurufa.keyboard.PickList
 import com.kk.shurufa.keyboard.VoicePanel
 import com.kk.shurufa.online.Llm
 import com.kk.shurufa.online.TranslateService
+import com.kk.shurufa.said
 import com.kk.shurufa.voice.PermissionActivity
 import com.kk.shurufa.voice.VoiceEngine
 import com.kk.shurufa.voice.VoiceText
@@ -194,7 +195,7 @@ class VoiceFeature(private val host: Host, private val translate: TranslateServi
             val at = opened
             translate.translate(text, lang(), prefs.translateTarget) { r ->
                 if (at != opened || host.panel != Panel.VOICE) return@translate
-                r.onSuccess { insert(it) }.onFailure { view.status = it.message ?: "翻译失败" }
+                r.onSuccess { insert(it) }.onFailure { view.status = it.said("翻译失败") }
             }
             return
         }

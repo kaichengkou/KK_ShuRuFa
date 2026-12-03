@@ -14,6 +14,7 @@ import android.view.VelocityTracker
 import android.view.ViewConfiguration
 import android.widget.OverScroller
 import com.kk.shurufa.Prefs
+import com.kk.shurufa.Tool
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -26,7 +27,7 @@ import kotlin.math.max
 class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     interface Listener {
-        fun onTool(id: String)
+        fun onTool(tool: Tool)
         fun onCandidate(index: Int)
         fun onExpand()
         /** The candidate row was scrolled near the end of what it has: fetch more if there are. */
@@ -61,7 +62,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     var overlay: PopupOverlay? = null
 
     /** Toolbar button whose panel is open: it sits on the sliding accent indicator. */
-    var activeTool: String? = null
+    var activeTool: Tool? = null
         set(v) {
             if (field == v) return
             val from = field?.let { tools.indexOf(it) } ?: -1
@@ -125,14 +126,14 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private var message = ""
 
     /** The user's toolbar (settings → 工具栏); 快捷面板 is always last. */
-    private val tools: List<String> get() {
+    private val tools: List<Tool> get() {
         // parsed again only when the setting changed (it is read on every frame of the toolbar)
         val raw = prefs.sp.getString(Prefs.TOOLBAR_ITEMS, null)
-        if (raw != toolsFor || toolsCache == null) { toolsFor = raw; toolsCache = prefs.toolbar + "quick" }
+        if (raw != toolsFor || toolsCache == null) { toolsFor = raw; toolsCache = prefs.toolbar + Tool.QUICK }
         return toolsCache!!
     }
     private var toolsFor: String? = null
-    private var toolsCache: List<String>? = null
+    private var toolsCache: List<Tool>? = null
 
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
     private val tp = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -149,7 +150,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private var candCount = 0
     private val preeditRect = RectF()
     /** The toolbar button last tapped, and how far its motion has run. */
-    private var tappedTool: String? = null
+    private var tappedTool: Tool? = null
     private val tapT = Tween(1f)
     private var contentW = 0f
     private val handler = Handler(Looper.getMainLooper())
@@ -187,7 +188,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     /** What a screen reader calls the button [id]; null for one it does not need to find. */
     private fun said(id: String): String? = when {
-        id.startsWith("tool:") -> id.removePrefix("tool:").let { t -> ALL_TOOLS.firstOrNull { it.first == t }?.second ?: if (t == "quick") "快捷面板" else t }
+        id.startsWith("tool:") -> Tool.of(id.removePrefix("tool:"))?.title(prefs)
         id == "expand" -> if (expanded) "收起候选" else "更多候选"
         id == "dismiss" -> "关闭"
         id == "greet:seen" -> greetText
@@ -392,19 +393,19 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
             bg.color = Colors.fade(theme.accentSoft, ia * a)
             c.drawRoundRect(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, h / 2, h / 2, bg)
         }
-        list.forEachIndexed { i, id ->
+        list.forEachIndexed { i, tool ->
             val cx = slot * i + slot / 2
-            val active = id == activeTool
-            if (pressedTool == id && !active) {
+            val active = tool == activeTool
+            if (pressedTool == tool && !active) {
                 bg.color = Colors.fade(theme.soft, a)
                 val w = minOf(dp(50f), slot - dp(10f)); val h = dp(32f)
                 c.drawRoundRect(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, h / 2, h / 2, bg)
             }
             val ink = Colors.fade(if (active) theme.accent else theme.inkSoft, a)
-            val glyph = TOOL_GLYPHS[id]
+            val glyph = tool.glyph
             // the tapped tool plays its little motion
-            val t = if (id == tappedTool) tapT.value else 1f
-            if (id == "ai") {
+            val t = if (tool == tappedTool) tapT.value else 1f
+            if (tool == Tool.AI) {
                 // 小K's door: an icon like the others; 小K itself lives on the space key
                 ip.color = ink
                 Icons.draw(c, prefs.kayIcon, cx, cy, dp(Ui.TOOL_ICON + 1f), ip, t = t)
@@ -418,9 +419,9 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 tp.typeface = Ui.regular
             } else {
                 ip.color = ink
-                Icons.draw(c, id, cx, cy, dp(Ui.TOOL_ICON), ip, filled = active && id == "ai", t = t)
+                Icons.draw(c, tool.id, cx, cy, dp(Ui.TOOL_ICON), ip, t = t)
             }
-            hits.add("tool:$id", cx - slot / 2, 0f, cx + slot / 2, height.toFloat())
+            hits.add("tool:${tool.id}", cx - slot / 2, 0f, cx + slot / 2, height.toFloat())
         }
         return indicator.running || indicatorAlpha.running || tapT.running
     }
@@ -435,20 +436,13 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
          * words come up exactly where the icons were, and nothing jumps when typing starts.
          */
         const val LINE_DP = 33.5f
-        /** Tools that show a text glyph instead of a line icon. */
-        val TOOL_GLYPHS = mapOf("symbols" to "§", "math" to "π")
-        /** Every tool the toolbar can hold: id to name. */
-        val ALL_TOOLS = listOf(
-            "ai" to "小K", "emoji" to "表情", "mic" to "语音", "translate" to "翻译", "cursor" to "文字编辑",
-            "clipboard" to "剪贴板", "symbols" to "符号", "math" to "学术键盘", "undo" to "撤销", "settings" to "设置",
-        )
         /** The end button of the candidate row (expand, or close). */
         private const val END_DP = 46f
         private val MODES = arrayOf("标准", "学术")
         private val FORMATS = arrayOf("文本", "LaTeX")
     }
 
-    private var pressedTool: String? = null
+    private var pressedTool: Tool? = null
 
     /** A mark on a word (AI, 云, a correction), as against a rare character's reading. */
     private fun isBadge(note: String) = note == "AI" || note == "云" || note.contains('→') || note.contains('⇄') ||
@@ -795,10 +789,10 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     private var patted = false
     private val patRunnable = Runnable {
-        if (pressedTool != "ai" || mode != Mode.TOOLBAR) return@Runnable
+        if (pressedTool != Tool.AI || mode != Mode.TOOLBAR) return@Runnable
         patted = true
         // the icon swims a little too
-        if (Motion.on(prefs)) { tappedTool = "ai"; tapT.set(0f); tapT.animateTo(1f, dur(TAP_MS), Motion.LINEAR) }
+        if (Motion.on(prefs)) { tappedTool = Tool.AI; tapT.set(0f); tapT.animateTo(1f, dur(TAP_MS), Motion.LINEAR) }
         listener?.onKayPat()
         postInvalidateOnAnimation()
     }
@@ -851,9 +845,9 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 pressedCand = if (list && e.x < width - dp(END_DP) && !preeditRect.contains(e.x, e.y)) candidateAt(e.x, e.y) else -1
                 if (pressedCand >= 0 && (mode == Mode.CANDIDATES || mode == Mode.PREDICTIONS)) handler.postDelayed(longRunnable, 450)
                 val hit = hits.at(e.x, e.y)
-                pressedTool = hit?.takeIf { mode == Mode.TOOLBAR && it.startsWith("tool:") }?.removePrefix("tool:")
+                pressedTool = hit?.takeIf { mode == Mode.TOOLBAR && it.startsWith("tool:") }?.let { Tool.of(it.removePrefix("tool:")) }
                 patted = false
-                if (pressedTool == "ai") handler.postDelayed(patRunnable, 420)
+                if (pressedTool == Tool.AI) handler.postDelayed(patRunnable, 420)
                 pressedGreet = hit?.takeIf { mode == Mode.GREETING && it.startsWith("greet:") }?.removePrefix("greet:")?.takeIf { it != "seen" }
                 pressedClip = hit == "clip"
                 pressedDone = hit == "done"
@@ -960,7 +954,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val l = listener ?: return
         when {
             id.startsWith("tool:") -> {
-                val tool = id.removePrefix("tool:")
+                val tool = Tool.of(id.removePrefix("tool:")) ?: return
                 if (Motion.on(prefs)) { tappedTool = tool; tapT.set(0f); tapT.animateTo(1f, dur(TAP_MS), Motion.LINEAR); postInvalidateOnAnimation() }
                 l.onTool(tool)
             }

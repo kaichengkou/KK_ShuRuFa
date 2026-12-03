@@ -36,6 +36,7 @@ import com.kk.shurufa.Prefs
 import com.kk.shurufa.Thinking
 import com.kk.shurufa.keyboard.Key
 import com.kk.shurufa.online.Llm
+import com.kk.shurufa.said
 
 // 设置 · AI 服务 and 小鲨鱼 (小K, 提示词, the model each AI feature uses).
 
@@ -80,7 +81,7 @@ private fun ProviderCard(prefs: Prefs, p: com.kk.shurufa.online.Llm.Provider, on
                     val r = runCatching { L.listModels(prefs, p.id) }
                     main.post {
                         r.onSuccess { L.setCachedModels(prefs, p.id, it); fetching = ""; tick++; manage = true }
-                         .onFailure { fetching = it.message ?: "获取失败" }
+                         .onFailure { fetching = it.said("获取失败") }
                     }
                 }.start()
             }) { Text(if (fetching == "…") "正在获取…" else "获取可用模型") }
@@ -119,7 +120,7 @@ private fun ProviderCard(prefs: Prefs, p: com.kk.shurufa.online.Llm.Provider, on
                         val a = com.kk.shurufa.online.AiWriter.ACTIONS.first { it.id == "fix" }
                         L.complete(prefs, p.id, com.kk.shurufa.online.AiWriter.SYSTEM, com.kk.shurufa.online.AiWriter.prompt(a, "今天天气真好，我门去公园吧"))
                     }
-                    main.post { test = r.fold({ "可以用：$it" }, { it.message ?: "失败" }) }
+                    main.post { test = r.fold({ "可以用：$it" }, { it.said("失败") }) }
                 }.start()
             }) { Text("测试") }
         }

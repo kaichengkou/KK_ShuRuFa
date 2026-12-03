@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.sp
 import com.kk.shurufa.Brightness
 import com.kk.shurufa.Prefs
 import com.kk.shurufa.SpaceSwipe
+import com.kk.shurufa.Tool
 import com.kk.shurufa.ime.HapticEvent
 import com.kk.shurufa.ime.Haptics
 import com.kk.shurufa.keyboard.KbTheme
@@ -234,26 +235,25 @@ internal fun GesturesPage(prefs: Prefs) {
 
 @Composable
 internal fun ToolbarPage(prefs: Prefs) {
-    val all = com.kk.shurufa.keyboard.CandidateBar.ALL_TOOLS
     var order by remember { mutableStateOf(prefs.toolbar) }
-    fun save(l: List<String>) { order = l; prefs.put(Prefs.TOOLBAR_ITEMS, l.joinToString(",")) }
-    Group("已显示（最多 6 个，快捷面板固定在最右）") {
-        order.forEachIndexed { i, id ->
+    fun save(l: List<Tool>) { order = l; prefs.put(Prefs.TOOLBAR_ITEMS, l.joinToString(",") { it.id }) }
+    Group("已显示（最多 6 个，${Tool.QUICK.title(prefs)}固定在最右）") {
+        order.forEachIndexed { i, tool ->
             Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(all.firstOrNull { it.first == id }?.second ?: id, Modifier.weight(1f))
+                Text(tool.title(prefs), Modifier.weight(1f))
                 TextButton(enabled = i > 0, onClick = { save(order.toMutableList().apply { add(i - 1, removeAt(i)) }) }) { Text("上移") }
                 TextButton(enabled = i < order.size - 1, onClick = { save(order.toMutableList().apply { add(i + 1, removeAt(i)) }) }) { Text("下移") }
-                TextButton(enabled = order.size > 1, onClick = { save(order - id) }) { Text("移除") }
+                TextButton(enabled = order.size > 1, onClick = { save(order - tool) }) { Text("移除") }
             }
         }
     }
     Group("可添加") {
-        val rest = all.filter { it.first !in order }
+        val rest = Tool.placeable.filter { it !in order }
         if (rest.isEmpty()) Note("全部都已添加。")
-        rest.forEach { (id, name) ->
+        rest.forEach { tool ->
             Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(name, Modifier.weight(1f))
-                TextButton(enabled = order.size < 6, onClick = { save(order + id) }) { Text("添加") }
+                Text(tool.title(prefs), Modifier.weight(1f))
+                TextButton(enabled = order.size < 6, onClick = { save(order + tool) }) { Text("添加") }
             }
         }
         Note("顺序就是从左到右的位置。打开某个面板时，它的按钮会变成主题色。")

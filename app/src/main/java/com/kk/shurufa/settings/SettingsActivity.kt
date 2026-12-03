@@ -321,10 +321,22 @@ private fun RimeStatus() {
             RimeEngine.State.FAILED -> "中文引擎没有启动成功，点重试再部署一次；还不行的话，重启手机后再试"
             else -> "未启动"
         }, modifier = Modifier.padding(vertical = 6.dp))
-        // what went wrong, small, for a bug report
-        if (state == RimeEngine.State.FAILED) RimeEngine.error?.let { Note(it) }
-        if (state == RimeEngine.State.FAILED) FilledTonalButton(onClick = { RimeEngine.redeploy(ctx) }) { Text("重试") }
+        // what went wrong is for a bug report, not for reading: it is copied, not shown
+        if (state == RimeEngine.State.FAILED) Row(verticalAlignment = Alignment.CenterVertically) {
+            FilledTonalButton(onClick = { RimeEngine.redeploy(ctx) }) { Text("重试") }
+            RimeEngine.error?.let { detail ->
+                Spacer(Modifier.width(8.dp))
+                androidx.compose.material3.TextButton(onClick = { copyDetail(ctx, "中文引擎：$detail") }) { Text("复制详情") }
+            }
+        }
     }
+}
+
+/** Puts what went wrong on the clipboard, with the version, for a bug report. */
+private fun copyDetail(ctx: android.content.Context, detail: String) {
+    val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
+    cm.setPrimaryClip(android.content.ClipData.newPlainText("KK输入法", "KK输入法 ${BuildConfig.VERSION_NAME} · $detail"))
+    android.widget.Toast.makeText(ctx, "已复制，可以发给开发者", android.widget.Toast.LENGTH_SHORT).show()
 }
 
 /** A newer version is out (checked at most once a day): a card on the home page. */

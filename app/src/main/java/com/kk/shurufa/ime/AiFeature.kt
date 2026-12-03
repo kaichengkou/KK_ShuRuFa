@@ -11,6 +11,7 @@ import com.kk.shurufa.keyboard.Motion
 import com.kk.shurufa.keyboard.SharkLife
 import com.kk.shurufa.online.AiWriter
 import com.kk.shurufa.online.Llm
+import com.kk.shurufa.said
 
 /**
  * 小K's side of the keyboard. Its page (the 小K key): 小K large, its line of the day, and 改写 ·
@@ -231,7 +232,7 @@ class AiFeature(private val host: Host, private val kay: Kay) {
                 SharkLife.thinking = false
                 pendingSaid = ""; pendingAnswer = ""
                 val out = r.map { kay.heard(said, it) }
-                out.onFailure { kay.talk += Kay.Turn(true, said); panel.status = it.message ?: "没连上" }
+                out.onFailure { kay.talk += Kay.Turn(true, said); panel.status = it.said("没连上") }
                 syncChat()
                 onDone(out)
                 host.haptics.play(HapticEvent.GESTURE)

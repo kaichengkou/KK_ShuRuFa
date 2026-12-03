@@ -8,6 +8,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import androidx.test.core.app.ApplicationProvider
+import com.kk.shurufa.Tool
 import com.kk.shurufa.ime.ClipboardFeature
 import com.kk.shurufa.ime.KkImeService
 import com.kk.shurufa.ime.Panel
@@ -134,12 +135,12 @@ class ImeServiceTest {
         val line = com.kk.shurufa.ime.ClipImages(ctx).save(android.net.Uri.fromFile(png), "image/png")
         assertTrue("a copied picture is kept", line != null && com.kk.shurufa.ime.ClipImages.isImage(line))
         clip.clips.add(line!!)
-        for ((tool, panel) in listOf("emoji" to Panel.EMOJI, "clipboard" to Panel.CLIPBOARD, "quick" to Panel.QUICK,
-            "cursor" to Panel.CURSOR, "mic" to Panel.VOICE, "ai" to Panel.AI)) {
+        for ((tool, panel) in listOf(Tool.EMOJI to Panel.EMOJI, Tool.CLIPBOARD to Panel.CLIPBOARD, Tool.QUICK to Panel.QUICK,
+            Tool.CURSOR to Panel.CURSOR, Tool.MIC to Panel.VOICE, Tool.AI to Panel.AI)) {
             ime.onTool(tool); idle()
-            assertEquals(tool, panel, ime.panel)
-            shot(view, "${tag}_$tool")
-            if (tool == "clipboard") {
+            assertEquals(tool.id, panel, ime.panel)
+            shot(view, "${tag}_${tool.id}")
+            if (tool == Tool.CLIPBOARD) {
                 // the 验证码 filter: only the code, out of its message
                 ClipboardFeature::class.java.getDeclaredField("filter").apply { isAccessible = true }.set(clip, com.kk.shurufa.ime.ClipKind.CODE)
                 clip.refresh(); idle()
@@ -164,12 +165,12 @@ class ImeServiceTest {
         ime.onFunction(Key(fn = Fn.ABC)); idle()
         assertEquals(Panel.LETTERS, ime.panel)
         // the queries: translation, emoji search, 改写
-        ime.onTool("translate"); idle()
+        ime.onTool(Tool.TRANSLATE); idle()
         assertEquals(Sink.TRANSLATE, ime.sink)
         shot(view, "${tag}_translate")
-        ime.onTool("translate"); idle()
+        ime.onTool(Tool.TRANSLATE); idle()
         assertNull(ime.sink)
-        ime.onTool("emoji"); idle()
+        ime.onTool(Tool.EMOJI); idle()
         ime.openSink(Sink.EMOJI, "开心"); idle()
         assertEquals(Sink.EMOJI, ime.sink)
         assertEquals(Panel.LETTERS, ime.panel)
@@ -180,7 +181,7 @@ class ImeServiceTest {
         // 改写 open from ✦: the lit button closes it again, as 译 closes 翻译
         ime.openStrip("rewrite"); idle()
         assertEquals(Sink.TRANSLATE, ime.sink)
-        ime.onTool("ai"); idle()
+        ime.onTool(Tool.AI); idle()
         assertNull(ime.sink)
         assertEquals(Panel.LETTERS, ime.panel)
         // a notice floats above the keyboard; the window's transparent top is kept in this shot
@@ -188,7 +189,7 @@ class ImeServiceTest {
         shot(view, "${tag}_notice", whole = true)
         // a panel switch while a query is open closes the query
         ime.openSink(Sink.TRANSLATE); idle()
-        ime.onTool("clipboard"); idle()
+        ime.onTool(Tool.CLIPBOARD); idle()
         assertNull(ime.sink)
         assertEquals(Panel.CLIPBOARD, ime.panel)
         // finishing the field drops everything open
@@ -206,7 +207,7 @@ class ImeServiceTest {
         val (ime, view) = start("light")
         Prefs(ctx).put(Prefs.ANIMATIONS, true)
         val content = ((view as ViewGroup).getChildAt(0) as ViewGroup).getChildAt(2) as ViewGroup
-        for (tool in listOf("emoji", "clipboard", "emoji", "quick", "quick", "cursor", "mic", "mic", "ai", "emoji")) {
+        for (tool in listOf(Tool.EMOJI, Tool.CLIPBOARD, Tool.EMOJI, Tool.QUICK, Tool.QUICK, Tool.CURSOR, Tool.MIC, Tool.MIC, Tool.AI, Tool.EMOJI)) {
             ime.onTool(tool)
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(40))
             assertEquals(1, content.childCount)
@@ -226,8 +227,8 @@ class ImeServiceTest {
             Prefs(ctx).put(Prefs.STYLE, "paper")
             val (ime, view) = start(theme)
             shot(view, "paper_${theme}_letters")
-            ime.onTool("emoji"); idle(); shot(view, "paper_${theme}_emoji")
-            ime.onTool("quick"); idle(); shot(view, "paper_${theme}_quick")
+            ime.onTool(Tool.EMOJI); idle(); shot(view, "paper_${theme}_emoji")
+            ime.onTool(Tool.QUICK); idle(); shot(view, "paper_${theme}_quick")
             ime.onDestroy()
         }
         Prefs(ctx).put(Prefs.STYLE, "modern")

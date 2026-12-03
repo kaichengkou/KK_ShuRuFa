@@ -2,6 +2,7 @@ package com.kk.shurufa.ime
 
 import com.kk.shurufa.Brightness
 import com.kk.shurufa.Prefs
+import com.kk.shurufa.Tool
 import com.kk.shurufa.keyboard.QuickPanel
 
 /** What the 快捷面板 shows; its taps are handled by the input method. */
@@ -17,9 +18,9 @@ internal object QuickTiles {
     fun sections(prefs: Prefs, isZh: Boolean, lang: String): List<QuickPanel.Section> {
         val themeName = when (prefs.theme) { Brightness.LIGHT -> "浅色"; Brightness.DARK -> "深色"; Brightness.SYSTEM -> "自动" }
         val onBar = prefs.toolbar.toSet()
-        val tools = listOf("ai" to "AI 改写", "mic" to "语音", "translate" to "翻译", "cursor" to "文字编辑", "clipboard" to "剪贴板", "emoji" to "表情")
-            .filter { it.first !in onBar }
-            .map { (id, name) -> QuickPanel.Tile("tool:$id", name) }
+        val tools = listOf(Tool.AI, Tool.MIC, Tool.TRANSLATE, Tool.CURSOR, Tool.CLIPBOARD, Tool.EMOJI)
+            .filter { it !in onBar }
+            .map { QuickPanel.Tile("tool:${it.id}", it.title(prefs)) }
         // switches for the language in use: 中文's own three, or 俄语重音
         val langSwitches = when {
             isZh -> listOf(

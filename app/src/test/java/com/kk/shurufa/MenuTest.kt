@@ -38,7 +38,7 @@ class MenuTest {
         val bar = CandidateBar(ctx, prefs)
         bar.overlay = overlay
         bar.listener = object : CandidateBar.Listener {
-            override fun onTool(id: String) {}
+            override fun onTool(tool: com.kk.shurufa.Tool) {}
             override fun onCandidate(index: Int) { events += "cand:$index" }
             override fun onExpand() {}
             override fun onMathFormat(format: String) {}

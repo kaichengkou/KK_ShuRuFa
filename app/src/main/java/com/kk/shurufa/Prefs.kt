@@ -33,6 +33,30 @@ enum class Thinking(override val id: String, val title: String) : Named {
     OFF("off", "不思考"), LOW("low", "浅"), MEDIUM("medium", "中"), HIGH("high", "深"),
 }
 
+/**
+ * What the toolbar can hold, in the order the toolbar editor offers them. [QUICK] (快捷面板) is
+ * always last on the bar and is not placed by hand. Each has one name wherever it is shown (the
+ * bar, the 快捷面板, the editor, a screen reader): [title]; [glyph] is drawn instead of an icon.
+ */
+enum class Tool(override val id: String, private val label: String, val glyph: String? = null) : Named {
+    AI("ai", "小K"), EMOJI("emoji", "表情"), MIC("mic", "语音"), TRANSLATE("translate", "翻译"),
+    CURSOR("cursor", "文字编辑"), CLIPBOARD("clipboard", "剪贴板"), SYMBOLS("symbols", "符号", "§"),
+    MATH("math", "学术键盘", "π"), UNDO("undo", "撤销"), SETTINGS("settings", "设置"),
+    QUICK("quick", "快捷面板");
+
+    /** Its name: 小K's door goes by the name the user gave 小K. */
+    fun title(prefs: Prefs) = if (this == AI) prefs.kayName else label
+
+    companion object {
+        /** The tools the user places on the bar. */
+        val placeable = entries - QUICK
+        val defaults = listOf(AI, EMOJI, MIC, TRANSLATE, CURSOR, CLIPBOARD)
+        private val byId = entries.associateBy { it.id }
+
+        fun of(id: String): Tool? = byId[id]
+    }
+}
+
 /** What sliding along the space key does. */
 enum class SpaceSwipe(override val id: String) : Named { LANGUAGE("language"), CURSOR("cursor"), NONE("none") }
 
@@ -296,8 +320,10 @@ class Prefs(context: Context) {
     val translateEngine get() = s(TRANSLATE_ENGINE, "auto")
     /** AI 翻译: the pause in typing before the text is sent (ms); the end of a sentence sends it at once. */
     val translatePauseMs get() = sp.getInt(TRANSLATE_PAUSE, 1200)
-    /** 工具栏: the buttons in order (快捷面板 is always added last). */
-    val toolbar: List<String> get() = s(TOOLBAR_ITEMS, "ai,emoji,mic,translate,cursor,clipboard").split(',').filter { it.isNotBlank() }.take(6)
+    /** 工具栏: the buttons in order (快捷面板 is always added last); ids no longer known are left out. */
+    val toolbar: List<Tool> get() = sp.getString(TOOLBAR_ITEMS, null)
+        ?.split(',')?.mapNotNull { Tool.of(it) }?.filter { it in Tool.placeable }?.distinct()?.take(6)
+        ?: Tool.defaults
 
     fun put(key: String, v: Any) {
         val e = sp.edit()

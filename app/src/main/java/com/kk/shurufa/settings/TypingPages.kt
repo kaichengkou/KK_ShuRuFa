@@ -51,6 +51,7 @@ import com.kk.shurufa.keyboard.KeyOverride
 import com.kk.shurufa.keyboard.LayoutRepo
 import com.kk.shurufa.keyboard.Dir
 import com.kk.shurufa.rime.RimeEngine
+import com.kk.shurufa.said
 
 // 设置 · 语言, 中文, 符号与数学, 剪贴板 and 键位编辑.
 
@@ -172,7 +173,7 @@ private fun EmojiGroup(prefs: Prefs) {
                             else { version = v; status = "已更新到 Emoji $v" }
                             prefs.state.edit().putLong(Prefs.EMOJI_CHECKED, System.currentTimeMillis())
                                 .putLong(Prefs.EMOJI_RELOAD, System.currentTimeMillis()).apply()
-                        }.onFailure { status = "检查失败：${it.message ?: "网络错误"}" }
+                        }.onFailure { status = "检查失败：${it.said("网络错误")}" }
                     }
                 }.start()
             }) { Text("立即检查") }

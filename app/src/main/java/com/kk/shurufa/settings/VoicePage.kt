@@ -28,6 +28,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.kk.shurufa.Prefs
+import com.kk.shurufa.said
 import com.kk.shurufa.voice.VoiceEngine
 
 // 设置 · 语音输入.
@@ -62,7 +63,7 @@ private fun ModelRow(title: String, note: String, installed: Boolean, selected: 
                     main.post {
                         progress = -1f
                         r.onSuccess { if (!cancel) { have = true; msg = "" } else msg = "已停止，下次会接着下载" }
-                         .onFailure { msg = "下载失败：${it.message ?: "网络错误"}，可以换个下载来源再试" }
+                         .onFailure { msg = "下载失败：${it.said("网络错误")}，可以换个下载来源再试" }
                     }
                 }.start()
             }) { Text("下载") }

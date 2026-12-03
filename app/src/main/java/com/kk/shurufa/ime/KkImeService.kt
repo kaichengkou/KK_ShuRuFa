@@ -23,6 +23,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import com.kk.shurufa.AiPlace
 import com.kk.shurufa.Prefs
+import com.kk.shurufa.Tool
 import com.kk.shurufa.keyboard.BackspaceSwipe
 import com.kk.shurufa.keyboard.CandidateBar
 import com.kk.shurufa.keyboard.EditPanel
@@ -642,14 +643,25 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     private fun tallH() = maxOf(baseH + dp(40f).toInt(), (resources.displayMetrics.heightPixels * 0.56f).toInt() - barH)
     private fun inFamily(p: Panel) = p == Panel.NUM || p == Panel.MATH || p == Panel.SYMBOLS
 
-    private fun toolFor(p: Panel) = when (p) {
-        Panel.CURSOR -> "cursor"
-        Panel.CLIPBOARD -> "clipboard"
-        Panel.QUICK -> "quick"
-        Panel.EMOJI -> "emoji"
-        Panel.VOICE -> "mic"
-        Panel.AI -> "ai"
-        else -> null
+    /** The panel a toolbar button opens; null for the tools that do something else. */
+    private fun panelOf(t: Tool) = when (t) {
+        Tool.AI -> Panel.AI
+        Tool.EMOJI -> Panel.EMOJI
+        Tool.MIC -> Panel.VOICE
+        Tool.CURSOR -> Panel.CURSOR
+        Tool.CLIPBOARD -> Panel.CLIPBOARD
+        Tool.SYMBOLS -> Panel.SYMBOLS
+        Tool.QUICK -> Panel.QUICK
+        Tool.TRANSLATE, Tool.MATH, Tool.UNDO, Tool.SETTINGS -> null
+    }
+
+    /** The toolbar button lit while [p] is open (when it is on the toolbar, and the bar is shown). */
+    private fun toolFor(p: Panel) = Tool.entries.firstOrNull { panelOf(it) == p }
+
+    /** The toolbar button lit while the strip [s] is open: 翻译's own, or 小K's for 改写 and 聊天. */
+    private fun toolOf(s: Sink) = when (s) {
+        Sink.EMOJI -> Tool.EMOJI
+        Sink.TRANSLATE -> if (translate.mode == "translate") Tool.TRANSLATE else Tool.AI
     }
 
     override fun show(panel: Panel) = showPanel(panel)
@@ -717,7 +729,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         }
         if (entering && p != Panel.LETTERS && p != Panel.PHONE && p != Panel.QUICK) motion.animateIn(content.getChildAt(0))
         bar.expanded = p == Panel.CANDIDATES
-        bar.activeTool = when (sink) { Sink.EMOJI -> "emoji"; Sink.TRANSLATE -> if (translate.mode == "translate") "translate" else "ai"; null -> toolFor(p) }
+        bar.activeTool = sink?.let { toolOf(it) } ?: toolFor(p)
         syncBar()
         motion.animateHeight(oldTotal, if (noBar) 0 else barH, root.width, navInset)
     }
@@ -951,7 +963,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             "picker" -> (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
             "settings" -> openSettings()
             "toolbar" -> openSettings("toolbar")
-            else -> if (id.startsWith("tool:")) { onTool(id.removePrefix("tool:")); return }
+            else -> if (id.startsWith("tool:")) { Tool.of(id.removePrefix("tool:"))?.let { onTool(it) }; return }
         }
         if (panel == Panel.QUICK) refreshQuick()
     }
@@ -1249,7 +1261,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
                 keyboard.invalidate()
             }
             Fn.LANGUAGE -> switchLanguage(1)
-            Fn.VOICE -> onTool("mic")
+            Fn.VOICE -> onTool(Tool.MIC)
             Fn.SYMBOLS -> {
                 finishComposing()
                 // back to the symbols if they were used a moment ago, otherwise the number keyboard
@@ -1406,27 +1418,21 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
 
     // ---- the bar's listener -------------------------------------------------------------
 
-    override fun onTool(id: String) {
-        val target = when (id) {
-            "mic" -> Panel.VOICE
-            "ai" -> Panel.AI
-            "cursor" -> Panel.CURSOR
-            "clipboard" -> Panel.CLIPBOARD
-            "quick" -> Panel.QUICK
-            "emoji" -> Panel.EMOJI
-            "symbols" -> Panel.SYMBOLS
-            else -> null
-        }
+    override fun onTool(tool: Tool) {
+        val target = panelOf(tool)
         // a second tap on the same button closes its panel (or its query)
         if (target != null && panel == target && sink == null) { showPanel(Panel.LETTERS); return }
         // …the same for the lit button of an open strip: ✦ closes 改写 and 聊天 as 译 closes 翻译
-        if (sink != null && id == bar.activeTool && id != "translate") { closeSink(); return }
-        when (id) {
-            "math" -> { finishComposing(); showPanel(if (panel == Panel.MATH) Panel.LETTERS else Panel.MATH) }
-            "undo" -> undo()
-            "settings" -> openSettings()
-            "translate" -> if (sink == Sink.TRANSLATE && translate.mode == "translate") closeSink() else { translate.nextMode = "translate"; openSink(Sink.TRANSLATE) }
-            else -> if (target != null) { if (sink != null) dropSink(); showPanel(target) }
+        if (sink != null && tool == bar.activeTool && tool != Tool.TRANSLATE) { closeSink(); return }
+        when (tool) {
+            Tool.MATH -> { finishComposing(); showPanel(if (panel == Panel.MATH) Panel.LETTERS else Panel.MATH) }
+            Tool.UNDO -> undo()
+            Tool.SETTINGS -> openSettings()
+            Tool.TRANSLATE ->
+                if (sink == Sink.TRANSLATE && translate.mode == "translate") closeSink()
+                else { translate.nextMode = "translate"; openSink(Sink.TRANSLATE) }
+            Tool.AI, Tool.EMOJI, Tool.MIC, Tool.CURSOR, Tool.CLIPBOARD, Tool.SYMBOLS, Tool.QUICK ->
+                if (target != null) { if (sink != null) dropSink(); showPanel(target) }
         }
     }
 
@@ -1760,7 +1766,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         showPanel(Panel.LETTERS)
         this.sink = sink
         if (sink == Sink.TRANSLATE) translate.onOpened(selection)
-        bar.activeTool = when (sink) { Sink.EMOJI -> "emoji"; Sink.TRANSLATE -> if (translate.mode == "translate") "translate" else "ai" }
+        bar.activeTool = toolOf(sink)
         syncBar()
     }
 

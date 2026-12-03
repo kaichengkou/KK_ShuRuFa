@@ -13,6 +13,7 @@ import com.kk.shurufa.keyboard.TranslateStrip
 import com.kk.shurufa.online.AiWriter
 import com.kk.shurufa.online.Llm
 import com.kk.shurufa.online.TranslateService
+import com.kk.shurufa.said
 
 /**
  * 小K's strip, above the bar, in one of three ways (chosen on 小K's page, or in the strip's own
@@ -401,7 +402,7 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
             onDone = { r ->
                 if (rewriteFor != k) return@rewrite
                 rewriting = false
-                r.onSuccess { result = it; rewriteCache[k] = it }.onFailure { result = ""; status = it.message ?: "出错了"; failedFor = k; rewriteFor = "" }
+                r.onSuccess { result = it; rewriteCache[k] = it }.onFailure { result = ""; status = it.said("出错了"); failedFor = k; rewriteFor = "" }
                 if (mode == "rewrite") sync()
             })
     }
@@ -431,7 +432,7 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
         ai.chat(said,
             onText = { s -> if (mode == "chat") { answer = s; strip.result = s; strip.busy = false; strip.refresh() } },
             onDone = { r ->
-                r.onSuccess { answer = it }.onFailure { status = it.message ?: "没连上" }
+                r.onSuccess { answer = it }.onFailure { status = it.said("没连上") }
                 if (mode == "chat") sync()
             })
         sync(); host.syncBar()
@@ -468,7 +469,7 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
             if (host.sink != Sink.TRANSLATE || mode != "translate" || host.query.toString() != q) return@translate
             resultFor = q
             r.onSuccess { result = it; strip.status = ""; cache[k] = it }
-             .onFailure { result = ""; strip.result = ""; strip.status = it.message ?: "翻译失败"; commitWhenReady = false }
+             .onFailure { result = ""; strip.result = ""; strip.status = it.said("翻译失败"); commitWhenReady = false }
             strip.busy = false
             sync()
             if (commitWhenReady && result.isNotEmpty()) { commitWhenReady = false; commit() }

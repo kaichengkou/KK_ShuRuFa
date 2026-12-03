@@ -12,6 +12,7 @@ import android.view.ViewGroup
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import androidx.test.core.app.ApplicationProvider
+import com.kk.shurufa.Tool
 import com.kk.shurufa.ime.Kay
 import com.kk.shurufa.ime.KayLines
 import com.kk.shurufa.ime.KkImeService
@@ -255,7 +256,7 @@ class KayTest {
         fun panel() = KkImeService::class.java.getDeclaredField("panel").apply { isAccessible = true }.get(ime).toString()
         fun feature() = KkImeService::class.java.getDeclaredField("translate").apply { isAccessible = true }.get(ime) as com.kk.shurufa.ime.TranslateFeature
         // the 小K key: its page
-        ime.onTool("ai"); idle()
+        ime.onTool(Tool.AI); idle()
         assertEquals("AI", panel())
         shot("kay_flow_1_home")
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(2500))
