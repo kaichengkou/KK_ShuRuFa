@@ -519,7 +519,7 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
             MotionEvent.ACTION_DOWN -> {
                 activeAt = Motion.now()
                 pressed = hits.at(e.x, e.y)
-                if (pressed == "poke") postDelayed(longPress, 520)
+                if (pressed == "poke") postDelayed(longPress, LongPress.delay(520))
                 if (pressed != null) {
                     onFeedback?.invoke()
                     if (pressed != "poke" && pressed != "all" && pressed != "voice") { pressT.set(0f); pressT.animateTo(1f, dur(90), Motion.ENTER) }

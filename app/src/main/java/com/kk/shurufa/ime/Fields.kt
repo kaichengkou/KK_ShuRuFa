@@ -26,6 +26,12 @@ internal object Fields {
     private val ACCOUNT_APPS = setOf("com.google.android.gms", "com.google.android.gsf.login")
     private val ADDRESSES = setOf(InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, InputType.TYPE_TEXT_VARIATION_URI, InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS)
 
+    /**
+     * The app asks for ASCII letters only (`IME_FLAG_FORCE_ASCII`: a card number's name, a code,
+     * some banks' and games' fields), as AOSP's keyboard and HeliBoard honour it.
+     */
+    fun asciiOnly(info: EditorInfo): Boolean = (info.imeOptions and EditorInfo.IME_FLAG_FORCE_ASCII) != 0
+
     /** Enter sends what was written (a chat's 发送), and the app has not asked enter to stay a new line. */
     fun sends(info: EditorInfo?): Boolean = info != null &&
         (info.imeOptions and EditorInfo.IME_MASK_ACTION) == EditorInfo.IME_ACTION_SEND &&
@@ -38,8 +44,10 @@ internal object Fields {
      */
     fun kind(info: EditorInfo): Guarded? {
         val cls = info.inputType and InputType.TYPE_MASK_CLASS
-        if (cls != InputType.TYPE_CLASS_TEXT) return null
         val variation = info.inputType and InputType.TYPE_MASK_VARIATION
+        // a PIN is a password too (HeliBoard's InputTypeUtils.isPasswordInputType counts it)
+        if (cls == InputType.TYPE_CLASS_NUMBER && variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD) return Guarded.PASSWORD
+        if (cls != InputType.TYPE_CLASS_TEXT) return null
         if (variation in PASSWORDS) return Guarded.PASSWORD
         if (variation in ADDRESSES) return Guarded.ADDRESS
         if (variation != InputType.TYPE_TEXT_VARIATION_NORMAL && variation != InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT) return null

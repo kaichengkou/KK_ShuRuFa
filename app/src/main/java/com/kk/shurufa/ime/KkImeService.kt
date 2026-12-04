@@ -202,7 +202,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     override fun onCreate() {
         super.onCreate()
         FrameRate.window = window.window
-        haptics = Haptics(this, prefs)
+        haptics = Haptics(this, prefs) { window.window?.decorView }
         motion = PanelMotion(prefs) { resources.displayMetrics.density }
         repo = LayoutRepo(this, overrides = { KeyOverrides.load(prefs, it) })
         zhMemory = ZhMemory(this).also { if (prefs.zhPredictLearn) it.load() }
@@ -491,7 +491,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         val kind = Fields.kind(info)
         val isPassword = kind == Guarded.PASSWORD
         val isAddress = kind == Guarded.ADDRESS
-        if ((isPassword || isAddress) && (isZh || curLang == "ru")) tempLang = latinLanguage()
+        if ((isPassword || isAddress || Fields.asciiOnly(info)) && (isZh || curLang == "ru")) tempLang = latinLanguage()
         // 打字数据: never from passwords, addresses or fields that ask not to be learned from
         applyPrivacy(info, kind)
         autoSpaced = false
@@ -593,12 +593,35 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
 
     override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        val was = editor.selStart to editor.selEnd
+        val settled = editor.settled
         val own = editor.onSelection(newSelStart, newSelEnd, oldSelStart, oldSelEnd)
+        if (!own && composing && sink == null && leftThePinyin(was, settled, newSelStart, newSelEnd, candidatesStart, candidatesEnd)) dropPinyin()
         // the caret moved by a tap, not by typing: 句首大写 as the new place has it
         if (!own && !composing) updateAutoCap()
         // a tap in the field (the caret moved by the app, not by typing) puts the line away
         if (greeting != null && SystemClock.uptimeMillis() - greetingAt > 800 && (newSelStart != oldSelStart || newSelEnd != oldSelEnd)) dropGreeting()
         if (built && panel == Panel.CURSOR) syncEditPanel()
+    }
+
+    /**
+     * The caret was put somewhere else while pinyin was being typed (a tap in the field, the app's
+     * own change). The word belongs where it was begun: picked now, it would land at the new place,
+     * away from the text it was typed after. fcitx5 lets the pinyin go here (handleCursorUpdate).
+     * Not for the keyboard's own edits ([settled]: none is waiting for the app's report), not for a
+     * selection being made, and not for a tap inside the pinyin shown in the field (内嵌拼音).
+     */
+    private fun leftThePinyin(was: Pair<Int, Int>, settled: Boolean, start: Int, end: Int, pinyinStart: Int, pinyinEnd: Int): Boolean {
+        if (!settled || start != end || (start to end) == was) return false
+        return !(editor.composingInField && pinyinStart >= 0 && start in pinyinStart..pinyinEnd)
+    }
+
+    /** The pinyin is let go: Rime starts over, and pinyin shown in the field (内嵌拼音) stays there as the letters typed. */
+    private fun dropPinyin() {
+        if (editor.composingInField) editor.finishComposingText()
+        RimeBridge.clearComposition()
+        predictions = emptyList()
+        flushRime()
     }
 
     private fun onRimeState(s: RimeEngine.State) {
@@ -1012,7 +1035,11 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             corrected = null; madeAuto(spaced, out)
             predictions = if (out.any { isCjk(it) }) zhSuggestions(fallback = out) else emptyList()
             predictionLabel = ""
-        } else if (prefs.zhPreeditInline && RimeBridge.input().isEmpty()) editor.finishComposingText()
+        } else if (prefs.zhPreeditInline && RimeBridge.input().isEmpty()) {
+            // the pinyin went back to nothing (backspace, 上滑清空): its letters go from the field with it
+            if (editor.composingInField) editor.compose("")
+            editor.finishComposingText()
+        }
         if (RimeBridge.input().isEmpty()) {
             zh.reset()
             pinyinEdit = false

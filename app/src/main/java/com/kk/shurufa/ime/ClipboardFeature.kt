@@ -5,7 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.os.Build
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
@@ -43,8 +42,9 @@ class ClipboardFeature(private val host: Host) {
 
     private fun onCopied() {
         val clip = manager.primaryClip ?: return
-        val sensitive = Build.VERSION.SDK_INT >= 33 && clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true
-        if (sensitive) return
+        // a password manager marks what it copies as sensitive on any Android version, not only 13+
+        // where the mark got its constant (fcitx5 reads it the same way)
+        if (clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true) return
         val item = clip.getItemAt(0) ?: return
         val uri = item.uri
         if (uri != null && clip.description.hasMimeType("image/*")) {

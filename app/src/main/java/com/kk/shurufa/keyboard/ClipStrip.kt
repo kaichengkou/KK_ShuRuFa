@@ -354,7 +354,7 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 downAt = android.os.SystemClock.uptimeMillis()
                 pressed = hit(e.x, e.y)
                 tickIndex = nearest(scrollPos)
-                if (pressed >= 0) { onFeedback?.invoke(Feel.PRESS); handler.postDelayed(longRunnable, 420) }
+                if (pressed >= 0) { onFeedback?.invoke(Feel.PRESS); handler.postDelayed(longRunnable, LongPress.delay(420)) }
                 parent?.requestDisallowInterceptTouchEvent(true)
                 invalidate()
             }

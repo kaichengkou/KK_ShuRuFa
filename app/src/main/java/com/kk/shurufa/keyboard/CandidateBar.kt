@@ -844,7 +844,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 downX = e.x; lastX = e.x; dragging = false; menuOpen = false
                 rawScroll = scrollX0
                 pressedCand = if (list && e.x < width - dp(END_DP) && !preeditRect.contains(e.x, e.y)) candidateAt(e.x, e.y) else -1
-                if (pressedCand >= 0 && (mode == Mode.CANDIDATES || mode == Mode.PREDICTIONS)) handler.postDelayed(longRunnable, 450)
+                if (pressedCand >= 0 && (mode == Mode.CANDIDATES || mode == Mode.PREDICTIONS)) handler.postDelayed(longRunnable, LongPress.delay(450))
                 val hit = hits.at(e.x, e.y)
                 pressedTool = hit?.takeIf { mode == Mode.TOOLBAR && it.startsWith("tool:") }?.let { Tool.of(it.removePrefix("tool:")) }
                 patted = false

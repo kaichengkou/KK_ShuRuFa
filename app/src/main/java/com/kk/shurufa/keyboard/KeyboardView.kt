@@ -774,7 +774,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         invalidate()
         listener?.onPress(k)
         if (k.main != null && prefs.keyPreview) overlay?.showPreview(previewRect(rects[hit]), displayLabel(k), null)
-        val delay = if (k.fn == Fn.BACKSPACE) 420L else prefs.longPressMs.toLong()
+        val delay = LongPress.delay(if (k.fn == Fn.BACKSPACE) 420 else prefs.longPressMs)
         handler.postDelayed(longPressRunnable, delay)
     }
 

@@ -92,6 +92,16 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
     /** The field changed (or a key went to it) since the app last said where the caret is. */
     private var caretStale = false
 
+    /**
+     * No edit of the keyboard's own is waiting for the app's report: a report that comes now is of
+     * something else (a tap, the app's own change). False while one is, or when the keyboard changed
+     * the field without working out where the caret went.
+     */
+    val settled get() = ahead.isEmpty() && !caretStale
+
+    /** Pinyin is shown in the field as composing text (内嵌拼音). */
+    val composingInField get() = composingShown
+
     /** Where the caret is, as far as the keyboard knows (a caret, no selection); -1 when it does not. */
     private fun caretNow() = if (!caretStale && selStart == selEnd) selEnd else -1
 

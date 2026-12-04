@@ -1,0 +1,117 @@
+package com.kk.shurufa
+
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Looper
+import android.os.PersistableBundle
+import android.text.InputType
+import android.view.inputmethod.EditorInfo
+import androidx.test.core.app.ApplicationProvider
+import com.kk.shurufa.ime.ClipboardFeature
+import com.kk.shurufa.ime.Fields
+import com.kk.shurufa.ime.Guarded
+import com.kk.shurufa.ime.KkImeService
+import com.kk.shurufa.keyboard.Fn
+import com.kk.shurufa.keyboard.Key
+import com.kk.shurufa.keyboard.LongPress
+import com.kk.shurufa.keyboard.Output
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.time.Duration
+
+/**
+ * What a field says about itself, read as the open-source keyboards read it: a PIN is a password
+ * (HeliBoard), a field that asks for ASCII gets Latin letters (AOSP, HeliBoard), a copy marked
+ * sensitive is not kept on any Android version (fcitx5), and a long press waits as long as the
+ * phone's accessibility setting asks (FlorisBoard).
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], shadows = [ShadowRimeBridge::class], instrumentedPackages = ["com.kk.shurufa.rime"])
+class FieldSenseTest {
+    private val ctx = ApplicationProvider.getApplicationContext<Context>()
+    private lateinit var ime: KkImeService
+    private lateinit var field: AppField
+
+    private fun info(type: Int, options: Int = 0) = EditorInfo().apply { inputType = type; imeOptions = options; packageName = "test.app" }
+
+    @Before fun start() {
+        Prefs(ctx).apply { put(Prefs.ANIMATIONS, false); put(Prefs.LANGUAGES, "zh,en") }
+        FakeRime.ready()
+        ime = Robolectric.buildService(KkImeService::class.java).create().get()
+        field = AppField(ime.onCreateInputView(), ime)
+        android.inputmethodservice.InputMethodService::class.java.getDeclaredField("mStartedInputConnection")
+            .apply { isAccessible = true }.set(ime, field)
+        open(info(InputType.TYPE_CLASS_TEXT))
+        ime.onOption(Key(fn = Fn.LANGUAGE), Output("", "§lang:zh")); idle()
+    }
+
+    @After fun stop() {
+        ime.onDestroy()
+        Prefs(ctx).sp.edit().remove(Prefs.LANGUAGES).apply()
+        FakeRime.reset()
+    }
+
+    private fun idle(ms: Long = 30) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms)) }
+
+    private fun open(info: EditorInfo) {
+        android.inputmethodservice.InputMethodService::class.java.getDeclaredField("mInputEditorInfo")
+            .apply { isAccessible = true }.set(ime, info)
+        ime.onStartInputView(info, false)
+        idle()
+    }
+
+    @Test fun aPinIsAPassword() {
+        val pin = info(InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD)
+        assertEquals(Guarded.PASSWORD, Fields.kind(pin))
+        assertNull("an ordinary number is not", Fields.kind(info(InputType.TYPE_CLASS_NUMBER)))
+        open(pin)
+        assertTrue("nothing typed in it is learned or recorded", ime.kayShy())
+    }
+
+    @Test fun aFieldThatAsksForAsciiGetsLatinLetters() {
+        assertEquals("zh", ime.language)
+        open(info(InputType.TYPE_CLASS_TEXT, EditorInfo.IME_FLAG_FORCE_ASCII))
+        assertEquals("en", ime.language)
+        // and the next ordinary field is in 中文 again: the switch was for that field only
+        open(info(InputType.TYPE_CLASS_TEXT))
+        assertEquals("zh", ime.language)
+        assertFalse(Fields.asciiOnly(info(InputType.TYPE_CLASS_TEXT)))
+    }
+
+    @Test fun aSensitiveCopyIsNotKept() {
+        val clip = KkImeService::class.java.getDeclaredField("clipboard").apply { isAccessible = true }.get(ime) as ClipboardFeature
+        val manager = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        // set by password managers on every version; its constant only came with Android 13
+        val secret = ClipData.newPlainText("", "hunter2-secret")
+        secret.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+        manager.setPrimaryClip(secret); idle()
+        manager.setPrimaryClip(ClipData.newPlainText("", "明天见")); idle()
+        val kept = clip.clips.entries().map { it.text }
+        assertTrue(kept.toString(), "明天见" in kept)
+        assertFalse(kept.toString(), "hunter2-secret" in kept)
+        assertEquals(ClipDescription.MIMETYPE_TEXT_PLAIN, manager.primaryClip!!.description.getMimeType(0))
+    }
+
+    @Test fun aLongPressWaitsForHandsThatNeedTheTime() {
+        // the phone's default (or shorter): the keyboard's own time
+        assertEquals(300L, LongPress.delay(300, 400))
+        assertEquals(300L, LongPress.delay(300, 500))
+        // 无障碍 › 触摸和按住延迟 set to 中 or 长: never shorter than that
+        assertEquals(1000L, LongPress.delay(300, 1000))
+        assertEquals(1500L, LongPress.delay(420, 1500))
+        // a keyboard time already longer stays
+        assertEquals(700L, LongPress.delay(700, 600))
+    }
+}

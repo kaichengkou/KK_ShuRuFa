@@ -468,7 +468,7 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 downAt = SystemClock.uptimeMillis()
                 pressed = hit(e.x, e.y)
                 if (pressed >= 0) onFeedback?.invoke(Feel.PRESS)
-                if (pressed >= 0 && (longOptions != null || longOptionRows != null)) handler.postDelayed(longRunnable, 420)
+                if (pressed >= 0 && (longOptions != null || longOptionRows != null)) handler.postDelayed(longRunnable, LongPress.delay(420))
                 invalidate()
             }
             MotionEvent.ACTION_MOVE -> {

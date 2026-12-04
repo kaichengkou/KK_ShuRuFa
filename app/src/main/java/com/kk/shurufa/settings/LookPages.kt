@@ -37,6 +37,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kk.shurufa.Brightness
@@ -159,28 +160,29 @@ internal fun MotionPage(prefs: Prefs) {
 @Composable
 internal fun HapticsPage(prefs: Prefs) {
     val ctx = LocalContext.current
-    val haptics = remember { Haptics(ctx, prefs) }
+    val view = LocalView.current
+    val haptics = remember { Haptics(ctx, prefs) { view } }
     DisposableEffect(haptics) { onDispose { haptics.release() } }
     Group {
         Toggle(prefs, Prefs.VIBRATE, "振动", "总开关", true)
-        Note("每类事件单独选效果。清脆和轻点是手机为自己的马达调好的触感，可以调力度；轻触、点击、重击、双击是系统内置效果；自定义可以调强度和时长。")
+        Note("每类事件单独选效果。系统是手机自己的键盘触感，跟着系统设置走；清脆和轻点是手机为自己的马达调好的触感，可以调力度；轻触、点击、重击、双击是系统内置效果；自定义可以调强度和时长。")
     }
     HapticEvent.values().forEach { e ->
         var type by remember { mutableStateOf(haptics.type(e)) }
         var amp by remember { mutableIntStateOf(haptics.amp(e)) }
         var ms by remember { mutableIntStateOf(haptics.ms(e)) }
         Group(e.title) {
-            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                HapticEvent.TYPES.take(4).forEach { (id, name) ->
-                    FilterChip(selected = type == id, onClick = { type = id; prefs.put("hap_${e.id}_type", id); haptics.invalidate(); haptics.play(e) }, label = { Text(name) })
+            val rows = HapticEvent.TYPES.chunked(3)
+            rows.forEachIndexed { i, row ->
+                Row(Modifier.fillMaxWidth().padding(top = if (i == 0) 6.dp else 0.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    row.forEach { (id, name) ->
+                        FilterChip(selected = type == id, onClick = { type = id; prefs.put("hap_${e.id}_type", id); haptics.invalidate(); haptics.play(e) }, label = { Text(name) })
+                    }
+                    if (i == rows.lastIndex) {
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = { haptics.play(e) }) { Text("试一下") }
+                    }
                 }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                HapticEvent.TYPES.drop(4).forEach { (id, name) ->
-                    FilterChip(selected = type == id, onClick = { type = id; prefs.put("hap_${e.id}_type", id); haptics.invalidate(); haptics.play(e) }, label = { Text(name) })
-                }
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = { haptics.play(e) }) { Text("试一下") }
             }
             if (type == "prim_click" || type == "prim_tick") {
                 Row { Text("力度", Modifier.weight(1f)); Text("${amp * 100 / 255}%", color = MaterialTheme.colorScheme.primary) }

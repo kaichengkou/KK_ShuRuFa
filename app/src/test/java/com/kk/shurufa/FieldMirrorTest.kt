@@ -48,6 +48,8 @@ internal class AppField(view: View, private val ime: KkImeService) : BaseInputCo
 
     /** The user taps in the field: the caret moves, and the app says so. */
     fun tap(at: Int) { Selection.setSelection(text, at); report() }
+    /** The user drags out a selection. */
+    fun select(from: Int, to: Int) { Selection.setSelection(text, from, to); report() }
 
     /** Like an app: a report when the selection moved (nothing when an edit changed nothing). */
     private fun report() {
@@ -55,7 +57,9 @@ internal class AppField(view: View, private val ime: KkImeService) : BaseInputCo
         if (now == reported) return
         val old = reported
         reported = now
-        app.post { ime.onUpdateSelection(old.first, old.second, now.first, now.second, -1, -1) }
+        // and where its composing text is (内嵌拼音), as TextView says it
+        val cs = BaseInputConnection.getComposingSpanStart(text); val ce = BaseInputConnection.getComposingSpanEnd(text)
+        app.post { ime.onUpdateSelection(old.first, old.second, now.first, now.second, cs, ce) }
     }
 }
 
