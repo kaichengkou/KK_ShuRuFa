@@ -3,6 +3,8 @@ package com.kk.shurufa.settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -160,9 +162,16 @@ private fun KayGroups(prefs: Prefs) {
     }
     Group("小K的声音") {
         Note("在小K的页面上点喇叭，它说的话就有声音。咿呀：像 Coopanion 的 Coo、动物森友会的居民那样，每个字一个短短的音节，跟着字一个个冒出来，听得出语气，听不出字。第一次说话时，会在后台用手机自带的中文语音把三百多个音节各念一遍存起来，之后就是这个声音；手机没有中文语音时用它自己合成的声音。")
+        // 试听: what 小K sounds like now; each slider says a line when let go, so the voice is tuned by ear
+        val babble = remember { com.kk.shurufa.ime.KayBabble(ctx, prefs) }
+        val reader = remember { com.kk.shurufa.ime.KayVoice(ctx) }
+        DisposableEffect(Unit) { onDispose { babble.destroy(); reader.destroy() } }
+        val sample = "你好呀！我是${prefs.kayName.ifBlank { "小K" }}，今天想写点什么？"
+        fun listen() { babble.stop(); reader.stop(); if (prefs.kaySound == "read") reader.speak(sample) else babble.speak(sample) }
         Choice(prefs, Prefs.KAY_SOUND, "说话方式", listOf("babble" to "咿呀", "read" to "朗读"))
-        IntSlider(prefs, Prefs.KAY_PITCH, "咿呀的音高", 420, 250..700, " Hz", "越高越像小动物")
-        IntSlider(prefs, Prefs.KAY_TALK_SPEED, "咿呀的语速", 13, 8..18, " 音节/秒")
+        IntSlider(prefs, Prefs.KAY_PITCH, "咿呀的音高", 300, 150..700, " Hz", "低一点像大鲨鱼，高一点像小动物；松手就念一句给你听", onDone = ::listen)
+        IntSlider(prefs, Prefs.KAY_TALK_SPEED, "咿呀的语速", 13, 8..18, " 音节/秒", onDone = ::listen)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { TextButton(onClick = ::listen) { Text("试听") } }
     }
     Group("空格键上的它") {
         IntSlider(prefs, Prefs.KAY_ACT_EVERY, "多久动一下", 8, 3..60, " 秒", "大约每隔这么久，它自己找点事做；打不打字都一样")

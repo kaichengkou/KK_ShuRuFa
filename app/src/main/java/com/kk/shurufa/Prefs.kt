@@ -216,7 +216,7 @@ class Prefs(context: Context) {
     /** How 小K talks on its page when the speaker is on: "babble" (咿呀, a syllable a character) or "read" (朗读). */
     val kaySound get() = s(KAY_SOUND, "babble").takeIf { it in setOf("babble", "read") } ?: "babble"
     /** 咿呀's pitch (Hz) and pace (most syllables a second). */
-    val kayPitch get() = sp.getInt(KAY_PITCH, 420)
+    val kayPitch get() = sp.getInt(KAY_PITCH, 300)
     val kayTalkSpeed get() = sp.getInt(KAY_TALK_SPEED, 13)
     /** 云联想: characters before the caret sent, the pause before asking (ms), how many continuations. */
     val cloudContext get() = sp.getInt(CLOUD_CONTEXT, 80)

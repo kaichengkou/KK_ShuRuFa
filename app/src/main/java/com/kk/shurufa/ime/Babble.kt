@@ -33,7 +33,7 @@ object Babble {
     }
 
     /** How the voice sounds: its pitch, the most units started a second, and the level. */
-    class Voice(val hz: Float = 420f, val perSecond: Float = 13f)
+    class Voice(val hz: Float = 300f, val perSecond: Float = 13f)
 
     /** A unit placed in time: [startMs] from the start, [rate] its playback speed at each eighth of it. */
     class Placed(val unit: Unit, val startMs: Double, val curve: FloatArray, val gain: Float)
