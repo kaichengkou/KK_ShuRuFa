@@ -78,6 +78,30 @@ class PinyinTones(private val context: Context) {
         }
     }
 
+    /** [ch]'s first (most usual) reading: the syllable without tone, ü as v, and its tone 1–5; null when not a Chinese character. */
+    fun reading(ch: Char): Pair<String, Int>? = table()[ch]?.firstOrNull()?.let { plain(it) to toneOf(it) }
+
+    /**
+     * Every syllable, each with a character that says it and nothing else, in the steadiest tone
+     * it has (the first, then the second, fourth, third): what a voice is asked to say to make 小K's
+     * 咿呀 units. [common] orders the characters, the most used first.
+     */
+    fun sayers(common: String): Map<String, Char> {
+        val rank = HashMap<Char, Int>(common.length).also { m -> common.forEachIndexed { i, c -> m.putIfAbsent(c, i) } }
+        val order = intArrayOf(0, 0, 1, 3, 2, 4)
+        val best = HashMap<String, Pair<Char, Long>>()
+        for ((ch, readings) in table()) {
+            if (readings.size != 1) continue
+            val r = readings[0]
+            val key = plain(r)
+            if (key.isEmpty() || key.any { it !in 'a'..'z' }) continue
+            val score = order[toneOf(r)] * 1_000_000L + (rank[ch] ?: 999_999)
+            if (best[key]?.second?.let { it <= score } == true) continue
+            best[key] = ch to score
+        }
+        return best.mapValues { it.value.first }
+    }
+
     /** [syllables] are the typed syllables in order (may be shorter than the text). */
     fun convert(text: String, syllables: List<String>): String {
         val t = table()

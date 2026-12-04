@@ -35,16 +35,16 @@ import java.util.concurrent.TimeUnit
  * A phone whose voice cannot write to a file speaks the pieces itself, and the words follow by
  * an estimate of its pace.
  */
-class KayVoice(context: Context) {
+class KayVoice(context: Context) : KaySpeaker {
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
 
     /** Something changed: it started making sound, ended, or failed ([failure]). On the main thread. */
-    var onChange: (() -> Unit)? = null
+    override var onChange: (() -> Unit)? = null
     /** Why it could not talk the last time, for the panel to say and then clear (null: it could). */
-    var failure: String? = null
+    override var failure: String? = null
     /** What is being said, null when quiet. */
-    var text: String? = null; private set
+    override var text: String? = null; private set
     val talking get() = text != null
 
     /** Where it is: [upto] characters of [text] begun, [nextMs] until that changes (0: wait for [onChange]). */
@@ -80,7 +80,7 @@ class KayVoice(context: Context) {
         .build()
 
     /** Says [say] from the start (anything it was saying stops). */
-    fun speak(say: String) {
+    override fun speak(say: String) {
         stop()
         if (say.isBlank()) return
         failure = null
@@ -97,7 +97,7 @@ class KayVoice(context: Context) {
     }
 
     /** Quiet, now. */
-    fun stop() {
+    override fun stop() {
         gen++
         val was = text != null
         text = null
@@ -111,10 +111,10 @@ class KayVoice(context: Context) {
         if (was) onChange?.invoke()
     }
 
-    fun destroy() { stop(); runCatching { tts?.shutdown() }; tts = null; ready = false }
+    override fun destroy() { stop(); runCatching { tts?.shutdown() }; tts = null; ready = false }
 
     /** Where the voice is (main thread), or null when quiet. */
-    fun now(): Now? {
+    override fun now(): Now? {
         val say = text ?: return null
         if (live) {
             val i = liveSeg

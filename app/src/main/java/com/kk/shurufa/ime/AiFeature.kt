@@ -27,16 +27,19 @@ class AiFeature(private val host: Host, private val kay: Kay) {
     private lateinit var panel: AiPanel
     /** Each run has a number; answers of older runs are dropped. */
     @Volatile private var run = 0
-    /** 小K reading its answers out, only when asked (the 朗读 key). */
-    private val voice by lazy {
-        KayVoice(host.context).apply {
-            onChange = {
-                failure?.let { failure = null; host.notice(it); setVoice(false) }
-                if (::home.isInitialized) home.invalidate()
-            }
+    /** 小K reading its answers out or saying them as 咿呀 (设置 › 小K的声音), only when asked (the speaker key). */
+    private val reader by lazy { KayVoice(host.context).also { hook(it) } }
+    private val babbler by lazy { KayBabble(host.context, prefs).also { hook(it) } }
+    private val voice: KaySpeaker get() = if (prefs.kaySound == "read") reader else babbler
+    private val made = LinkedHashSet<KaySpeaker>()
+    private fun hook(v: KaySpeaker) {
+        made += v
+        v.onChange = {
+            v.failure?.let { v.failure = null; host.notice(it); setVoice(false) }
+            if (::home.isInitialized) home.invalidate()
         }
     }
-    private var voiceMade = false
+    private val voiceMade get() = made.isNotEmpty()
     /**
      * 朗读 on 小K's page: on, what it says in its bubble is said out loud. Off each time the page
      * opens, so it never starts talking out of the blue.
@@ -52,7 +55,7 @@ class AiFeature(private val host: Host, private val kay: Kay) {
             onFeedback = { host.haptics.play(HapticEvent.FUNCTION) }
             onPoke = { host.haptics.play(HapticEvent.OPTION) }
             onVoice = { setVoice(!voiceOn); if (voiceOn) home.voiceTurnedOn() }
-            speak = { words -> if (voiceOn) { voiceMade = true; voice.speak(words) } }
+            speak = { words -> if (voiceOn) { made.forEach { if (it !== voice) it.stop() }; voice.speak(words) } }
             voiceAt = { words -> voiceIn(words) }
             onChoose = { id ->
                 when (id) {
@@ -280,9 +283,9 @@ class AiFeature(private val host: Host, private val kay: Kay) {
     }
 
     /** Quiet: the keyboard goes away, the conversation changes or is cleared. */
-    fun hush() { if (voiceMade) voice.stop() }
+    fun hush() = made.forEach { it.stop() }
 
-    fun destroy() { if (voiceMade) voice.destroy() }
+    fun destroy() = made.forEach { it.destroy() }
 
     /** Leaving stops a run that is still streaming; what was said stays in the conversation. */
     fun cancel() {

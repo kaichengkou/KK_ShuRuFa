@@ -213,6 +213,11 @@ class Prefs(context: Context) {
         sp.getInt(KAY_ACT_EVERY, 8), sp.getInt(KAY_LONG_SHARE, 35), sp.getInt(KAY_SPEED, 70),
         sp.getInt(KAY_SAY_EVERY, 40), sp.getInt(KAY_SAY_SEC, 12))
     val kaySaySize get() = sp.getInt(KAY_SAY_SIZE, 100) / 100f
+    /** How 小K talks on its page when the speaker is on: "babble" (咿呀, a syllable a character) or "read" (朗读). */
+    val kaySound get() = s(KAY_SOUND, "babble").takeIf { it in setOf("babble", "read") } ?: "babble"
+    /** 咿呀's pitch (Hz) and pace (most syllables a second). */
+    val kayPitch get() = sp.getInt(KAY_PITCH, 420)
+    val kayTalkSpeed get() = sp.getInt(KAY_TALK_SPEED, 13)
     /** 云联想: characters before the caret sent, the pause before asking (ms), how many continuations. */
     val cloudContext get() = sp.getInt(CLOUD_CONTEXT, 80)
     val cloudPauseMs get() = sp.getInt(CLOUD_PAUSE, 300)
@@ -461,6 +466,9 @@ class Prefs(context: Context) {
         const val KAY_CHAT_CAP = "kay_chat_cap"
         const val KAY_SPACE = "kay_space"
         const val KAY_ICON = "kay_icon"
+        const val KAY_SOUND = "kay_sound"
+        const val KAY_PITCH = "kay_pitch"
+        const val KAY_TALK_SPEED = "kay_talk_speed"
         const val AI_THINKING = "ai_thinking"
         const val KAY_PROMPT_CHAT = "kay_prompt_chat"
         const val KAY_PROMPT_GREET = "kay_prompt_greet"

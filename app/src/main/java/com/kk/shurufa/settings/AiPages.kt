@@ -158,6 +158,12 @@ private fun KayGroups(prefs: Prefs) {
         Toggle(prefs, Prefs.KAY_GREET, "每天打个招呼", "每天第一次在空白输入框里打开键盘时，在工具栏说一句话。点「已阅」、按任何键或点别处就消失", true)
         Toggle(prefs, Prefs.KAY_AI_GREET, "这句话让 AI 来写", "每天傍晚请 AI 写好第二天的那一句（一天一次，只发日期、节日、节气和字数，不发你写的内容）。没有 AI 服务时用它自己的话", true)
     }
+    Group("小K的声音") {
+        Note("在小K的页面上点喇叭，它说的话就有声音。咿呀：像 Coopanion 的 Coo、动物森友会的居民那样，每个字一个短短的音节，跟着字一个个冒出来，听得出语气，听不出字。第一次说话时，会在后台用手机自带的中文语音把三百多个音节各念一遍存起来，之后就是这个声音；手机没有中文语音时用它自己合成的声音。")
+        Choice(prefs, Prefs.KAY_SOUND, "说话方式", listOf("babble" to "咿呀", "read" to "朗读"))
+        IntSlider(prefs, Prefs.KAY_PITCH, "咿呀的音高", 420, 250..700, " Hz", "越高越像小动物")
+        IntSlider(prefs, Prefs.KAY_TALK_SPEED, "咿呀的语速", 13, 8..18, " 音节/秒")
+    }
     Group("空格键上的它") {
         IntSlider(prefs, Prefs.KAY_ACT_EVERY, "多久动一下", 8, 3..60, " 秒", "大约每隔这么久，它自己找点事做；打不打字都一样")
         IntSlider(prefs, Prefs.KAY_LONG_SHARE, "长动作的比例", 35, 0..100, "%", "唱歌、敲电脑、晒太阳、啃小鱼干、做操。长动作做完才停，只有长按工具栏上的它（摸头）能叫停")
