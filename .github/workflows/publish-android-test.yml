@@ -1,0 +1,75 @@
+name: Publish Android test APK
+
+on:
+  push:
+    branches:
+      - 'codex/publish-kk-test-*'
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get test release tag
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME#codex/publish-}"
+          [[ "$tag" =~ ^kk-test-[0-9]+\.[0-9]+\.[0-9]+-[0-9]{8}([.][0-9]+)?$ ]]
+          test "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')" = true
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.release.outputs.tag }}
+          submodules: recursive
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install build dependencies
+        run: |
+          python3 -m pip install numpy
+          { yes || true; } | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018' 'cmake;3.22.1' > /dev/null
+
+      - uses: actions/cache@v4
+        with:
+          path: app/src/main/jni/.cache
+          key: boost-1.92.0
+
+      - name: Build ARM64 debug APK
+        run: ./gradlew assembleDebug --console=plain --max-workers=3
+
+      - name: Verify and publish the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KK_TEST_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          apk="app/build/outputs/apk/debug/app-debug.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | grep -Fx "native-code: 'arm64-v8a'"
+          asset="KK_ShuRuFa-${KK_TEST_TAG#kk-test-}-arm64.apk"
+          cp "$apk" "$RUNNER_TEMP/$asset"
+          digest=$(sha256sum "$RUNNER_TEMP/$asset" | cut -d ' ' -f 1)
+
+          notes="$RUNNER_TEMP/kk-test-notes.md"
+          gh release view "$KK_TEST_TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$notes"
+          sed -i '/^APK SHA-256 /d' "$notes"
+          printf '\nAPK SHA-256 `%s`\n' "$digest" >> "$notes"
+          gh release upload "$KK_TEST_TAG" "$RUNNER_TEMP/$asset" --repo "$GITHUB_REPOSITORY"
+          remote_digest=$(gh release view "$KK_TEST_TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq ".assets[] | select(.name == \"$asset\" and .state == \"uploaded\") | .digest")
+          test "$remote_digest" = "sha256:$digest"
+          gh release edit "$KK_TEST_TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$notes" \
+            --draft=false --prerelease --latest=false
