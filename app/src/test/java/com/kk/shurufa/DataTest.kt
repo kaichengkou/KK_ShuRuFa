@@ -2,9 +2,13 @@ package com.kk.shurufa
 
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
+import com.kk.shurufa.ime.Muted
 import com.kk.shurufa.ime.PinyinTones
 import com.kk.shurufa.ime.Predictor
+import com.kk.shurufa.ime.TsvIndex
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -47,6 +51,27 @@ class DataTest {
         assertEquals("黄河入海流。", p.nextLine("我想起白日依山尽，"))
         assertEquals("，在河之洲。", p.nextLine("关关雎鸠"))
         assertEquals("，黄河入海流。", p.suggest("白日依山尽").first())
+
+        val muted = "黄河入海流。"
+        Muted.add(ctx, muted)
+        try {
+            assertFalse(muted in p.suggest("白日依山尽，"))
+        } finally {
+            Muted.remove(ctx, muted)
+        }
+    }
+
+    @Test fun tsvSearchUsesUtf8KeyOrderAndStopsAtTheTab() {
+        val index = TsvIndex("a\t1\nab\t2\náb\t3\nёж\t4\n你们\n你好\t6".toByteArray())
+        assertEquals("6", index["你好"])
+        assertEquals("", index["你们"])
+        assertNull(index["a1"])
+        assertTrue(index.hasPrefix("ё"))
+        assertFalse(index.hasPrefix("ab2"))
+        assertFalse(index.hasPrefix("您"))
+        val rows = mutableListOf<Pair<String, String>>()
+        index.prefix("你", 2) { key, value -> rows.add(key to value) }
+        assertEquals(listOf("你们" to "", "你好" to "6"), rows)
     }
 
     @Test fun tones() {

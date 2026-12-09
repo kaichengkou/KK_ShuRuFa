@@ -114,7 +114,7 @@ class Prefs(context: Context) {
     /** The hue (0–359) of the 自定义 accent. */
     val accentHue get() = sp.getInt(ACCENT_HUE, 200)
     val accent get() = s(ACCENT, "teal")                  // teal | indigo | coral | green | violet | graphite | system
-    val cursorLabels get() = s(CURSOR_LABELS, "icon")    // icon | both | text
+    val cursorLabels get() = s(CURSOR_LABELS, DEFAULT_CURSOR_LABELS)    // icon | both | text
 
     // Motion
     val animations get() = b(ANIMATIONS, true)
@@ -418,6 +418,7 @@ class Prefs(context: Context) {
         /** Changes when a word is taken off the 不再出现 list in the settings. */
         const val MUTED_STAMP = "muted_stamp"
         const val CURSOR_LABELS = "cursor_labels"
+        const val DEFAULT_CURSOR_LABELS = "both"
         /** Written by 布局文件 → 重新加载: the layouts are read again. */
         const val LAYOUT_RELOAD = "layout_reload"
         const val ANIMATIONS = "animations"

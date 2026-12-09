@@ -92,7 +92,7 @@ internal fun LookPage(prefs: Prefs) {
         Toggle(prefs, Prefs.NUMBER_ROW, "常驻数字行", "字母键盘最上面加一排数字", false)
     }
     Group("光标面板") {
-        Choice(prefs, Prefs.CURSOR_LABELS, "右侧按键显示", listOf("icon" to "图标", "both" to "图标加文字", "text" to "文字"), def = "icon")
+        Choice(prefs, Prefs.CURSOR_LABELS, "光标面板按键显示", listOf("icon" to "图标", "both" to "图标加文字", "text" to "文字"), def = Prefs.DEFAULT_CURSOR_LABELS)
     }
     Group("文字") {
         FloatSlider(prefs, Prefs.LABEL_SCALE, "按键字号", 1f, 0.8f..1.3f, "×")

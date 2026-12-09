@@ -2,6 +2,7 @@ package com.kk.shurufa.ime
 
 import android.content.Context
 import java.io.File
+import java.util.PriorityQueue
 import kotlin.math.ln
 
 /**
@@ -55,26 +56,55 @@ class WordPredictor(private val context: Context, val lang: String) {
         val w = words ?: return emptyList()
         val low = typed.lowercase()
         if (low.isEmpty()) return emptyList()
-        val follows = followers(context)
+        require(max >= 0)
+        if (max == 0) return emptyList()
+        val bonuses = HashMap<String, Double>()
+        for ((word, weight) in followers(context)) bonuses.putIfAbsent(word, weight)
         val score = HashMap<String, Double>()
         // one letter: its most common words, found once (a scan of thousands of lines on every key otherwise)
-        if (low.length == 1) for ((k, base) in topFor(w, low)) score[k] = base + bonus(k, follows)
+        if (low.length == 1) for ((k, base) in topFor(w, low)) score[k] = base + (bonuses[k] ?: 0.0)
         else w.prefix(low, 4000) { k, v ->
             val base = v.substringBefore('\t').toIntOrNull() ?: 1
-            score[k] = base + bonus(k, follows)
+            score[k] = base + (bonuses[k] ?: 0.0)
         }
         // what this person writes, also words the table does not have: a word used a few times
         // outranks rare dictionary words
-        for ((k, n) in usedStarting(low)) score[k] = (score[k] ?: (100.0 + bonus(k, follows))) + 10 + 35 * ln(1.0 + n)
+        for ((k, n) in usedStarting(low)) {
+            score[k] = (score[k] ?: (100.0 + (bonuses[k] ?: 0.0))) + 10 + 35 * ln(1.0 + n)
+        }
         // 不再联想: words the person took off the suggestions stay off
         score.keys.removeAll { muted(it) }
-        val ranked = score.entries.filter { it.key != low }.sortedByDescending { it.value }
+        val ranked = bestCompletions(score, low, max)
         // the typed letters as a word of their own go first only when about as likely as the best
         // completion (как, but not the rare мо while 'могу' is meant)
         val own = score[low]
-        val first = own != null && own >= (ranked.firstOrNull()?.value ?: 0.0) - 12
-        val list = (if (first) listOf(low) else emptyList()) + ranked.map { it.key } + (if (own != null && !first) listOf(low) else emptyList())
-        return list.take(max).map { show(it, typed) }
+        val first = own != null && own >= (ranked.firstOrNull()?.score ?: 0.0) - 12
+        return buildList {
+            if (first) add(show(low, typed))
+            for (candidate in ranked) {
+                if (size == max) break
+                add(show(candidate.word, typed))
+            }
+            if (!first && own != null && size < max) add(show(low, typed))
+        }
+    }
+
+    private data class Completion(val word: String, val score: Double, val order: Int)
+
+    private fun bestCompletions(scores: Map<String, Double>, typed: String, limit: Int): List<Completion> {
+        // Keep just the candidates the bar can display. Equal scores retain their original order.
+        val worstFirst = compareBy<Completion> { it.score }.thenByDescending { it.order }
+        val best = PriorityQueue(minOf(limit, scores.size).coerceAtLeast(1), worstFirst)
+        var order = 0
+        for ((word, score) in scores) {
+            if (word == typed) continue
+            if (best.size == limit) {
+                if (score.compareTo(best.element().score) <= 0) continue
+                best.remove()
+            }
+            best.add(Completion(word, score, order++))
+        }
+        return best.sortedWith(worstFirst.reversed())
     }
 
     /** A word as it is shown: in the form this person writes it (Андрей, МГУ), else in the case typed. */
@@ -154,7 +184,8 @@ class WordPredictor(private val context: Context, val lang: String) {
      * after a correction, a capitalised word inside a sentence (a name), or capitals elsewhere (МГУ).
      */
     fun correction(typed: String, sentenceStart: Boolean): String? {
-        if (words == null || typed.isEmpty() || typed.length > 24) return null
+        val dictionary = words ?: return null
+        if (typed.isEmpty() || typed.length > 24) return null
         if (!typed.all { isWordChar(it) } || typed.drop(1).any { it.isUpperCase() }) return null
         if (typed[0].isUpperCase() && !sentenceStart) return null
         val low = typed.lowercase()
@@ -172,12 +203,22 @@ class WordPredictor(private val context: Context, val lang: String) {
         // a word the table has is a word, however rare (Басков, взяло, aloe): never replaced
         if (own != null || low.length < 3) return null
         val floor = if (low.length == 3) 150 else 100
-        val found = HashMap<String, Int>()
-        for (c in slips(low)) { if (c == low) continue; val sc = score(c) ?: continue; if (sc >= floor) found[c] = sc }
-        val ranked = found.entries.sortedByDescending { it.value }
-        val best = ranked.firstOrNull() ?: return null
-        if (ranked.size > 1 && ranked[1].value > best.value - 25) return null
-        return show(best.key, typed)
+        var best: String? = null
+        var bestScore = 0
+        var runnerUp = 0
+        for (candidate in slips(low, dictionary)) {
+            if (candidate == low || candidate == best) continue
+            val points = score(candidate) ?: continue
+            if (points < floor) continue
+            if (points > bestScore) {
+                runnerUp = bestScore
+                bestScore = points
+                best = candidate
+            } else if (points > runnerUp) {
+                runnerUp = points
+            }
+        }
+        return best?.takeIf { bestScore - runnerUp >= 25 }?.let { show(it, typed) }
     }
 
     /** The word was put back after a correction: it stays as written from now on. */
@@ -190,7 +231,7 @@ class WordPredictor(private val context: Context, val lang: String) {
     }
 
     /** Every word one slip away from [w]: a neighbouring key, two letters swapped, one too many, one missed. */
-    private fun slips(w: String): Sequence<String> = sequence {
+    private fun slips(w: String, dictionary: TsvIndex): Sequence<String> = sequence {
         val near = NEAR.getValue(lang)
         val letters = ALPHABET.getValue(lang)
         for (i in w.indices) {
@@ -202,7 +243,13 @@ class WordPredictor(private val context: Context, val lang: String) {
                 yield(w.removeRange(i, i + 1))
         }
         // one missed (only in longer words: in short ones almost anything is a letter away)
-        if (w.length >= 4) for (i in 1..w.length) for (c in letters) yield(w.substring(0, i) + c + w.substring(i))
+        if (w.length >= 4) for (i in 1..w.length) {
+            val prefix = w.substring(0, i)
+            // All later insertions would have this same prefix, too.
+            if (!dictionary.hasPrefix(prefix)) break
+            val suffix = w.substring(i)
+            for (c in letters) yield(prefix + c + suffix)
+        }
     }
 
     /** How the table says a word is written inside a sentence, when not in lowercase (Москва, I, Tom). */
@@ -236,9 +283,6 @@ class WordPredictor(private val context: Context, val lang: String) {
         n[last]?.split(' ')?.forEachIndexed { i, w -> out += w to 80.0 - i * 5 }
         return out
     }
-
-    private fun bonus(word: String, follows: List<Pair<String, Double>>): Double =
-        follows.firstOrNull { it.first == word }?.second ?: 0.0
 
     // ---- learning ----
 
@@ -421,8 +465,8 @@ class WordPredictor(private val context: Context, val lang: String) {
 
         /** Whether the text before the caret ends a sentence (or is empty): the next word is capitalised. */
         fun sentenceStart(before: String): Boolean {
-            val t = before.trimEnd()
-            return t.isEmpty() || t.last() in ".!?…\n"
+            val last = before.lastOrNull { it == '\n' || it == '\r' || !it.isWhitespace() }
+            return last == null || last in ".!?…\n\r"
         }
     }
 }

@@ -43,12 +43,13 @@ class Predictor(private val context: Context, private val memory: ZhMemory? = nu
         val out = LinkedHashSet<String>()
         nextLine(before)?.let { out += it }
         val han = before.takeLastWhile { Character.UnicodeScript.of(it.code) == Character.UnicodeScript.HAN }
-        if (han.isEmpty()) return out.toList()
-        // what this person writes after this, before what the dictionary says
-        memory?.suggest(han)?.forEach { out += it }
-        for (len in minOf(4, han.length) downTo 1) {
-            lookup(han.takeLast(len)).forEach { out += it }
-            if (out.size >= 12) break
+        if (han.isNotEmpty()) {
+            // what this person writes after this, before what the dictionary says
+            memory?.suggest(han)?.forEach { out += it }
+            for (len in minOf(4, han.length) downTo 1) {
+                lookup(han.takeLast(len)).forEach { out += it }
+                if (out.size >= 12) break
+            }
         }
         return out.filter { !Muted.has(context, it) }.take(16)
     }
@@ -81,13 +82,12 @@ class TsvIndex(private val bytes: ByteArray) {
         while (lo <= hi) {
             val mid = (lo + hi) ushr 1
             val s = starts[mid]
-            var tab = s
-            while (tab < bytes.size && bytes[tab] != TAB && bytes[tab] != NL) tab++
-            val c = compare(s, tab, kb)
+            val c = compare(s, kb)
             when {
                 c < 0 -> lo = mid + 1
                 c > 0 -> hi = mid - 1
                 else -> {
+                    val tab = s + kb.size
                     if (tab >= bytes.size || bytes[tab] != TAB) return ""
                     var e = tab + 1
                     while (e < bytes.size && bytes[e] != NL) e++
@@ -98,30 +98,25 @@ class TsvIndex(private val bytes: ByteArray) {
         return null
     }
 
+    fun hasPrefix(prefix: String): Boolean {
+        val key = prefix.toByteArray(Charsets.UTF_8)
+        val i = lowerBound(key)
+        return i < starts.size && matchesPrefix(starts[i], key)
+    }
+
     /**
      * Calls [f] with (key, value) for each line whose key starts with [prefix], in key order,
      * at most [limit] lines.
      */
     fun prefix(prefix: String, limit: Int, f: (String, String) -> Unit) {
         val pb = prefix.toByteArray(Charsets.UTF_8)
-        // first line whose key is not below the prefix
-        var lo = 0
-        var hi = starts.size
-        while (lo < hi) {
-            val mid = (lo + hi) ushr 1
-            val s = starts[mid]
-            var tab = s
-            while (tab < bytes.size && bytes[tab] != TAB && bytes[tab] != NL) tab++
-            if (compare(s, tab, pb) < 0) lo = mid + 1 else hi = mid
-        }
-        var i = lo
+        var i = lowerBound(pb)
         var n = 0
         while (i < starts.size && n < limit) {
             val s = starts[i]
-            var tab = s
-            while (tab < bytes.size && bytes[tab] != TAB && bytes[tab] != NL) tab++
-            if (tab - s < pb.size) break
-            for (j in pb.indices) if (bytes[s + j] != pb[j]) return
+            if (!matchesPrefix(s, pb)) break
+            var tab = s + pb.size
+            while (!keyEnd(tab)) tab++
             var e = tab
             while (e < bytes.size && bytes[e] != NL) e++
             val v = if (tab < e) String(bytes, tab + 1, e - tab - 1, Charsets.UTF_8) else ""
@@ -130,16 +125,34 @@ class TsvIndex(private val bytes: ByteArray) {
         }
     }
 
-    private fun compare(from: Int, to: Int, key: ByteArray): Int {
-        val len = to - from
-        val m = minOf(len, key.size)
-        for (j in 0 until m) {
-            val a = bytes[from + j].toInt() and 0xff
+    /** First line whose key is at least [key] in UTF-8 byte order. */
+    private fun lowerBound(key: ByteArray): Int {
+        var lo = 0
+        var hi = starts.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (compare(starts[mid], key) < 0) lo = mid + 1 else hi = mid
+        }
+        return lo
+    }
+
+    private fun matchesPrefix(start: Int, key: ByteArray): Boolean {
+        for (j in key.indices) if (keyEnd(start + j) || bytes[start + j] != key[j]) return false
+        return true
+    }
+
+    private fun compare(start: Int, key: ByteArray): Int {
+        for (j in key.indices) {
+            val i = start + j
+            if (keyEnd(i)) return -1
+            val a = bytes[i].toInt() and 0xff
             val b = key[j].toInt() and 0xff
             if (a != b) return a - b
         }
-        return len - key.size
+        return if (keyEnd(start + key.size)) 0 else 1
     }
+
+    private fun keyEnd(i: Int) = i >= bytes.size || bytes[i] == TAB || bytes[i] == NL
 
     private companion object {
         const val NL = '\n'.code.toByte()

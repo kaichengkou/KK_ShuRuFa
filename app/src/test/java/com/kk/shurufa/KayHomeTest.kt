@@ -54,11 +54,20 @@ class KayHomeTest {
             home.dispatchTouchEvent(MotionEvent.obtain(t0, t0 + 60, MotionEvent.ACTION_UP, sx, sy, 0))
             step(1500)
         }
-        step(5000)
+        // Isolate the return animation from the random idle actions, which can wander again.
+        val idle = field("idleTick").get(home) as Runnable
+        home.removeCallbacks(idle)
+        (field("rnd").get(home) as java.util.Random).setSeed(0)
+        KayHome::class.java.getDeclaredMethod("move", String::class.java)
+            .apply { isAccessible = true }.invoke(home, "roam")
         val px = field("posX").get(home) as com.kk.shurufa.keyboard.Tween
+        step(900)
+        assertTrue("wanders away", kotlin.math.abs(px.value) > 0.5f)
+        step(5400)
         assertEquals("back in its place", 0f, px.value, 0.5f)
         // left alone: threads, then jokes; a joke's answer is typed after its set-up, not again from the start
         field("threads").setInt(home, 3); field("thread").set(home, emptyList<String>())
+        idle.run()
         step(5000)
         assertTrue("jokes now", field("joking").getBoolean(home))
         step(9000)

@@ -15,6 +15,7 @@ import com.kk.shurufa.keyboard.Fn
 import com.kk.shurufa.keyboard.Key
 import com.kk.shurufa.keyboard.Output
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -70,6 +71,12 @@ class WordPredictTest {
         assertEquals("ка" to emptyList<String>(), WordPredictor.split("привет, ка"))
         assertEquals("" to listOf("кто-то"), WordPredictor.split("кто-то "))
         assertTrue(WordPredictor.sentenceStart("Привет. "))
+    }
+
+    @Test fun lineBreakStartsANewSentence() {
+        assertTrue(WordPredictor.sentenceStart("Hello\n"))
+        assertTrue(WordPredictor.sentenceStart("Привет\r\n  "))
+        assertFalse(WordPredictor.sentenceStart("Hello  "))
     }
 
     @Test fun completesAndPredicts() {
