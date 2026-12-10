@@ -114,6 +114,51 @@ class KeyboardRenderTest {
 
     private fun idle(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
 
+    @Test fun pinyinSplitGapPlacesTheCaretBetweenTheDrawnLetters() {
+        kb.setRows(LayoutRepo(ctx).keyboard("zh").rows)
+        val selected = mutableListOf<Int>()
+        val preeditTaps = mutableListOf<Int>()
+        bar.listener = object : CandidateBar.Listener {
+            override fun onTool(tool: Tool) = Unit
+            override fun onCandidate(index: Int) = Unit
+            override fun onExpand() = Unit
+            override fun onMathFormat(format: String) = Unit
+            override fun onResultChip(text: String) = Unit
+            override fun onEditCaret(pos: Int) { selected += pos }
+            override fun onPreeditTap(index: Int) { preeditTaps += index }
+        }
+        bar.showEdit("dazi", 2, setOf(2))
+        layoutRoot(); shot("pinyin_edit_gap")
+        fun positions(name: String) = (CandidateBar::class.java.getDeclaredField(name)
+            .apply { isAccessible = true }.get(bar) as List<*>).map { it as Float }
+        val caret = positions("editPos")[2]
+        val glyphs = positions("editGlyphX")
+        val halfGap = 4.5f * ctx.resources.displayMetrics.density
+        assertEquals(glyphs[2] - halfGap, caret, 0.1f)
+        assertEquals(glyphs[3], positions("editPos")[3], 0.1f)
+        fun tap(x: Float, y: Float) {
+            val now = SystemClock.uptimeMillis()
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val event = MotionEvent.obtain(now, now, action, x, y, 0)
+                try { bar.dispatchTouchEvent(event) } finally { event.recycle() }
+            }
+        }
+        tap(caret, bar.height / 2f)
+        assertEquals(listOf(2), selected)
+
+        bar.showCandidates("da zi", listOf("打字"))
+        layoutRoot(); shot("pinyin_edit_before_tap")
+        val left = CandidateBar::class.java.getDeclaredField("preeditLeft")
+            .apply { isAccessible = true }.getFloat(bar)
+        val metrics = ctx.resources.displayMetrics
+        val paint = android.graphics.Paint().apply {
+            typeface = com.kk.shurufa.keyboard.Ui.regular
+            textSize = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, com.kk.shurufa.keyboard.Ui.SMALL, metrics)
+        }
+        tap(left + paint.getRunAdvance("da zi", 0, 5, 0, 5, false, 3), 9 * metrics.density)
+        assertEquals(listOf(3), preeditTaps)
+    }
+
     @Test fun functionMenuWaitsForAnExplicitChoice() {
         kb.setRows(LayoutRepo(ctx).keyboard("zh").rows)
         layoutRoot()

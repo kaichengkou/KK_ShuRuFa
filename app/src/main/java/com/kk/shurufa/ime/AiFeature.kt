@@ -6,6 +6,8 @@ import android.view.View
 import android.widget.FrameLayout
 import com.kk.shurufa.Prefs
 import com.kk.shurufa.keyboard.AiPanel
+import com.kk.shurufa.keyboard.ChatTimeline
+import com.kk.shurufa.keyboard.chatDisplayText
 import com.kk.shurufa.keyboard.KayHome
 import com.kk.shurufa.keyboard.Motion
 import com.kk.shurufa.keyboard.SharkLife
@@ -210,6 +212,16 @@ class AiFeature(private val host: Host, private val kay: Kay) {
 
     fun chatAnswer(): String = if (chatBusy) pendingAnswer else lastAnswer()
 
+    internal val chatExchange get() = chatRun
+
+    internal fun chatMessages(): List<ChatTimeline.Message> = buildList {
+        kay.talk.forEach { add(ChatTimeline.Message(it.mine, it.text)) }
+        if (pendingSaid.isNotEmpty()) {
+            add(ChatTimeline.Message(true, pendingSaid))
+            add(ChatTimeline.Message(false, pendingAnswer.ifEmpty { "正在回复…" }))
+        }
+    }
+
     /** 一言: today's line comes back into the conversation (once, at the bottom). */
     fun recallLine() {
         val l = kay.todayLine()
@@ -270,7 +282,7 @@ class AiFeature(private val host: Host, private val kay: Kay) {
             sb.setSpan(android.text.style.ForegroundColorSpan(if (mine) host.kbTheme.hint else host.kbTheme.accent), start, sb.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             sb.setSpan(android.text.style.RelativeSizeSpan(0.82f), start, sb.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             val t0 = sb.length
-            sb.append(text)
+            sb.append(if (mine) text else chatDisplayText(text))
             if (mine) sb.setSpan(android.text.style.ForegroundColorSpan(host.kbTheme.inkSoft), t0, sb.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         for (t in kay.talk) line(if (t.mine) "我" else kay.name, t.text, t.mine)

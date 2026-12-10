@@ -71,7 +71,7 @@ class ZhComposer(context: Context, private val prefs: Prefs) {
             when {
                 char.isWhitespace() -> if (raw > 0 && input[raw - 1] == '\'') raw--
                 char == '\'' -> if (raw > 0 && input[raw - 1] == '\'') raw--
-                char.isLetterOrDigit() -> {
+                char.isLetterOrDigit() || char == '`' -> {
                     while (raw > 0 && input[raw - 1] == '\'') raw--
                     if (raw > 0) raw--
                 }

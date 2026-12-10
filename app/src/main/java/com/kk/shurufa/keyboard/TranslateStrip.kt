@@ -61,6 +61,13 @@ class TranslateStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
     var result = ""
     var status = ""
     var busy = false
+    var chatName = "小K"
+    var chatSendLabel = "发送"
+    var chatSendEnabled = false
+    var maxChatHeight = Int.MAX_VALUE
+    private val chat = ChatTimeline(this)
+
+    internal fun showChat(messages: List<ChatTimeline.Message>, exchange: Int) = chat.submit(messages, exchange)
     /** Engines offered by the engine chip; the current one is [engine]. */
     var engines: List<PickList.Item>
         get() = pick.items
@@ -95,7 +102,10 @@ class TranslateStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
     /** What it does changed: the content crossfades into the new one. */
     fun switched() {
         closeLists(); held = 0f
+        chat.cancelTouch()
+        chat.showLatest()
         if (Motion.on(prefs)) { swapT.set(0f); swapT.animateTo(1f, dur(240), Motion.ENTER) } else swapT.set(1f)
+        requestLayout()
         refresh()
     }
 
@@ -123,7 +133,9 @@ class TranslateStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
     /** The strip's height in px, moving toward what its content needs. */
     private val heightT = Tween(-1f)
 
-    override fun onThemeChanged() { srcLayout = null; resLayout = null }
+    override fun onThemeChanged() { srcLayout = null; resLayout = null; chat.invalidateLayouts() }
+
+    override fun onDetachedFromWindow() { chat.cancelTouch(); super.onDetachedFromWindow() }
 
     private val baseH get() = dp(136f)
     private val inputH get() = dp(48f)
@@ -132,7 +144,10 @@ class TranslateStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
         // the height its content needs, worked out before it is drawn, and moved toward smoothly
-        val h = needFor(w)
+        val desired = needFor(w)
+        val h = if (mode == "chat" && MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+            desired.coerceAtMost(MeasureSpec.getSize(heightMeasureSpec).toFloat())
+        } else desired
         if (heightT.value < 0f || !isLaidOut || !Motion.on(prefs)) heightT.set(h)
         else if (heightT.target != h) heightT.animateTo(h, dur(260), Motion.ENTER)
         setMeasuredDimension(w, heightT.value.toInt())
@@ -155,7 +170,11 @@ class TranslateStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private var held = 0f
 
     private fun needFor(w: Int): Float {
-        if (picking == "engine") return dp(250f)
+        if (picking == "engine") return if (mode == "chat") minOf(dp(250f), maxChatHeight.toFloat()) else dp(250f)
+        if (mode == "chat") {
+            val chatHeight = dp(if (chat.hasMessages) 248f else 143f)
+            return minOf(chatHeight, maxChatHeight.toFloat())
+        }
         if (source.isEmpty() && result.isEmpty()) held = 0f
         body.textSize = sp(Ui.BODY)
         val res = answerText()
@@ -222,6 +241,12 @@ class TranslateStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     private fun drawContent(c: Canvas, innerL: Float, innerT: Float, innerR: Float, innerB: Float) {
+        if (mode == "chat") {
+            val menu = when (picking) { "mode" -> modes; "opt" -> opts; else -> null }
+            if (menu != null) drawChoices(c, innerL, innerT, innerR, inputH, menu)
+            drawChat(c, innerL, if (menu != null) innerT + inputH else innerT, innerR, innerB)
+            return
+        }
         val t = theme
         val btnH = dp(Ui.CHIP_H)
         body.textSize = sp(Ui.BODY)
@@ -234,6 +259,52 @@ class TranslateStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
         bg.color = t.divider
         c.drawRect(innerL, innerT + inputH, innerR, innerT + inputH + dp(0.8f), bg)
         drawAnswer(c, innerL, innerT, innerR, innerB, inputH, btnH)
+    }
+
+    private val chatBounds = RectF()
+
+    private fun drawChat(c: Canvas, left: Float, top: Float, right: Float, bottom: Float) {
+        val composeTop = bottom - inputH
+        val chipH = dp(30f)
+        val resultReady = action?.first == "insert"
+        val showStatus = status.isNotEmpty() && chat.hasMessages
+        val transcriptBottom = composeTop - when {
+            resultReady -> chipH + dp(5f)
+            showStatus -> dp(25f)
+            else -> dp(5f)
+        }
+        chatBounds.set(left, top, right, transcriptBottom)
+        chat.draw(c, chatBounds, chatName, status.ifEmpty { resultHint })
+
+        if (resultReady && transcriptBottom >= top) {
+            val insertWidth = chipWidth("插入回复", textSp = Ui.SMALL)
+            r.set(right - insertWidth, transcriptBottom, right, transcriptBottom + chipH)
+            drawChip(c, r, "插入回复", ChipStyle.SOFT, pressed = pressed == "b:insert", textSp = Ui.SMALL)
+            hits.add("b:insert", r)
+            val copyRight = r.left - dp(5f)
+            r.set(copyRight - chipWidth("复制", textSp = Ui.SMALL), r.top, copyRight, r.bottom)
+            drawChip(c, r, "复制", ChipStyle.GHOST, pressed = pressed == "b:copy", textSp = Ui.SMALL)
+            hits.add("b:copy", r)
+        } else if (showStatus && transcriptBottom >= top) {
+            body.textAlign = Paint.Align.LEFT
+            body.typeface = Ui.regular
+            body.textSize = sp(Ui.SMALL)
+            body.color = theme.inkSoft
+            val message = TextUtils.ellipsize(status, body, right - left, TextUtils.TruncateAt.END).toString()
+            drawText(c, message, left, (transcriptBottom + composeTop) / 2f, body)
+        }
+
+        bg.color = theme.divider
+        c.drawRect(left, composeTop - dp(1f), right, composeTop, bg)
+        val sendWidth = chipWidth(chatSendLabel, textSp = Ui.LABEL)
+        val sendLeft = right - sendWidth
+        val sendTop = composeTop + (inputH - dp(Ui.CHIP_H)) / 2f
+        body.textSize = sp(Ui.BODY)
+        drawText(c, left, composeTop, sendLeft - dp(8f), inputH, dp(Ui.CHIP_H))
+        r.set(sendLeft, sendTop, right, sendTop + dp(Ui.CHIP_H))
+        drawChip(c, r, chatSendLabel, if (chatSendEnabled) ChipStyle.PRIMARY else ChipStyle.GHOST,
+            pressed = pressed == "b:send", alpha = if (chatSendEnabled) 1f else 0.6f)
+        if (chatSendEnabled) hits.add("b:send", r, slop = dp(3f))
     }
 
     private val chipRow = RectF()
@@ -375,6 +446,7 @@ class TranslateStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (mode == "chat" && picking == null && chat.touch(e)) return true
         // the row of choices: slid sideways with the finger, a tap picks
         if ((picking == "mode" || picking == "opt") && (chipDown || (e.actionMasked == MotionEvent.ACTION_DOWN && chipRow.contains(e.x, e.y)))) {
             when (e.actionMasked) {
@@ -408,7 +480,12 @@ class TranslateStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 invalidate()
             }
             MotionEvent.ACTION_UP -> {
-                when (val p = pressed?.takeIf { it == hits.at(e.x, e.y) }) {
+                val target = pressed?.takeIf { it == hits.at(e.x, e.y) }
+                if (mode == "chat" && picking != null && target !in listOf("mode", "opt", "engine", "close")) {
+                    closeLists()
+                    return true
+                }
+                when (val p = target) {
                     null -> closeLists()
                     "mode", "opt", "engine" -> {
                         val wasOpen = picking == p

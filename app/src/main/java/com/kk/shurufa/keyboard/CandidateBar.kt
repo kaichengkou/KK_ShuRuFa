@@ -92,6 +92,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private var editCaret = 0
     private var editGaps: Set<Int> = emptySet()
     private val editPos = mutableListOf<Float>()   // x of each caret position 0..len
+    private val editGlyphX = mutableListOf<Float>()
 
     private var preedit = ""
     private var caret = -1          // caret position in the preedit, -1 when at the end
@@ -339,6 +340,11 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         switchTo(Mode.EDIT)
     }
 
+    fun moveEditCaret(pos: Int) {
+        editCaret = pos.coerceIn(0, editInput.length)
+        invalidate()
+    }
+
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         handler.removeCallbacksAndMessages(null)
@@ -481,7 +487,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
             val right = width - endW
             val room = (right - 2 * x0).coerceAtLeast(0f)
             val full = tp.measureText(preedit)
-            val cursorX = if (caret >= 0) tp.measureText(preedit, 0, caret) else full
+            val cursorX = if (caret >= 0) preeditAdvance(caret) else full
             preeditLeft = x0 - (cursorX - room).coerceIn(0f, (full - room).coerceAtLeast(0f))
             c.save(); c.clipRect(0f, 0f, right, dp(18f))
             c.drawText(preedit, preeditLeft, dp(14f), tp)
@@ -764,6 +770,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val size = sp(Ui.PINYIN_EDIT)
         tp.textSize = size; tp.textAlign = Paint.Align.LEFT; tp.typeface = Ui.regular
         editPos.clear()
+        editGlyphX.clear()
         var x = dp(16f)
         val cy = lineCy
         val gap = dp(9f)
@@ -772,6 +779,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         for ((i, ch) in editInput.withIndex()) {
             if (i in editGaps && i > 0) { x += gap; editPos[editPos.size - 1] = x - gap / 2 }
             val s = ch.toString()
+            editGlyphX += x
             x += tp.measureText(s)
             editPos += x
         }
@@ -782,11 +790,9 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         if (cx - editScroll < dp(16f)) editScroll = cx - dp(16f)
         editScroll = editScroll.coerceIn(0f, (x - right).coerceAtLeast(0f))
         c.save(); c.clipRect(0f, 0f, editLimit.coerceAtLeast(0f), height.toFloat()); c.translate(-editScroll, 0f)
-        x = dp(16f)
         for ((i, ch) in editInput.withIndex()) {
-            if (i > 0 && i in editGaps) x += gap
-            drawText(c, ch.toString(), x, cy, tp)
-            x = editPos[i + 1]
+            tp.color = Colors.fade(if (ch == '\'') theme.accent else theme.ink, a)
+            drawText(c, ch.toString(), editGlyphX[i], cy, tp)
         }
         bg.color = Colors.fade(theme.accent, a)
         c.drawRoundRect(cx - dp(1.2f), cy - size * 0.62f, cx + dp(1.2f), cy + size * 0.62f, dp(1f), dp(1f), bg)
@@ -971,9 +977,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                     pressedPreedit && preeditRect.contains(e.x, e.y) && mode == Mode.CANDIDATES && abs(e.x - downX) < slop -> {
                         tp.textSize = sp(Ui.SMALL); tp.typeface = Ui.regular
                         val x = e.x - preeditLeft
-                        var idx = 0
-                        while (idx < preedit.length && tp.measureText(preedit, 0, idx + 1) - tp.measureText(preedit, idx, idx + 1) / 2 < x) idx++
-                        listener?.onPreeditTap(idx)
+                        listener?.onPreeditTap(preeditIndexAt(x))
                     }
                     pressedCand >= 0 -> {
                         val i = pressedCand
@@ -999,6 +1003,20 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
             }
         }
         return true
+    }
+
+    private fun preeditAdvance(offset: Int): Float =
+        tp.getRunAdvance(preedit, 0, preedit.length, 0, preedit.length, false, offset.coerceIn(0, preedit.length))
+
+    private fun preeditIndexAt(x: Float): Int {
+        var left = 0
+        var right = preedit.length
+        while (left < right) {
+            val middle = (left + right) / 2
+            val boundary = (preeditAdvance(middle) + preeditAdvance(middle + 1)) / 2f
+            if (x < boundary) right = middle else left = middle + 1
+        }
+        return left
     }
 
     private fun tap(id: String) {

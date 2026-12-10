@@ -350,17 +350,18 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
                 st.showSwap = false
                 st.optCurrent = ""
                 aiHeader(st, aiTarget)
+                if (aiTarget != null) st.engineName = Llm.provider(Llm.targetId(aiTarget)).title
                 st.source = q; st.sourceTag = ""; st.insertable = ""
-                st.placeholder = "跟${ai.kayName}说点什么，回车发出"
+                st.placeholder = "给${ai.kayName}发消息"
+                st.chatName = ai.kayName
+                st.chatSendLabel = if (aiTarget == null) "去设置" else "发送"
+                st.chatSendEnabled = aiTarget == null || (!ai.chatBusy && (q.isNotBlank() || composing))
+                st.showChat(ai.chatMessages(), ai.chatExchange)
                 st.busyText = "${ai.kayName}在想…"
-                st.resultHint = if (aiTarget == null) "先在设置里添加 AI 服务" else "${ai.kayName}的回答会显示在这里"
+                st.resultHint = if (aiTarget == null) "添加 AI 服务后即可聊天" else ""
                 val answer = ai.chatAnswer().takeIf { status.isEmpty() }.orEmpty()
                 st.result = answer; st.busy = ai.chatBusy; st.status = status
-                st.action = when {
-                    aiTarget == null -> "setup" to "去设置"
-                    answer.isNotEmpty() && !ai.chatBusy -> "insert" to "插入"
-                    else -> null
-                }
+                st.action = if (answer.isNotEmpty() && !ai.chatBusy) "insert" to "插入" else null
             }
         }
         st.refresh()
@@ -387,6 +388,10 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
 
     private fun button(b: String) {
         when (b) {
+            "send" -> if (mode == "chat") {
+                if (Llm.resolve(prefs, prefs.aiProvider) == null) host.openSettings("ai")
+                else { host.finishComposing(); send() }
+            }
             "commit" -> commit(whileWaiting = false)
             "apply" -> {
                 host.finishComposing()

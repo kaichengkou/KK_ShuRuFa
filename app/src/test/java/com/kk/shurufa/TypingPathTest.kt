@@ -146,7 +146,10 @@ class TypingPathTest {
     @Test fun tappingPinyinEditsTheRawLettersAndEnterReturnsToCandidates() {
         type("nihap")
         ime.onPreeditTap(4)
-        assertEquals(4, FakeRime.caret)
+        assertEquals(5, FakeRime.caret)
+        back()
+        assertEquals("nihp", FakeRime.input)
+        type("a")
         ime.onEditCaret(5)
         back()
         type("o")
@@ -156,6 +159,24 @@ class TypingPathTest {
         assertEquals("nihao", FakeRime.input)
         ime.onCandidate(0)
         assertEquals("你好", text)
+    }
+
+    @Test fun explicitPinyinSeparatorSurvivesEditsOnBothSides() {
+        type("dazi")
+        ime.onPreeditTap(2)
+        assertEquals("分隔", ime.spaceLabel())
+        type(" ")
+        assertEquals("da'zi", FakeRime.input)
+        assertEquals(5, FakeRime.caret)
+        ime.onEditCaret(2)
+        back(2)
+        type("qi")
+        assertEquals("qi'zi", FakeRime.input)
+        type("\n")
+        assertEquals("", text)
+        assertEquals(5, FakeRime.caret)
+        ime.onCandidate(0)
+        assertEquals("旗子", text)
     }
 
     @Test fun aConvertedPrefixAndSyllableSeparatorsMapToRawPositions() {

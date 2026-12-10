@@ -7,6 +7,7 @@ import android.text.Editable
 import android.text.InputType
 import android.text.Selection
 import android.text.SpannableStringBuilder
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.BaseInputConnection
@@ -17,9 +18,13 @@ import com.kk.shurufa.ime.Kay
 import com.kk.shurufa.ime.KayLines
 import com.kk.shurufa.ime.KkImeService
 import com.kk.shurufa.keyboard.Fn
+import com.kk.shurufa.keyboard.ChatTimeline
+import com.kk.shurufa.keyboard.Hits
 import com.kk.shurufa.keyboard.KbTheme
 import com.kk.shurufa.keyboard.Key
 import com.kk.shurufa.keyboard.Output
+import com.kk.shurufa.keyboard.TranslateStrip
+import com.kk.shurufa.keyboard.chatDisplayText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -191,6 +196,54 @@ class KayTest {
         p.layout(0, 0, w, (236 * d).toInt())
         val b = Bitmap.createBitmap(w, (236 * d).toInt(), Bitmap.Config.ARGB_8888); p.draw(Canvas(b))
         save(b, "kay_chat")
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    fun inlineChatScrollsLongRepliesWithoutMovingTheComposer() {
+        val prefs = Prefs(ctx).also { it.put(Prefs.ANIMATIONS, false) }
+        val answer = "*游过来吐了个小泡泡*\n\n## **实数**\n" +
+            "每个实数都可以表示数轴上的一个点。\n".repeat(18) + "这里是回复的末尾。"
+        val formatted = chatDisplayText(answer).toString()
+        assertTrue(formatted.startsWith("游过来吐了个小泡泡\n\n实数\n"))
+        assertTrue(formatted.endsWith("这里是回复的末尾。"))
+        assertEquals("2 * 3 * 4", chatDisplayText("2 * 3 * 4").toString())
+        val buttons = mutableListOf<String>()
+        val strip = TranslateStrip(ctx, prefs).apply {
+            mode = "chat"; modeLabel = "聊天"; optLabel = "小K"; engineName = "Gemini"
+            showSwap = false; chatSendEnabled = true; source = "给个例子"
+            action = "insert" to "插入"
+            showChat(listOf(ChatTimeline.Message(true, "什么是实数？"), ChatTimeline.Message(false, answer)), 1)
+            onButton = { buttons += it }
+        }
+        val w = ctx.resources.displayMetrics.widthPixels
+        strip.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec((255 * d).toInt(), View.MeasureSpec.AT_MOST))
+        strip.layout(0, 0, w, strip.measuredHeight)
+        fun shot(name: String) {
+            val bitmap = Bitmap.createBitmap(w, strip.height, Bitmap.Config.ARGB_8888)
+            try { strip.draw(Canvas(bitmap)); save(bitmap, name) } finally { bitmap.recycle() }
+        }
+        fun touch(action: Int, x: Float, y: Float, t: Long) {
+            val event = MotionEvent.obtain(0, t, action, x, y, 0)
+            try { strip.dispatchTouchEvent(event) } finally { event.recycle() }
+        }
+        val hits = TranslateStrip::class.java.getDeclaredField("hits").apply { isAccessible = true }.get(strip) as Hits
+        val timeline = TranslateStrip::class.java.getDeclaredField("chat").apply { isAccessible = true }.get(strip)
+        fun offset(name: String) = timeline.javaClass.getDeclaredField(name).apply { isAccessible = true }.getFloat(timeline)
+        shot("chat_strip_top")
+        val send = android.graphics.RectF(hits.rect("b:send")!!)
+        val x = w / 2f
+        val y = 105f * d
+        touch(MotionEvent.ACTION_DOWN, x, y, 0)
+        touch(MotionEvent.ACTION_MOVE, x, y - 1000f * d, 400)
+        touch(MotionEvent.ACTION_UP, x, y - 1000f * d, 900)
+        shot("chat_strip_bottom")
+        assertTrue(offset("maxScroll") > 0)
+        assertEquals(offset("maxScroll"), offset("scroll"), d)
+        assertEquals(send, hits.rect("b:send"))
+        touch(MotionEvent.ACTION_DOWN, send.centerX(), send.centerY(), 1000)
+        touch(MotionEvent.ACTION_UP, send.centerX(), send.centerY(), 1010)
+        assertEquals(listOf("send"), buttons)
     }
 
     /** The 小K panel in each of its states (for build/screens/kay_panel_*.png). */

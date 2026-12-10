@@ -25,6 +25,8 @@ object FakeRime {
         // KK's corrector: p is a key away from o, and the candidate says so in its comment
         Entry("nihap", "你好", "〔kk:hap>hao〕"),
         Entry("zhongwen", "中文"),
+        Entry("da'zi", "打字"),
+        Entry("qi'zi", "旗子"),
     )
 
     var input = ""
@@ -57,6 +59,8 @@ object FakeRime {
     }
 
     private fun changed() { gen++ }
+
+    fun setInputText(text: String) { input = text; chosen = ""; changed() }
 
     fun select(i: Int): Boolean {
         val e = menu().getOrNull(i) ?: return false
@@ -127,7 +131,7 @@ class ShadowRimeBridge {
     @Implementation fun highlightCandidate(index: Int): Boolean = false
     @Implementation fun syncUserData(): Boolean = true
     @Implementation fun learn(input: String, text: String): Boolean { FakeRime.learned += input to text; return true }
-    @Implementation fun setInput(input: String): Boolean { FakeRime.input = input; FakeRime.chosen = ""; return true }
+    @Implementation fun setInput(input: String): Boolean { FakeRime.setInputText(input); return true }
     @Implementation fun caretPos(): Int = FakeRime.caret
     @Implementation fun setCaretPos(pos: Int) { FakeRime.caret = pos.coerceIn(0, FakeRime.input.length) }
     @Implementation fun query(input: String, limit: Int): Array<String> =
