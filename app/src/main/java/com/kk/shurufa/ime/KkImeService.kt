@@ -1464,7 +1464,10 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     private fun backOneLayer(): Boolean {
         if (!built || !isInputViewShown) return false
         if (overlay.sticky) { overlay.dismissSticky(); return true }
+        if (sink == Sink.TRANSLATE && translate.strip.closeLists()) return true
         if (sink != null) { closeSink(); return true }
+        if (panel == Panel.VOICE && voice.dismissPicker()) return true
+        if (panel == Panel.AI && ai.back()) return true
         if (panel in BACK_CLOSES) {
             if (panel == Panel.CANDIDATES) toneFilter.reset()
             showPanel(Panel.LETTERS); return true

@@ -101,8 +101,17 @@ class AiFeature(private val host: Host, private val kay: Kay) {
         if (now - lastWave > 10 * 60_000L) { SharkLife.greet(now); lastWave = now }
     }
     private var lastWave = 0L
+    private var inConversation = false
+
+    fun back(): Boolean {
+        if (!inConversation) return false
+        if (!panel.dismissPicker()) showHome(animate = true)
+        return true
+    }
 
     private fun showHome(animate: Boolean) {
+        inConversation = false
+        panel.dismissPicker()
         home.kayName = kay.name
         home.line = kay.todayLine()
         home.aiReady = target() != null
@@ -118,6 +127,7 @@ class AiFeature(private val host: Host, private val kay: Kay) {
     /** The whole conversation, on 小K's page. */
     fun showConversation() {
         if (host.panel != Panel.AI) host.show(Panel.AI)
+        inConversation = true
         mute()
         panel.kayName = kay.name
         syncHeader(); syncChat()

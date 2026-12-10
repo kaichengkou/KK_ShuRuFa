@@ -100,7 +100,15 @@ class TranslateStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
         refresh()
     }
 
-    fun closeLists() { if (picking != null) { picking = null; refresh() } }
+    fun closeLists(): Boolean {
+        if (picking == null) return false
+        if (picking == "engine") pick.cancelTouch()
+        picking = null
+        chipDown = false
+        pressed = null
+        refresh()
+        return true
+    }
 
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
     private val body = TextPaint(Paint.ANTI_ALIAS_FLAG)
@@ -375,7 +383,7 @@ class TranslateStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
                     if (chipDrag) { chipScroll = (chipScroll - (e.x - chipX)).coerceIn(0f, chipMax); chipX = e.x }
                 }
                 MotionEvent.ACTION_UP -> {
-                    val p = pressed
+                    val p = pressed?.takeIf { chipRow.contains(e.x, e.y) && it == hits.at(e.x, e.y) }
                     if (!chipDrag && p != null && p.startsWith("pick:")) { val w = picking!!; picking = null; onPick?.invoke(w, p.removePrefix("pick:")) }
                     else if (!chipDrag && p != null && p.startsWith("del:")) onPick?.invoke(picking!!, p)   // the row stays open
                     chipDown = false; pressed = null; refresh()
@@ -399,11 +407,17 @@ class TranslateStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 invalidate()
             }
             MotionEvent.ACTION_UP -> {
-                when (val p = pressed) {
-                    null -> if (picking != null) picking = null
-                    "mode", "opt" -> { picking = if (picking == p) null else p; if (picking != null) revealChoice() }
-                    "swap" -> { picking = null; onSwap?.invoke() }
-                    "engine" -> { picking = if (picking == "engine") null else "engine"; if (picking != null) pick.reveal(); onEngine?.invoke() }
+                when (val p = pressed?.takeIf { it == hits.at(e.x, e.y) }) {
+                    null -> closeLists()
+                    "mode", "opt", "engine" -> {
+                        val wasOpen = picking == p
+                        closeLists()
+                        if (!wasOpen) {
+                            picking = p
+                            if (p == "engine") { pick.reveal(); onEngine?.invoke() } else revealChoice()
+                        }
+                    }
+                    "swap" -> { closeLists(); onSwap?.invoke() }
                     "close" -> onClose?.invoke()
                     "insert" -> onInsert?.invoke()
                     "clear" -> onClear?.invoke()

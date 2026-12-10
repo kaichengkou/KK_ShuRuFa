@@ -38,6 +38,14 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         set(v) { field = v; invalidate() }
     var onEngine: ((String) -> Unit)? = null
     private var picking = false
+
+    fun dismissPicker(): Boolean {
+        if (!picking) return false
+        picking = false
+        pressed = null
+        pick.cancelTouch()
+        return true
+    }
     /** 删除 (held: repeats; the flag says whether this is a repeat). */
     var onDelete: ((Boolean) -> Unit)? = null
     var onFeedback: (() -> Unit)? = null
@@ -247,17 +255,17 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 pressed = hits.at(e.x, e.y)
-                if (pressed == "delete") { onDelete?.invoke(false); repeats = 0; handler.postDelayed(repeat, 420) }
+                if (!picking && pressed == "delete") { onDelete?.invoke(false); repeats = 0; handler.postDelayed(repeat, 420) }
                 else if (pressed != null) onFeedback?.invoke()
                 invalidate()
             }
             MotionEvent.ACTION_UP -> {
                 handler.removeCallbacks(repeat)
-                val p = pressed
+                val p = pressed?.takeIf { it == hits.at(e.x, e.y) }
                 when {
                     // while the list is open, anything but a choice (or the chip) just closes it
-                    p == "engine" -> { picking = !picking; if (picking) pick.reveal() }
-                    picking -> picking = false
+                    picking -> dismissPicker()
+                    p == "engine" -> { picking = true; pick.reveal() }
                     p == "mic" -> onMic?.invoke()
                     p == "lang" -> onLanguage?.invoke()
                     p == "mode" -> onMode?.invoke()

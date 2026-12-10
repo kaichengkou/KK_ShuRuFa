@@ -179,13 +179,22 @@ class PickList(private val host: View) {
                 host.invalidate()
                 return pick
             }
-            MotionEvent.ACTION_CANCEL -> { owns = false; pressed = -1; dragging = false; vt?.recycle(); vt = null; host.invalidate() }
+            MotionEvent.ACTION_CANCEL -> cancelTouch()
         }
         return null
     }
 
     /** True while a gesture that began inside the list is going on. */
     val busy get() = owns
+
+    fun cancelTouch() {
+        owns = false
+        pressed = -1
+        dragging = false
+        vt?.recycle(); vt = null
+        scroller.forceFinished(true)
+        host.invalidate()
+    }
 
     private fun rowAt(y: Float): Int {
         if (y < list.top || y > list.bottom) return -1

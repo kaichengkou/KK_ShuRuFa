@@ -152,9 +152,12 @@ class VoiceFeature(private val host: Host, private val translate: TranslateServi
     /** The panel was left: stop listening, and let the models go a minute later. */
     fun onClosed() {
         opened++
+        dismissPicker()
         recognizer?.cancel()
         scheduleRelease()
     }
+
+    fun dismissPicker(): Boolean = ::view.isInitialized && view.dismissPicker()
 
     private fun scheduleRelease() {
         handler.removeCallbacks(release)

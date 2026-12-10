@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
 import android.text.InputType
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -248,6 +250,66 @@ class ImeServiceTest {
             event.recycle()
         }
         assertEquals(Panel.CLIPBOARD, ime.panel)
+        ime.onDestroy()
+    }
+
+    @Test fun backClosesToolPickersBeforeTheirParentPanels() {
+        val (ime, view) = start("light")
+        android.inputmethodservice.InputMethodService::class.java.getDeclaredField("mDecorViewVisible")
+            .apply { isAccessible = true }.setBoolean(ime, true)
+        fun back() {
+            assertTrue(ime.onKeyDown(KeyEvent.KEYCODE_BACK, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK)))
+            assertTrue(ime.onKeyUp(KeyEvent.KEYCODE_BACK, KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK)))
+            idle()
+        }
+        fun field(owner: Any, name: String): Any = owner.javaClass.getDeclaredField(name)
+            .apply { isAccessible = true }.get(owner)
+        fun tap(panel: View, id: String, edge: Boolean = false) {
+            val rect = (field(panel, "hits") as com.kk.shurufa.keyboard.Hits).rect(id)!!
+            val time = android.os.SystemClock.uptimeMillis()
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val x = if (edge) rect.right - 1f else rect.centerX()
+                val event = MotionEvent.obtain(time, time, action, x, rect.centerY(), 0)
+                try { panel.dispatchTouchEvent(event) } finally { event.recycle() }
+            }
+        }
+
+        ime.onTool(Tool.TRANSLATE)
+        val strip = (field(ime, "translate") as com.kk.shurufa.ime.TranslateFeature).strip
+        strip.open("engine")
+        back()
+        assertEquals(Sink.TRANSLATE, ime.sink)
+        back()
+        assertNull(ime.sink)
+
+        ime.onTool(Tool.MIC)
+        val voice = field(field(ime, "voice"), "view") as com.kk.shurufa.keyboard.VoicePanel
+        var deletes = 0
+        voice.onDelete = { deletes++ }
+        shot(view, "voice_picker_before")
+        tap(voice, "engine")
+        shot(view, "voice_picker_open")
+        tap(voice, "delete", edge = true)
+        assertEquals(0, deletes)
+        tap(voice, "engine")
+        back()
+        assertEquals(Panel.VOICE, ime.panel)
+        back()
+        assertEquals(Panel.LETTERS, ime.panel)
+
+        val ai = field(ime, "ai") as com.kk.shurufa.ime.AiFeature
+        ai.showConversation()
+        val panel = field(ai, "panel") as com.kk.shurufa.keyboard.AiPanel
+        panel.needsSetup = false
+        shot(view, "ai_picker_before")
+        tap(panel, "provider")
+        back()
+        assertEquals(View.VISIBLE, panel.visibility)
+        back()
+        assertEquals(View.GONE, panel.visibility)
+        assertEquals(Panel.AI, ime.panel)
+        back()
+        assertEquals(Panel.LETTERS, ime.panel)
         ime.onDestroy()
     }
 

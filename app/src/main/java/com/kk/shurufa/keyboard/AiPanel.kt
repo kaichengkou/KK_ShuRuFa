@@ -78,6 +78,14 @@ class AiPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         set(v) { pick.current = v }
     private val pick = PickList(this).apply { title = "改写用的模型 · 在设置里启用更多" }
     private var picking = false
+
+    fun dismissPicker(): Boolean {
+        if (!picking) return false
+        picking = false
+        pressed = null
+        pick.cancelTouch()
+        return true
+    }
     var needsSetup = false
     var running: String? = null
         set(v) { if (v != null && field == null) runSince = Motion.now(); field = v; invalidate() }
@@ -644,11 +652,11 @@ class AiPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 val p = pressed
                 pressed = null
                 when {
-                    p == null -> picking = false
-                    p == "provider" -> { picking = !picking; if (picking) pick.reveal() }
+                    picking -> dismissPicker()
+                    p == null -> Unit
+                    p == "provider" -> { picking = true; pick.reveal() }
                     p == "place" -> onButton?.invoke("place")
                     p == "home" -> onButton?.invoke("home")
-                    picking -> picking = false
                     p.startsWith("tab:") -> { group = p.removePrefix("tab:"); resLayout = null; onButton?.invoke("group:$group") }
                     // ✕: the answer goes, the actions come back
                     p == "back" -> { result = ""; diffBase = null; resLayout = null; status = "" }
