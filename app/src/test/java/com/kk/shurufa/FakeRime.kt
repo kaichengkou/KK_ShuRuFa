@@ -28,6 +28,8 @@ object FakeRime {
     )
 
     var input = ""
+        set(value) { field = value; caret = value.length }
+    var caret = 0
     var chosen = ""
     private var committed = ""
     private var gen = 0
@@ -74,10 +76,17 @@ object FakeRime {
 
     fun processKey(code: Int): Boolean {
         when {
-            code in 'a'.code..'z'.code || (code == '\''.code && input.isNotEmpty()) -> { input += code.toChar(); changed(); return true }
+            code in 'a'.code..'z'.code || (code == '\''.code && input.isNotEmpty()) -> {
+                val at = caret
+                input = input.substring(0, at) + code.toChar() + input.substring(at)
+                caret = at + 1
+                changed(); return true
+            }
             code == RimeBridge.XK_BackSpace -> {
-                if (input.isEmpty()) return false
-                input = input.dropLast(1)
+                if (caret == 0) return false
+                val at = caret
+                input = input.removeRange(at - 1, at)
+                caret = at - 1
                 if (input.isEmpty()) chosen = ""
                 changed(); return true
             }
@@ -119,8 +128,8 @@ class ShadowRimeBridge {
     @Implementation fun syncUserData(): Boolean = true
     @Implementation fun learn(input: String, text: String): Boolean { FakeRime.learned += input to text; return true }
     @Implementation fun setInput(input: String): Boolean { FakeRime.input = input; FakeRime.chosen = ""; return true }
-    @Implementation fun caretPos(): Int = FakeRime.input.length
-    @Implementation fun setCaretPos(pos: Int) {}
+    @Implementation fun caretPos(): Int = FakeRime.caret
+    @Implementation fun setCaretPos(pos: Int) { FakeRime.caret = pos.coerceIn(0, FakeRime.input.length) }
     @Implementation fun query(input: String, limit: Int): Array<String> =
         FakeRime.table.filter { it.pinyin == input }.take(limit).map { it.text }.toTypedArray()
     @Implementation fun setContext(text: String) { FakeRime.context = text }
@@ -128,5 +137,6 @@ class ShadowRimeBridge {
     @Implementation fun commitText(): String = FakeRime.takeCommit()
     @Implementation fun preedit(): String = FakeRime.preedit()
     @Implementation fun input(): String = FakeRime.input
-    @Implementation fun cursor(): Int = FakeRime.preedit().toByteArray(Charsets.UTF_8).size
+    @Implementation fun cursor(): Int = FakeRime.preedit()
+        .dropLast(FakeRime.input.length - FakeRime.caret).toByteArray(Charsets.UTF_8).size
 }

@@ -77,18 +77,39 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         private set
     override val query = StringBuilder()
     override var queryCaret = -1
+    private data class QueryEdit(val text: String, val caret: Int)
+    private val queryUndo = ArrayDeque<QueryEdit>()
+
+    override fun resetQueryUndo() = queryUndo.clear()
+
+    private fun rememberQuery() {
+        if (queryUndo.size >= 16) queryUndo.removeFirst()
+        queryUndo.addLast(QueryEdit(query.toString(), queryCaret))
+    }
+
+    override fun typeInQuery(text: String): Boolean {
+        if (sink == null) return false
+        queryType(text)
+        syncBar()
+        return true
+    }
+
     /** Puts [s] into the query where its caret is. */
     private fun queryType(s: String) {
+        if (s.isEmpty()) return
+        rememberQuery()
         val c = if (queryCaret in 0 until query.length) queryCaret else -1
         if (c < 0) query.append(s) else { query.insert(c, s); queryCaret = c + s.length }
     }
     /** Backspace in the query: the character before its caret. */
-    private fun queryBack() {
+    private fun queryBack(): Boolean {
         val c = if (queryCaret in 0..query.length) queryCaret else query.length
-        if (c == 0) return
+        if (c == 0) return false
+        rememberQuery()
         val from = query.offsetByCodePoints(c, -1)
         query.delete(from, c)
         if (queryCaret >= 0) queryCaret = from
+        return true
     }
     override var sink: Sink? = null
         private set
@@ -143,6 +164,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
 
     /** 拼音编辑: the bar shows the typed letters large, with a caret that can be placed precisely. */
     private var pinyinEdit = false
+    private var previewWindowActive = false
     private var predictions: List<String> = emptyList()
     /** 俄语联想's word tables. */
     private val wordTables = WordPredictors(this)
@@ -230,6 +252,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
 
     override fun onDestroy() {
         FrameRate.window = null
+        if (sink != null) dropSink()
+        ai.cancel()
         voice.destroy()
         ai.destroy()
         clipboard.unregister()
@@ -485,12 +509,15 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        if (!restarting && sink != null) dropSink()
+        previewWindowActive = true
         // Rime's session can have been made anew (a backup's sync): its options with it
         applyRimeOptions()
         // a selection already in the field (made before the keyboard came) counts from the start
         editor.onSelection(info.initialSelStart.coerceAtLeast(0), info.initialSelEnd.coerceAtLeast(0))
         tempLang = null
         insertionLanguage = null
+        pinyinEdit = false
         predictions = emptyList()
         editor.reset()
         val cls = info.inputType and InputType.TYPE_MASK_CLASS
@@ -512,7 +539,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         shift = Shift.OFF; autoShift = false
         // 小K's line of the day: the first time the keyboard opens on a plain, empty text field
         greeting = null
-        if (!restarting && panel == Panel.LETTERS && wordsHere && !prefs.incognito && clipboard.pendingChip() == null && kay.greetingDue() &&
+        if (!restarting && panel == Panel.LETTERS && wordsHere && !prefs.incognito && !clipboard.hasPreview() && kay.greetingDue() &&
             editor.textBefore(1).isEmpty() && editor.textAfter(1).isEmpty()) {
             greeting = kay.line(); kay.markGreeted(line = greeting); greetingAt = SystemClock.uptimeMillis()
             SharkLife.greet(greetingAt)
@@ -569,6 +596,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
+        previewWindowActive = false
         // leaving the field: what stayed is learned now
         learning.flush(all = true)
         if (sink != null) dropSink()
@@ -577,15 +605,25 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         greeting = null
         if (RimeEngine.ready) RimeBridge.clearComposition()
         insertionLanguage = null
+        pinyinEdit = false
         zh.reset()
         predictions = emptyList()
         editor.finishComposingText()
         if (built) syncBar()
     }
 
+    override fun onWindowShown() {
+        super.onWindowShown()
+        previewWindowActive = true
+        syncBar()
+    }
+
     /** The keyboard went away without the field finishing (another app came up, the screen went off). */
     override fun onWindowHidden() {
         super.onWindowHidden()
+        previewWindowActive = false
+        clipboard.hidePreview()
+        if (sink == Sink.TRANSLATE) dropSink()
         FrameRate.idle()
         stopBackgroundWork()
         wordTables.saveAll()
@@ -714,9 +752,9 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         if (!built) { panel = p; return }
         if (overlay.sticky) overlay.dismissSticky()
         val from = panel
-        if (p != Panel.LETTERS && sink != null) dropSink()
+        if (p !in QUERY_PANELS && sink != null) dropSink()
         if (from == Panel.VOICE && p != Panel.VOICE) voice.onClosed()
-        if (from == Panel.AI && p != Panel.AI) ai.cancel()
+        if (from == Panel.AI && p != Panel.AI) ai.mute()
         if (p != Panel.LETTERS) greeting = null
         // 选择 ends with the cursor panel: opened again, it starts as 选择, not 选择中
         if (from == Panel.CURSOR && p != Panel.CURSOR) editor.selectMode = false
@@ -805,17 +843,22 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     }
 
     private fun syncBarOnly() {
+        if (sink == Sink.TRANSLATE) {
+            translate.sync(composing)
+            bar.activeTool = toolOf(Sink.TRANSLATE)
+        }
         val mode = BarMode.of(
             BarMode.Inputs(
                 panel = panel, sink = sink, composing = composing, pinyinEdit = pinyinEdit, isZh = isZh,
                 rime = RimeEngine.state, greeting = greeting != null, predictions = predictions.isNotEmpty(),
-                clipPending = clipboard.pendingChip() != null, incognito = prefs.incognito,
+                clipPending = previewWindowActive && clipboard.hasPreview(), incognito = prefs.incognito,
             ),
         )
+        if (mode != BarMode.CLIP) clipboard.hidePreview()
         when (mode) {
             BarMode.MATH -> bar.showMath(prefs.mathFormat, simple = false)
             BarMode.NUM -> bar.showMath(prefs.mathFormat, simple = true)
-            BarMode.TRANSLATE -> { bar.showToolbar(); translate.sync() }
+            BarMode.TRANSLATE -> bar.showToolbar()
             BarMode.GREETING -> greeting?.let { line ->
                 val canAnswer = Llm.resolve(prefs, prefs.quickTarget.ifEmpty { prefs.aiProvider }) != null
                 bar.showGreeting(line, canAnswer)
@@ -830,7 +873,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             }
             BarMode.COMPOSITION -> showComposition()
             BarMode.SUGGESTIONS -> showSuggestions()
-            BarMode.CLIP -> clipboard.chip()?.let { (text, kind) -> bar.showClip(text, kind) }
+            BarMode.CLIP -> clipboard.chip()?.let { bar.showClip(it.text, it.kind, it.copy) }
             BarMode.TOOLBAR -> bar.showToolbar()
         }
     }
@@ -865,7 +908,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         // second, marked AI: the first stays Rime's, which is what space takes
         if (ai != null) bar.showCandidates(pre, cands.take(1) + ai + cands.drop(1), notes.take(1).ifEmpty { listOf("") } + "AI" + notes.drop(1), caret)
         else bar.showCandidates(pre, cands, notes, caret)
-        if (prefs.zhPreeditInline) editor.compose(input)
+        if (prefs.zhPreeditInline && sink == null) editor.compose(input)
     }
 
     /** AI 候选 for this pinyin, after a pause, where it may be asked. */
@@ -1061,7 +1104,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             corrected = null; madeAuto(spaced, out)
             predictions = if (out.any { isCjk(it) }) zhSuggestions(fallback = out) else emptyList()
             predictionLabel = ""
-        } else if (prefs.zhPreeditInline && RimeBridge.input().isEmpty()) {
+        } else if (prefs.zhPreeditInline && sink == null && RimeBridge.input().isEmpty()) {
             // the pinyin went back to nothing (backspace, 上滑清空): its letters go from the field with it
             if (editor.composingInField) editor.compose("")
             editor.finishComposingText()
@@ -1125,6 +1168,10 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     /** 上滑清空: drops the pinyin while composing, otherwise the whole field (undoable). */
     private fun clearAll() {
         if (composing) { RimeBridge.clearComposition(); flushRime(); return }
+        if (sink != null) {
+            if (query.isNotEmpty()) { rememberQuery(); query.setLength(0); queryCaret = -1; syncBar() }
+            return
+        }
         if (!editor.clearAll()) return
         learning.clearedAll()
         predictions = emptyList()
@@ -1133,6 +1180,13 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     }
 
     private fun undo() {
+        if (sink != null) {
+            queryUndo.removeLastOrNull()?.let { edit ->
+                query.setLength(0); query.append(edit.text); queryCaret = edit.caret
+                syncBar()
+            }
+            return
+        }
         learning.undone()
         editor.undo()
         predictions = emptyList()
@@ -1187,12 +1241,13 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         if (panel == Panel.MATH) { numbers.mathOut(output); return }
         val t = output.text
         val isMain = output === key.main
-        if (sink != null && panel == Panel.LETTERS) {
+        if (sink != null) {
             // a query: Chinese letters still go through Rime, whose words then join the query
-            if (isZh && isMain && t.length == 1 && t[0] in 'a'..'z' && rimeKey(t[0].code)) return
+            if (panel == Panel.LETTERS && isZh && isMain && t.length == 1 &&
+                (t[0] in 'a'..'z' || (t == "'" && composing)) && rimeKey(t[0].code)) return
             finishComposing()
-            queryType(if (isMain && key.isLetter && shift.on) t.uppercase() else t)
-            syncBar()
+            typeInQuery(if (isMain && key.isLetter && shift.on) t.uppercase() else t)
+            if (isMain && key.isLetter && shift == Shift.ONCE) { shift = Shift.OFF; autoShift = false; keyboard.invalidate() }
             return
         }
         if (panel == Panel.NUM) { numbers.typed(t); return }
@@ -1300,6 +1355,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
                 syncBar()
             }
             Fn.ENTER -> when {
+                composing && pinyinEdit -> onEditDone()
+                composing && sink == Sink.TRANSLATE -> finishComposing()
                 composing -> rimeKey(RimeBridge.XK_Return)
                 sink == Sink.TRANSLATE -> translate.enter()
                 sink == Sink.EMOJI -> searchResults.firstOrNull()?.let { emoji.type(it) }
@@ -1328,11 +1385,11 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             Fn.SYMBOLS -> {
                 finishComposing()
                 // back to the symbols if they were used a moment ago, otherwise the number keyboard
-                showPanel(if (symbols.recentlyUsed()) Panel.SYMBOLS else numbers.panel())
+                showPanel(if (symbols.recentlyUsed()) Panel.SYMBOLS else if (sink != null) Panel.NUM else numbers.panel())
             }
             Fn.SCI -> { prefs.put(Prefs.NUM_MODE, "sci"); showPanel(Panel.MATH) }
             Fn.SIMPLE -> { prefs.put(Prefs.NUM_MODE, "simple"); showPanel(Panel.NUM) }
-            Fn.NUM -> showPanel(numbers.panel())
+            Fn.NUM -> showPanel(if (sink != null) Panel.NUM else numbers.panel())
             Fn.MORE_SYMBOLS -> showPanel(Panel.SYMBOLS)
             Fn.MATH -> { finishComposing(); showPanel(Panel.MATH) }
             Fn.ABC -> { editor.selectMode = false; showPanel(Panel.LETTERS) }
@@ -1363,7 +1420,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         Fn.SYMBOLS -> listOf(Output("数字", "§num"), Output("符号", "§sym"), Output("学术键盘", "§sci"), Output("文字编辑", "§cursor"), Output("剪贴板", "§clip"))
         Fn.MORE_SYMBOLS -> listOf(Output("全部符号", "§sym"), Output("数学", "§math"))
         Fn.SCI -> listOf(Output("全部符号", "§sym"))
-        Fn.ENTER -> listOf(Output("换行", "§newline"), Output(editor.enterActionName(), "§action"))
+        Fn.ENTER -> listOf(Output("换行", "§newline"), Output(if (sink == Sink.TRANSLATE) translate.enterLabel() else editor.enterActionName(), "§action"))
         Fn.SHIFT -> listOf(Output("大写锁定", "§caps"))
         else -> key.long.map { Output(it.label, "§" + it.text) }
     }
@@ -1382,13 +1439,27 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             t == "§math" || t == "§数学" -> showPanel(Panel.MATH)
             t == "§cursor" -> showPanel(Panel.CURSOR)
             t == "§clip" -> showPanel(Panel.CLIPBOARD)
-            t == "§newline" -> editor.type("\n", pairable = false)
-            t == "§action" -> editor.performEnter()
+            t == "§newline" -> { finishComposing(); if (!typeInQuery("\n")) editor.type("\n", pairable = false) }
+            t == "§action" -> if (sink != null) onFunction(Key(fn = Fn.ENTER)) else editor.performEnter()
             t == "§caps" -> { shift = Shift.LOCKED; keyboard.invalidate() }
         }
     }
 
     override fun onCursorMove(dx: Int, dy: Int) {
+        if (pinyinEdit && composing) {
+            onEditCaret((RimeBridge.caretPos() + dx).coerceIn(0, RimeBridge.input().length))
+            return
+        }
+        if (sink != null) {
+            var at = if (queryCaret >= 0) queryCaret else query.length
+            val before = at
+            repeat(abs(dx)) {
+                if (dx < 0 && at > 0) at = query.offsetByCodePoints(at, -1)
+                if (dx > 0 && at < query.length) at = query.offsetByCodePoints(at, 1)
+            }
+            if (at != before) { queryCaret = at; haptics.play(HapticEvent.CURSOR); syncBar() }
+            return
+        }
         editor.nextKey()
         var moved = false
         repeat(abs(dx)) { moved = editor.caretStep(if (dx < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT) || moved }
@@ -1397,7 +1468,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     }
 
     override fun onCursorMode(active: Boolean) {
-        if (active) { finishComposing(); haptics.play(HapticEvent.GESTURE) }
+        if (active) { if (!pinyinEdit) finishComposing(); haptics.play(HapticEvent.GESTURE) }
     }
 
     override fun onSwitchLanguage(direction: Int): String? {
@@ -1432,7 +1503,11 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     override fun onBackspaceRepeat() {
         editor.nextKey()
         // it buzzes for what it deletes: once the field is empty, a held key goes quiet
-        val deleted = if (composing) { rimeKey(RimeBridge.XK_BackSpace); true } else editor.deleteBackward()
+        val deleted = when {
+            composing -> rimeKey(RimeBridge.XK_BackSpace)
+            sink != null -> queryBack().also { if (it) syncBar() }
+            else -> editor.deleteBackward()
+        }
         if (deleted) haptics.play(HapticEvent.REPEAT)
     }
 
@@ -1464,7 +1539,12 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     private fun backOneLayer(): Boolean {
         if (!built || !isInputViewShown) return false
         if (overlay.sticky) { overlay.dismissSticky(); return true }
-        if (sink == Sink.TRANSLATE && translate.strip.closeLists()) return true
+        if (pinyinEdit && composing) { onEditDone(); return true }
+        if (sink == Sink.TRANSLATE && translate.back()) return true
+        if (sink != null && panel != Panel.LETTERS) {
+            if (panel == Panel.CANDIDATES) toneFilter.reset()
+            showPanel(Panel.LETTERS); return true
+        }
         if (sink != null) { closeSink(); return true }
         if (panel == Panel.VOICE && voice.dismissPicker()) return true
         if (panel == Panel.AI && ai.back()) return true
@@ -1499,9 +1579,10 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             Tool.SETTINGS -> openSettings()
             Tool.TRANSLATE ->
                 if (sink == Sink.TRANSLATE && translate.mode == "translate") closeSink()
+                else if (sink == Sink.TRANSLATE) translate.switchTo("translate")
                 else { translate.nextMode = "translate"; openSink(Sink.TRANSLATE) }
             Tool.AI, Tool.EMOJI, Tool.MIC, Tool.CURSOR, Tool.CLIPBOARD, Tool.SYMBOLS, Tool.QUICK ->
-                if (target != null) { if (sink != null) dropSink(); showPanel(target) }
+                if (target != null) showPanel(target)
         }
     }
 
@@ -1679,6 +1760,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         RimeBridge.clearComposition()
         zh.reset()
         aiCand.clear(); aiShown = false
+        if (typeInQuery(text)) return
         editor.type(pangu(text), pairable = false)
         predictions = zhSuggestions()
         predictionLabel = ""
@@ -1781,8 +1863,10 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
 
     override fun onEditCaret(pos: Int) {
         if (!composing) return
+        if (pos == RimeBridge.caretPos()) return
         RimeBridge.setCaretPos(pos)
         haptics.play(HapticEvent.CURSOR)
+        syncBar()
     }
 
     override fun onEditDone() { pinyinEdit = false; haptics.play(HapticEvent.FUNCTION); syncBar() }
@@ -1829,6 +1913,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         finishComposing()
         val selection = if (sink == Sink.TRANSLATE) editor.selectedText()?.takeIf { it.isNotBlank() } else null
         if (this.sink != null) dropSink()
+        resetQueryUndo()
         query.setLength(0); queryCaret = -1
         query.append(selection ?: initial)
         haptics.play(HapticEvent.FUNCTION)
@@ -1856,7 +1941,9 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         val s = sink ?: return
         sink = null
         if (composing) RimeBridge.clearComposition()
+        pinyinEdit = false
         zh.reset()
+        resetQueryUndo()
         query.setLength(0); queryCaret = -1
         if (s == Sink.TRANSLATE) translate.onClosed()
     }
@@ -1866,6 +1953,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     }
 
     internal companion object {
+        private val QUERY_PANELS = setOf(Panel.LETTERS, Panel.CANDIDATES, Panel.NUM, Panel.SYMBOLS)
         /** The tool panels the back key closes (back to the letters) before it closes the keyboard. */
         val BACK_CLOSES = setOf(Panel.CANDIDATES, Panel.CLIPBOARD, Panel.EMOJI, Panel.AI, Panel.VOICE, Panel.CURSOR, Panel.QUICK)
         /** Candidates fetched for the bar at first: more than fit; the row asks for more as it is scrolled. */

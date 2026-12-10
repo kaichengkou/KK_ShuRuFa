@@ -8,7 +8,7 @@ package com.kk.shurufa.online
  * adjectives, French and Spanish agreement, …) the masculine forms are used.
  */
 object AiWriter {
-    class Action(val id: String, val title: String, val group: String, val instruction: String, val diff: Boolean)
+    data class Action(val id: String, val title: String, val group: String, val instruction: String, val diff: Boolean)
 
     val ACTIONS = listOf(
         Action("polish", "润色", "改写",

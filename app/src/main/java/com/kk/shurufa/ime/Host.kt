@@ -38,6 +38,8 @@ interface Host {
     /** Where in [query] typing goes (-1: at its end). */
     var queryCaret: Int
     val sink: Sink?
+    fun typeInQuery(text: String): Boolean
+    fun resetQueryUndo()
     /** The keyboard's current language is Chinese (Rime). */
     val isZh: Boolean
     val language: String

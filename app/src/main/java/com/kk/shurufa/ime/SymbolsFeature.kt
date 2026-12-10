@@ -95,7 +95,7 @@ class SymbolsFeature(private val host: Host) {
     private fun type(o: Output) {
         host.finishComposing()
         lastUsedAt = SystemClock.uptimeMillis()
-        host.editor.type(o.text)
+        if (!host.typeInQuery(o.text)) host.editor.type(o.text)
         recent.remove(o.text)
         recent.add(0, o.text)
         while (recent.size > 30) recent.removeAt(recent.size - 1)

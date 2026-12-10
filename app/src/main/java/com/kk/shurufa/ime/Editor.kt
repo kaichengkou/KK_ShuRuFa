@@ -209,7 +209,10 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
     }
 
     /** All of the field's text, when the editor shares it. */
-    fun allText(): String? = ic?.getExtractedText(ExtractedTextRequest(), 0)?.text?.toString()
+    fun allText(): String? = ic?.getExtractedText(ExtractedTextRequest(), 0)
+        ?.takeIf { it.startOffset == 0 && it.partialStartOffset < 0 }?.text?.toString()
+
+    fun matchesBefore(text: String): Boolean = raw(text.length) == text
 
     // ---- writing ----
 
@@ -269,30 +272,38 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
         return clean.substring(0, idx) to clean.substring(idx)
     }
 
-    /** Replaces the whole field (or the selection) with [text], undoable. */
-    fun replace(text: String, wholeField: Boolean) { dirty();
-        val ic = ic ?: return
+    /** Replaces the same text that the tool read, keeping replacement as one undo step. */
+    fun replaceMatched(text: String, expected: String, wholeField: Boolean): Boolean {
+        val ic = ic ?: return false
+        val old = if (wholeField) allText() else ic.getSelectedText(0)?.toString()
+        if (old != expected) return false
+        dirty()
         ic.beginBatchEdit()
-        if (wholeField) {
-            val et = ic.getExtractedText(ExtractedTextRequest(), 0)
-            val all = et?.text?.toString().orEmpty()
-            history.push(EditHistory.Op.Clear(all, (et?.startOffset ?: 0) + (et?.selectionEnd ?: 0)))
-            ic.setSelection(0, all.length)
-        }
-        ic.commitText(text, 1)
-        ic.endBatchEdit()
+        try {
+            if (wholeField && !ic.setSelection(0, expected.length)) return false
+            if (!ic.commitText(text, 1)) return false
+        } finally { ic.endBatchEdit() }
+        history.push(EditHistory.Op.Replace(expected, text))
         record(text, TypingStats.Source.AI)
+        return true
     }
 
     /** Puts [text] after the selection (or at the caret), leaving the selection's text alone. */
-    fun insertAfterSelection(text: String) { dirty();
-        val ic = ic ?: return
+    fun insertAfterSelection(text: String): Boolean {
+        val ic = ic ?: return false
+        val selected = ic.getSelectedText(0)
+        val end = if (!selected.isNullOrEmpty()) {
+            selection()?.second ?: (if (!caretStale && hasSelection) maxOf(selStart, selEnd) else return false)
+        } else null
+        dirty()
         ic.beginBatchEdit()
-        selection()?.let { ic.setSelection(it.second, it.second) }
-        ic.commitText(text, 1)
-        ic.endBatchEdit()
+        try {
+            if (end != null && !ic.setSelection(end, end)) return false
+            if (!ic.commitText(text, 1)) return false
+        } finally { ic.endBatchEdit() }
         history.push(EditHistory.Op.Insert(text))
         record(text, TypingStats.Source.AI)
+        return true
     }
 
     /** Shows [text] as composing text (replaced by the next compose or commit). */
@@ -328,22 +339,28 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
     }
 
     /** Deletes [before] characters, then types [text]: one step for undo. */
-    fun replaceBefore(before: Int, text: String) { dirty();
-        val ic = ic ?: return
+    fun replaceBefore(before: Int, text: String, source: TypingStats.Source = TypingStats.Source.TYPED, expected: String? = null): Boolean {
+        val ic = ic ?: return false
         val old = raw(before)
+        if (expected != null && (old != expected || !ic.getSelectedText(0).isNullOrEmpty())) return false
+        dirty()
         ic.beginBatchEdit()
         // where a plain delete does not reach the page (Samsung Notes), the characters are selected and replaced
         val et = if (app in stubborn) ic.getExtractedText(ExtractedTextRequest(), 0) else null
-        if (et != null) {
-            val end = et.startOffset + maxOf(et.selectionStart, et.selectionEnd)
-            ic.setSelection(end - old.length, end)
-        } else ic.deleteSurroundingText(before, 0)
-        ic.commitText(text, 1)
-        ic.endBatchEdit()
+        try {
+            val ready = if (et != null) {
+                val end = et.startOffset + maxOf(et.selectionStart, et.selectionEnd)
+                ic.setSelection(end - old.length, end)
+            } else ic.deleteSurroundingText(before, 0)
+            if (!ready && expected != null) return false
+            if (!ic.commitText(text, 1) && expected != null) return false
+        } finally { ic.endBatchEdit() }
         history.push(EditHistory.Op.Replace(old, text))
         // what it adds (the rest of a word picked from the suggestions) is counted; a word
         // corrected in place was counted as it was typed
-        if (text.length > old.length) record(text.substring(old.length), TypingStats.Source.TYPED, words = false)
+        if (source != TypingStats.Source.TYPED) record(text, source)
+        else if (text.length > old.length) record(text.substring(old.length), source, words = false)
+        return true
     }
 
     /**

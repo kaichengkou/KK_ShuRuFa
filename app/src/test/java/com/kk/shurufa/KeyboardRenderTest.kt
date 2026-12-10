@@ -321,6 +321,9 @@ class KeyboardRenderTest {
         kb.setRows(repo.keyboard("zh").rows, math = false); layoutRoot(); shot("zh_predictions")
         bar.showClip("https://github.com/kaichengkou/KK_ShuRuFa", "链接")
         layoutRoot(); shot("zh_clip_chip")
+        bar.showClip("来自剪贴板的长文🙂".repeat(15_000), "")
+        layoutRoot(); shot("zh_clip_long")
+        assertTrue(spoken(bar).first().length < 110)
     }
 
     /**

@@ -61,6 +61,7 @@ class NumbersFeature(private val host: Host, private val bar: () -> CandidateBar
 
     private fun onOp(op: String) {
         host.finishComposing()
+        if (host.typeInQuery(op)) return
         host.editor.type(op, pairable = op == "(")
         if (op == "=") showCalcResult() else bar().showResult(null)
         showMoneyChip()
@@ -75,7 +76,7 @@ class NumbersFeature(private val host: Host, private val bar: () -> CandidateBar
     /** 大写金额: after a number on the number pad, a chip offers it written out (壹佰贰拾叁元整). */
     fun showMoneyChip() {
         // a phone number, a card's digits, a code: no 大写金额 for those
-        if (fieldOps != null) { bar().showMoney(null); return }
+        if (fieldOps != null || host.sink != null) { bar().showMoney(null); return }
         val num = Regex("(\\d{1,16}(?:\\.\\d{1,2})?)$").find(host.editor.textBefore(24))?.value
         val before = host.editor.textBefore(26).dropLast(num?.length ?: 0)
         // not the digits of a longer expression's result or a date

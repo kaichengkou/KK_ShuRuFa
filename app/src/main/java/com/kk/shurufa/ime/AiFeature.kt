@@ -26,7 +26,9 @@ class AiFeature(private val host: Host, private val kay: Kay) {
     private lateinit var home: KayHome
     private lateinit var panel: AiPanel
     /** Each run has a number; answers of older runs are dropped. */
-    @Volatile private var run = 0
+    @Volatile private var rewriteRun = 0
+    @Volatile private var chatRun = 0
+    private var rewriteBusy = false
     /** 小K reading its answers out or saying them as 咿呀 (设置 › 小K的声音), only when asked (the speaker key). */
     private val reader by lazy { KayVoice(host.context).also { hook(it) } }
     private val babbler by lazy { KayBabble(host.context, prefs).also { hook(it) } }
@@ -178,17 +180,19 @@ class AiFeature(private val host: Host, private val kay: Kay) {
     /** Rewrites [src] the way [a] says; [onText] as it streams, [onDone] at the end (on the main thread). */
     fun rewrite(a: AiWriter.Action, src: String, onText: (String) -> Unit, onDone: (Result<String>) -> Unit) {
         val t = target() ?: return onDone(Result.failure(IllegalStateException("先在设置里添加 AI 服务")))
-        val id = ++run
+        val id = ++rewriteRun
+        rewriteBusy = true
         SharkLife.thinking = true
         Background.ask {
             com.kk.shurufa.online.AiBudget.asked(prefs)
             val r = runCatching {
                 Llm.completeTarget(prefs, t, AiWriter.SYSTEM, AiWriter.prompt(a, src),
-                    onText = { s -> handler.post { if (id == run) onText(s) } }, cancelled = { id != run })
+                    onText = { s -> handler.post { if (id == rewriteRun) onText(s) } }, cancelled = { id != rewriteRun })
             }
             handler.post {
-                if (id != run) return@post
-                SharkLife.thinking = false
+                if (id != rewriteRun) return@post
+                rewriteBusy = false
+                SharkLife.thinking = chatBusy
                 onDone(r)
                 host.haptics.play(HapticEvent.GESTURE)
             }
@@ -203,6 +207,8 @@ class AiFeature(private val host: Host, private val kay: Kay) {
 
     /** 小K's latest answer in the conversation. */
     fun lastAnswer(): String = kay.talk.lastOrNull { !it.mine }?.text.orEmpty()
+
+    fun chatAnswer(): String = if (chatBusy) pendingAnswer else lastAnswer()
 
     /** 一言: today's line comes back into the conversation (once, at the bottom). */
     fun recallLine() {
@@ -226,7 +232,7 @@ class AiFeature(private val host: Host, private val kay: Kay) {
             syncChat(); return onDone(Result.success(lastAnswer()))
         }
         hush()
-        val id = ++run
+        val id = ++chatRun
         pendingSaid = said; pendingAnswer = ""
         chatBusy = true; panel.running = CHAT; panel.status = ""
         SharkLife.thinking = true
@@ -236,16 +242,16 @@ class AiFeature(private val host: Host, private val kay: Kay) {
             com.kk.shurufa.online.AiBudget.asked(prefs)
             val r = runCatching {
                 Llm.completeTarget(prefs, t, kay.chatSystem(), kay.chatUser(said),
-                    onText = { s -> handler.post { if (id == run) { pendingAnswer = s.trim(); syncChat(); onText(pendingAnswer) } } },
-                    cancelled = { id != run }, search = true)
+                    onText = { s -> handler.post { if (id == chatRun) { pendingAnswer = s.trim(); syncChat(); onText(pendingAnswer) } } },
+                    cancelled = { id != chatRun }, search = true)
             }
             handler.post {
-                if (id != run) return@post
+                if (id != chatRun) return@post
                 chatBusy = false; panel.running = null
-                SharkLife.thinking = false
+                SharkLife.thinking = rewriteBusy
                 pendingSaid = ""; pendingAnswer = ""
                 val out = r.map { kay.heard(said, it) }
-                out.onFailure { kay.talk += Kay.Turn(true, said); panel.status = it.said("没连上") }
+                out.onFailure { panel.status = it.said("没连上") }
                 syncChat()
                 onDone(out)
                 host.haptics.play(HapticEvent.GESTURE)
@@ -297,14 +303,21 @@ class AiFeature(private val host: Host, private val kay: Kay) {
 
     fun destroy() = made.forEach { it.destroy() }
 
+    fun cancelRewrite() {
+        rewriteRun++
+        rewriteBusy = false
+        SharkLife.thinking = chatBusy
+    }
+
     /** Leaving stops a run that is still streaming; what was said stays in the conversation. */
     fun cancel() {
         hush()
-        run++
-        SharkLife.thinking = false
+        chatRun++
         if (pendingSaid.isNotEmpty()) { kay.talk += Kay.Turn(true, pendingSaid); pendingSaid = ""; pendingAnswer = "" }
         chatBusy = false
+        cancelRewrite()
         if (::panel.isInitialized) panel.running = null
+        syncChat()
     }
 
     private companion object { const val CHAT = "聊天" }

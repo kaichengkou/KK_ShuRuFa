@@ -1,5 +1,8 @@
 package com.kk.shurufa
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.os.Looper
 import android.text.Editable
 import android.text.InputType
@@ -10,13 +13,20 @@ import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import androidx.test.core.app.ApplicationProvider
 import com.kk.shurufa.ime.KkImeService
+import com.kk.shurufa.ime.AiFeature
+import com.kk.shurufa.ime.ClipboardFeature
 import com.kk.shurufa.ime.Panel
+import com.kk.shurufa.ime.Sink
+import com.kk.shurufa.ime.TranslateFeature
 import com.kk.shurufa.ime.ZhComposer
 import com.kk.shurufa.keyboard.Fn
 import com.kk.shurufa.keyboard.Key
 import com.kk.shurufa.keyboard.Output
+import com.kk.shurufa.online.TranslateService
+import com.kk.shurufa.online.AiWriter
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -25,6 +35,8 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 import java.io.File
 import java.time.Duration
 
@@ -89,6 +101,9 @@ class TypingPathTest {
 
     private val text get() = field.text.toString()
 
+    private fun translation() = KkImeService::class.java.getDeclaredField("translate")
+        .apply { isAccessible = true }.get(ime) as TranslateFeature
+
     /** Puts [s] in the field with the caret after it, as if the person had typed it before. */
     private fun fieldHas(s: String) {
         field.text.clear(); field.text.append(s); Selection.setSelection(field.text, s.length)
@@ -126,6 +141,29 @@ class TypingPathTest {
         ime.onCandidate(1); idle()
         assertEquals("拟好", text)
         assertEquals("", FakeRime.input)
+    }
+
+    @Test fun tappingPinyinEditsTheRawLettersAndEnterReturnsToCandidates() {
+        type("nihap")
+        ime.onPreeditTap(4)
+        assertEquals(4, FakeRime.caret)
+        ime.onEditCaret(5)
+        back()
+        type("o")
+        assertEquals("nihao", FakeRime.input)
+        type("\n")
+        assertEquals("", text)
+        assertEquals("nihao", FakeRime.input)
+        ime.onCandidate(0)
+        assertEquals("你好", text)
+    }
+
+    @Test fun aConvertedPrefixAndSyllableSeparatorsMapToRawPositions() {
+        val composer = ZhComposer(ctx, Prefs(ctx))
+        assertEquals(5, composer.inputPosition("你好 shi jie", "nihaoshijie", 2))
+        assertEquals(7, composer.inputPosition("你好 shi jie", "nihaoshijie", 5))
+        assertEquals(3, composer.inputPosition("xi an", "xi'an", 3))
+        assertEquals(setOf(5, 8), composer.gaps("nihaoshijie", "你好 shi jie"))
     }
 
     @Test fun zhPartialPickLeavesTheRestComposing() {
@@ -315,6 +353,144 @@ class TypingPathTest {
         assertEquals("Сегодня ", text)
     }
 
+    @Test fun clipboardPreviewHasTwoAppearancesAndExpiresWithoutAnotherKey() {
+        val clipboard = KkImeService::class.java.getDeclaredField("clipboard")
+            .apply { isAccessible = true }.get(ime) as ClipboardFeature
+        val manager = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        Prefs(ctx).put(Prefs.CLIP_SUGGEST, true)
+        // Clear the startup greeting so the preview actually occupies the bar on the first copy.
+        ime.onTool(Tool.QUICK); ime.onTool(Tool.QUICK)
+        val long = "这是一段很长的剪贴板文本🙂".repeat(10_000)
+        manager.setPrimaryClip(ClipData.newPlainText("text", long))
+        idle()
+        val first = clipboard.chip()!!
+        assertTrue(first.text.length <= 97 && first.text.endsWith("…"))
+        ime.syncBar(); ime.syncBar()
+        assertEquals(first, clipboard.chip())
+        ime.onTool(Tool.QUICK); ime.onTool(Tool.QUICK)
+        assertEquals(first, clipboard.chip())
+        ime.onTool(Tool.QUICK); ime.onTool(Tool.QUICK)
+        assertNull(clipboard.chip())
+
+        manager.setPrimaryClip(ClipData.newPlainText("text", "验证码 482913"))
+        idle()
+        assertEquals("482913", clipboard.chip()?.text)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5))
+        assertNull(clipboard.chip())
+    }
+
+    @Test
+    @Config(shadows = [ShadowTranslateService::class], instrumentedPackages = ["com.kk.shurufa.online"])
+    fun translationDiscardsOldLanguageResultsAndDoesNotCarryOverEnter() {
+        ShadowTranslateService.calls.clear()
+        lang("en")
+        ime.openSink(Sink.TRANSLATE, "Hello")
+        val strip = translation().strip
+        type("\n\n")
+        val first = ShadowTranslateService.calls.single()
+        assertEquals("Hello", first.text)
+        strip.onPick?.invoke("opt", "to:fr")
+        first.done(Result.success("旧译文"))
+        assertEquals("", strip.result)
+        assertEquals("", text)
+
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(800))
+        val second = ShadowTranslateService.calls.last()
+        assertEquals("fr", second.target)
+        second.done(Result.success("Bonjour"))
+        assertEquals("Bonjour", strip.result)
+        assertEquals("", text)
+        assertEquals(Sink.TRANSLATE, ime.sink)
+        strip.onButton?.invoke("commit")
+        assertEquals("Bonjour", text)
+        assertNull(ime.sink)
+    }
+
+    @Test
+    @Config(shadows = [ShadowTranslateService::class], instrumentedPackages = ["com.kk.shurufa.online"])
+    fun translationKeepsTheResultWhenTheOriginalSelectionMoves() {
+        ShadowTranslateService.calls.clear()
+        fieldHas("Hello there")
+        Selection.setSelection(field.text, 0, 5)
+        ime.onUpdateSelection(11, 11, 0, 5, -1, -1)
+        ime.openSink(Sink.TRANSLATE)
+        val strip = translation().strip
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(800))
+        ShadowTranslateService.calls.single().done(Result.success("Bonjour"))
+        assertEquals("替换", strip.action?.second)
+        Selection.setSelection(field.text, 6, 11)
+        ime.onUpdateSelection(0, 5, 6, 11, -1, -1)
+        strip.onButton?.invoke("commit")
+        assertEquals("Hello there", text)
+        assertEquals("Bonjour", strip.result)
+        assertEquals("上屏", strip.action?.second)
+    }
+
+    @Test
+    @Config(shadows = [ShadowToolAi::class], instrumentedPackages = ["com.kk.shurufa.ime"])
+    fun changingRewriteTextRejectsTheOldCompletionAndEnterDoesNotDuplicateTheRequest() {
+        ShadowToolAi.calls.clear()
+        Prefs(ctx).apply { put(Prefs.AUTO_CAP, false); put(Prefs.AI_KEY, "local-test-fixture") }
+        lang("en")
+        ime.openStrip("rewrite")
+        type("brief\n\n")
+        val strip = translation().strip
+        val first = ShadowToolAi.calls.single()
+        type("er")
+        first.done(Result.success("旧改写"))
+        assertEquals("", strip.result)
+        type("\n")
+        val second = ShadowToolAi.calls.last()
+        assertEquals("briefer", second.source)
+        second.done(Result.success("新的改写结果"))
+        assertEquals("新的改写结果", strip.result)
+        assertEquals("", text)
+        strip.onButton?.invoke("apply")
+        assertEquals("新的改写结果", text)
+    }
+
+    @Test fun chatKeepsUnsentTextAndRestoresTheRewriteDraftWhenSwitchingModes() {
+        Prefs(ctx).put(Prefs.AUTO_CAP, false)
+        lang("en")
+        ime.openStrip("rewrite")
+        type("draft")
+        val strip = translation().strip
+        strip.onPick?.invoke("opt", "custom")
+        type("briefer")
+        strip.onPick?.invoke("mode", "mode:chat")
+        assertEquals("", ime.query.toString())
+        type("hello\n")
+        assertEquals("hello", ime.query.toString())
+        strip.onPick?.invoke("mode", "mode:rewrite")
+        assertEquals("draft", ime.query.toString())
+        strip.onPick?.invoke("mode", "mode:chat")
+        assertEquals("hello", ime.query.toString())
+        assertEquals("", text)
+    }
+
+    @Test fun toolDraftKeepsChineseCandidatesAndEditingOutOfTheAppField() {
+        Prefs(ctx).put(Prefs.ZH_PREEDIT_INLINE, true)
+        fieldHas("原文")
+        ime.openStrip("rewrite")
+        type("nihao")
+        assertEquals("原文", text)
+        ime.onExpand()
+        assertEquals(Panel.CANDIDATES, ime.panel)
+        assertEquals(Sink.TRANSLATE, ime.sink)
+        ime.onCandidate(0)
+        assertEquals("你好", ime.query.toString())
+        assertEquals(Panel.LETTERS, ime.panel)
+        ime.onFunction(Key(fn = Fn.NUM))
+        type("12")
+        ime.onBackspaceRepeat()
+        assertEquals("你好1", ime.query.toString())
+        ime.onBackspaceGesture(com.kk.shurufa.keyboard.BackspaceSwipe.CLEAR)
+        assertEquals("", ime.query.toString())
+        ime.onBackspaceGesture(com.kk.shurufa.keyboard.BackspaceSwipe.UNDO)
+        assertEquals("你好1", ime.query.toString())
+        assertEquals("原文", text)
+    }
+
     // ---- across languages ---------------------------------------------------------------------
 
     @Test fun mixedSentenceAcrossTheThreeLanguages() {
@@ -328,4 +504,27 @@ class TypingPathTest {
         assertEquals("中文 да ok你好", text)
         assertEquals("", FakeRime.input)
     }
+}
+
+/** Supplies late completions even after cancellation to check the tool's UI guards. */
+@Implements(TranslateService::class)
+class ShadowTranslateService {
+    data class Call(val text: String, val target: String, val done: (Result<String>) -> Unit)
+
+    @Implementation fun translate(text: String, from: String, to: String,
+        onPartial: (String) -> Unit, done: (Result<String>) -> Unit) {
+        calls += Call(text, to, done)
+    }
+
+    companion object { val calls = mutableListOf<Call>() }
+}
+
+@Implements(AiFeature::class)
+class ShadowToolAi {
+    data class Call(val source: String, val done: (Result<String>) -> Unit)
+    @Implementation fun rewrite(action: AiWriter.Action, source: String,
+        onText: (String) -> Unit, done: (Result<String>) -> Unit) {
+        calls += Call(source, done)
+    }
+    companion object { val calls = mutableListOf<Call>() }
 }

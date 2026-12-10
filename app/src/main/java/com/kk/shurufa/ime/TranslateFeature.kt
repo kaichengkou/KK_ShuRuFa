@@ -35,9 +35,16 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
 
     private var to = "en"
     private var from = "auto"
-    private var fromSelection = false
+    private enum class Source { SELECTION, FIELD, BEFORE_CARET }
+    private data class Origin(val text: String, val source: Source, val range: Pair<Int, Int>?)
+    private var origin: Origin? = null
+    private val fromSelection get() = origin?.source == Source.SELECTION
     private var result = ""
-    private var resultFor = ""
+    private var chatSession = 0
+    private var composingSource = false
+    private data class Draft(val text: String, val caret: Int = -1, val origin: Origin? = null)
+    private var workDraft = Draft("")
+    private var chatDraft = Draft("")
 
     lateinit var strip: TranslateStrip
         private set
@@ -52,19 +59,17 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
             onClear = { clear() }
             onCaret = { off -> host.queryCaret = if (off >= host.query.length) -1 else off; sync() }
             onInsert = {
-                val (t, field) = insertable()
+                val (t, original) = insertable()
                 if (t.isNotEmpty()) {
-                    // taken from the field: the answer will replace it there
-                    fromField = field
+                    host.resetQueryUndo()
+                    origin = original
                     host.queryCaret = -1; host.query.setLength(0); host.query.append(t); sync()
                 }
             }
             onSwap = {
-                val src = if (from == "auto") TranslateService.guess(host.query.toString()) else from
+                val src = sourceLanguage(host.query.toString())
                 from = to; to = src
-                // the previous result becomes the text to translate back
-                if (result.isNotEmpty() && !fromSelection) { host.queryCaret = -1; host.query.setLength(0); host.query.append(result) }
-                resultFor = ""; sync()
+                sync()
             }
             onPick = { which, value -> if (which == "engine") pickEngine(value) else pickMenu(value) }
             onEngine = {
@@ -80,14 +85,19 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
     fun onOpened(selection: String?) {
         mode = nextMode
         nextMode = "translate"
+        chatSession++
+        composingSource = false
+        workDraft = Draft("")
+        chatDraft = Draft("")
         // what is said to 小K starts empty
         val selection = if (mode == "chat") { host.queryCaret = -1; host.query.setLength(0); null } else selection
         to = prefs.translateTarget
         from = "auto"
-        fromSelection = selection != null
-        fromField = ""
+        origin = selection?.let { Origin(it, Source.SELECTION, host.editor.selection()) }
         custom = false
-        result = ""; resultFor = ""; rewriteBase = null; answer = ""; status = ""
+        resetTranslation()
+        resetRewrite()
+        result = ""; status = ""
         // each time it opens it starts empty: what is in the field (or was copied) is a tap away, 一键插入
         strip.visibility = View.VISIBLE
         if (Motion.on(prefs)) {
@@ -101,12 +111,10 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
     }
 
     fun onClosed() {
-        commitWhenReady = false
-        service.cancel()
+        chatSession++
+        resetTranslation()
         // a rewrite stops with its strip; 小K goes on answering (the conversation keeps it)
-        if (mode == "rewrite") ai.cancel()
-        rewriting = false
-        handler.removeCallbacks(run); handler.removeCallbacks(rewriteRun); rewriteFor = ""
+        resetRewrite()
         if (!::strip.isInitialized || strip.visibility != View.VISIBLE) return
         strip.closeLists()
         if (Motion.on(prefs)) {
@@ -119,28 +127,49 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
 
     /** ✕ in the text line: the text, the answer and where they came from go; the strip stays open. */
     private fun clear() {
-        service.cancel(); ai.cancel(); handler.removeCallbacks(run); handler.removeCallbacks(rewriteRun)
         if (custom) { leaveSay(); sync(); host.syncBar(); return }
+        resetTranslation()
+        resetRewrite()
+        host.resetQueryUndo()
         host.queryCaret = -1; host.query.setLength(0)
-        result = ""; resultFor = ""; answer = ""; status = ""; rewriteBase = null; rewriteFor = ""; failedFor = ""
-        fromField = ""; fromSelection = false; rewriting = false
-        if (custom) custom = false
-        strip.result = ""; strip.status = ""; strip.busy = false
+        result = ""; status = ""
+        origin = null
         host.haptics.play(HapticEvent.OPTION)
         sync(); host.syncBar()
     }
 
     /** Another way, from the strip's list: the text stays, the answer goes. */
-    private fun switchTo(m: String) {
+    fun switchTo(m: String) {
         if (m == mode) return
-        service.cancel(); ai.cancel(); handler.removeCallbacks(run); handler.removeCallbacks(rewriteRun)
-        mode = m; custom = false; rewriting = false; rewriteFor = ""
-        result = ""; resultFor = ""; answer = ""; status = ""; rewriteBase = null
-        if (m == "chat") { host.queryCaret = -1; host.query.setLength(0); fromField = "" }
+        host.finishComposing()
+        if (custom) leaveSay()
+        val draft = Draft(host.query.toString(), host.queryCaret, origin)
+        val next = when {
+            mode == "chat" -> { chatDraft = draft; workDraft }
+            m == "chat" -> { workDraft = draft; chatDraft }
+            else -> draft
+        }
+        resetTranslation()
+        resetRewrite()
+        host.resetQueryUndo()
+        chatSession++
+        mode = m
+        result = ""; status = ""
+        origin = next.origin
+        host.queryCaret = next.caret
+        host.query.setLength(0); host.query.append(next.text)
         strip.switched()
         host.haptics.play(HapticEvent.OPTION)
         sync()
         host.syncBar()
+    }
+
+    fun back(): Boolean {
+        if (strip.closeLists()) return true
+        if (!custom) return false
+        leaveSay()
+        host.syncBar()
+        return true
     }
 
     // ---- the two lists at the top left: what it does, and how ----
@@ -160,36 +189,36 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
     private fun pickMenu(id: String) {
         when {
             id.startsWith("mode:") -> switchTo(id.removePrefix("mode:"))
-            id.startsWith("to:") -> { to = id.removePrefix("to:"); prefs.put(Prefs.TRANSLATE_TARGET, to); resultFor = ""; sync() }
-            id.startsWith("from:") -> { from = id.removePrefix("from:"); resultFor = ""; sync() }
+            id.startsWith("to:") -> { to = id.removePrefix("to:"); prefs.put(Prefs.TRANSLATE_TARGET, to); sync() }
+            id.startsWith("from:") -> { from = id.removePrefix("from:"); sync() }
             id.startsWith("act:") -> {
                 prefs.put(Prefs.KAY_REWRITE, id.removePrefix("act:"))
                 if (custom) leaveSay()
-                host.haptics.play(HapticEvent.OPTION); rewriteFor = ""; sync()
+                host.haptics.play(HapticEvent.OPTION); sync()
             }
             id == "custom" -> { enterSay(); sync(); host.syncBar() }
             id.startsWith("ins:") -> {
                 prefs.put(Prefs.KAY_REWRITE, id)
                 if (custom) leaveSay()
-                host.haptics.play(HapticEvent.OPTION); rewriteFor = ""; sync()
+                host.haptics.play(HapticEvent.OPTION); sync()
             }
             id.startsWith("del:ins:") -> {
                 // ✕ on one of 我的: it is gone; the strip goes back to the first rewrite if it was the one in use
                 val said = id.removePrefix("del:ins:")
                 prefs.put(Prefs.KAY_CUSTOM_ACTIONS, prefs.kayCustomActions.filter { it != said }.joinToString("\n"))
-                if (prefs.kayRewrite == "ins:$said") { prefs.put(Prefs.KAY_REWRITE, AiWriter.base(prefs.kayBaseActions).firstOrNull()?.id ?: "polish"); rewriteFor = "" }
+                if (prefs.kayRewrite == "ins:$said") prefs.put(Prefs.KAY_REWRITE, AiWriter.base(prefs.kayBaseActions).firstOrNull()?.id ?: "polish")
                 host.haptics.play(HapticEvent.OPTION); sync()
             }
-            id == "line" -> { ai.recallLine(); answer = ai.lastAnswer(); sync() }
+            id == "line" -> { ai.recallLine(); status = ""; sync() }
             id == "copy" -> button("copy")
             id == "all" -> ai.showConversation()
-            id == "clear" -> { ai.forget(); answer = ""; sync() }
+            id == "clear" -> { ai.forget(); status = ""; sync() }
         }
     }
 
     private fun pickEngine(value: String) {
         if (mode == "translate") prefs.put(Prefs.TRANSLATE_ENGINE, value) else prefs.put(Prefs.AI_PROVIDER, value)
-        resultFor = ""; sync()
+        sync()
     }
 
     // ---- what the strip shows ----
@@ -201,10 +230,14 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
      */
     private var custom = false
     private var customText = ""
+    private var customCaret = -1
 
     private fun enterSay() {
         if (custom) return
         customText = host.query.toString()
+        customCaret = host.queryCaret
+        resetRewrite()
+        host.resetQueryUndo()
         custom = true; status = ""
         host.queryCaret = -1; host.query.setLength(0)
     }
@@ -212,8 +245,9 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
     /** Back to the text, as it was. */
     private fun leaveSay() {
         custom = false
-        host.queryCaret = -1; host.query.setLength(0); host.query.append(customText)
-        result = ""; rewriteFor = ""
+        host.resetQueryUndo()
+        host.queryCaret = customCaret; host.query.setLength(0); host.query.append(customText)
+        resetRewrite()
     }
 
     /** ↵ on a new way: it is the way from now on, and is kept. */
@@ -229,9 +263,7 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
     }
 
     private var rewriteBase: String? = null
-    private var answer = ""
     private var status = ""
-    private var rewriting = false
 
     private fun rewriteAction(): AiWriter.Action {
         val id = prefs.kayRewrite
@@ -241,8 +273,10 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
     }
 
     /** Updates the strip; a changed text is translated after a short pause in typing. */
-    fun sync() {
+    fun sync(composing: Boolean = composingSource) {
         if (host.sink != Sink.TRANSLATE) return
+        composingSource = composing
+        if (composing) commitWhenReady = null
         val q = host.query.toString()
         val st = strip
         st.mode = mode
@@ -252,9 +286,8 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
         val aiTarget = Llm.resolve(prefs, prefs.aiProvider)
         when (mode) {
             "translate" -> {
-                val src = if (from == "auto") TranslateService.guess(q) else from
-                if (src == to) to = if (src == "zh") "en" else "zh"
-                val fromName = if (from == "auto") (if (q.isBlank()) "自动" else TranslateService.name(src)) else TranslateService.name(from)
+                val src = sourceLanguage(q)
+                val fromName = if (from == "auto" && q.isBlank()) "自动" else TranslateService.name(src)
                 st.modeLabel = "翻译"
                 st.optLabel = "$fromName → ${TranslateService.name(to)}"
                 st.showSwap = true
@@ -263,19 +296,16 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
                 st.engine = service.engine
                 st.engines = listOf(PickList.Item("mlkit", "离线翻译", "ML Kit")) + aiItems(prefs, Llm.targets(prefs))
                 st.placeholder = "输入要翻译的文字"; st.resultHint = "译文会显示在这里"; st.busyText = "翻译中…"
-                st.source = q; st.sourceIsSelection = fromSelection; st.sourceTag = ""
-                if (q.isEmpty()) fromField = ""
+                st.source = q; st.sourceTag = ""
+                if (q.isEmpty()) origin = null
                 st.insertable = if (q.isEmpty() && !fromSelection) insertable().first else ""
-                val fresh = resultFor == q
-                st.action = if (result.isNotEmpty() && fresh) "commit" to (if (fromSelection || fromField.isNotEmpty()) "替换" else "上屏") else null
-                if (!fresh) { st.result = ""; st.busy = q.isNotBlank() }
-                if (q.isBlank()) st.status = ""
-                if (!fresh && q.isNotBlank()) {
-                    handler.removeCallbacks(run)
-                    val cached = cache[key(q)]
-                    if (cached != null) { resultFor = q; result = cached; st.result = cached; st.busy = false; st.status = ""; st.action = "commit" to (if (fromSelection || fromField.isNotEmpty()) "替换" else "上屏") }
-                    else handler.postDelayed(run, delayFor(q))
-                }
+                val request = translationKey(q)
+                syncTranslation(request)
+                val fresh = request != null && translationFor == request
+                st.result = if (fresh) result else translationPartial
+                st.busy = request != null && !fresh
+                st.status = status
+                st.action = if (fresh && result.isNotEmpty() && !composing) "commit" to destinationLabel() else null
             }
             "rewrite" -> {
                 val a = rewriteAction()
@@ -284,7 +314,6 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
                 st.showSwap = false
                 st.optCurrent = if (custom) "custom" else if (prefs.kayRewrite.startsWith("ins:")) prefs.kayRewrite else "act:${a.id}"
                 aiHeader(st, aiTarget)
-                st.sourceIsSelection = fromSelection && !custom
                 st.source = q
                 if (custom) {
                     st.placeholder = "说一句新的改法，比如「语气软一点」"
@@ -301,23 +330,17 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
                     else -> "改好的文字会显示在这里"
                 }
                 // like 翻译: the text as it is now is rewritten once typing pauses
-                val k = rewriteKey(q)
-                val fresh = rewriteFor == k && !rewriting
-                // (a text that failed is not asked again until it changes, or ↵ asks)
-                if (!custom && aiTarget != null && q.isNotBlank() && rewriteFor != k && failedFor != k) {
-                    val cached = rewriteCache[k]
-                    handler.removeCallbacks(rewriteRun)
-                    if (cached != null) { rewriteFor = k; result = cached; rewriteBase = q; status = "" }
-                    else { result = ""; status = ""; handler.postDelayed(rewriteRun, if (q == fromField) 150L else prefs.translatePauseMs.toLong()) }
-                }
-                if (q.isBlank() && !custom) { result = ""; status = "" }
-                st.result = if (!custom && rewriteFor == k) result else ""
-                st.busy = rewriting || (!custom && q.isNotBlank() && aiTarget != null && rewriteFor != k && failedFor != k)
+                if (q.isEmpty() && !custom) origin = null
+                val request = rewriteKey(q, aiTarget)
+                syncRewrite(request)
+                val fresh = request != null && rewriteFor == request
+                st.result = if (fresh) result else rewritePartial
+                st.busy = request != null && !fresh
                 st.status = status
                 st.action = when {
                     aiTarget == null -> "setup" to "去设置"
                     custom -> null
-                    result.isNotEmpty() && fresh && !rewriting -> "apply" to if (fromSelection || fromField.isNotEmpty()) "替换" else "上屏"
+                    result.isNotEmpty() && fresh && !composing -> "apply" to destinationLabel()
                     else -> null
                 }
             }
@@ -327,11 +350,12 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
                 st.showSwap = false
                 st.optCurrent = ""
                 aiHeader(st, aiTarget)
-                st.source = q; st.sourceIsSelection = false; st.sourceTag = ""; st.insertable = ""
+                st.source = q; st.sourceTag = ""; st.insertable = ""
                 st.placeholder = "跟${ai.kayName}说点什么，回车发出"
                 st.busyText = "${ai.kayName}在想…"
                 st.resultHint = if (aiTarget == null) "先在设置里添加 AI 服务" else "${ai.kayName}的回答会显示在这里"
-                st.result = answer; st.busy = ai.chatBusy && answer.isEmpty(); st.status = status
+                val answer = ai.chatAnswer().takeIf { status.isEmpty() }.orEmpty()
+                st.result = answer; st.busy = ai.chatBusy; st.status = status
                 st.action = when {
                     aiTarget == null -> "setup" to "去设置"
                     answer.isNotEmpty() && !ai.chatBusy -> "insert" to "插入"
@@ -349,27 +373,35 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
     }
 
     /** ↵: what the strip is for. */
+    fun enterLabel(): String = when (mode) {
+        "chat" -> "发送给小K"
+        "rewrite" -> if (custom) "确定改法" else "改写或上屏"
+        else -> "译文上屏"
+    }
+
     fun enter() = when (mode) {
         "translate" -> commit()
-        "rewrite" -> if (custom) confirmSay()
-            else if (result.isEmpty() && !rewriting) { failedFor = ""; handler.removeCallbacks(rewriteRun); rewrite() }
-            else if (result.isNotEmpty() && !rewriting && rewriteFor == rewriteKey(host.query.toString())) button("apply")
-            else { handler.removeCallbacks(rewriteRun); rewrite() }
+        "rewrite" -> if (custom) confirmSay() else applyOrAsk()
         else -> send()
     }
 
     private fun button(b: String) {
         when (b) {
-            "commit" -> commit()
-            "go" -> rewrite()
-            "apply" -> applyRewrite(replace = true)
-            "insert" -> if (mode == "chat") { val t = answer; if (t.isNotEmpty()) { host.closeSink(); host.editor.type(t, pairable = false, source = TypingStats.Source.AI) } } else applyRewrite(replace = false)
+            "commit" -> commit(whileWaiting = false)
+            "apply" -> {
+                host.finishComposing()
+                val key = rewriteKey(host.query.toString())
+                if (key != null && key == rewriteFor && result.isNotEmpty()) writeResult(result)
+            }
+            "insert" -> if (mode == "chat" && !ai.chatBusy && status.isEmpty()) {
+                ai.lastAnswer().takeIf { it.isNotEmpty() }?.let { writeResult(it) }
+            }
             "copy" -> {
-                val t = if (mode == "chat") answer else result
+                val t = if (mode == "chat" && !ai.chatBusy && status.isEmpty()) ai.lastAnswer() else ""
+                if (t.isEmpty()) return
                 (host.context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("AI", t))
                 host.notice("已复制")
             }
-            "stop" -> { ai.cancel(); rewriting = false; sync() }
             "all" -> ai.showConversation()
             "setup" -> host.openSettings("ai")
         }
@@ -377,139 +409,247 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
 
     // ---- 改写 ----
 
+    private data class Rewrite(val text: String, val target: String, val action: AiWriter.Action)
     private val rewriteRun = Runnable { rewrite() }
-    private val rewriteCache = object : LinkedHashMap<String, String>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 24
+    private val rewriteCache = object : LinkedHashMap<Rewrite, String>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Rewrite, String>?) = size > 24
     }
-    /** What the answer (or the request on its way) is for: the way and the text. */
-    private var rewriteFor = ""
-    private var failedFor = ""
-    private fun rewriteKey(q: String) = "${prefs.aiProvider}|${prefs.kayRewrite}|$q"
+    private var rewriteRequest: Rewrite? = null
+    private var rewriteStarted = false
+    private var rewriteFor: Rewrite? = null
+    private var rewritePartial = ""
+
+    private fun rewriteKey(q: String, target: String? = Llm.resolve(prefs, prefs.aiProvider)): Rewrite? =
+        if (mode == "rewrite" && !custom && q.isNotBlank() && target != null) Rewrite(q, target, rewriteAction()) else null
+
+    private fun resetRewrite() {
+        handler.removeCallbacks(rewriteRun)
+        if (rewriteStarted) ai.cancelRewrite()
+        rewriteRequest = null; rewriteFor = null; rewriteStarted = false; rewritePartial = ""; rewriteBase = null
+    }
+
+    private fun syncRewrite(next: Rewrite?) {
+        if (next == rewriteRequest) return
+        resetRewrite()
+        rewriteRequest = next
+        result = ""; status = ""
+        if (next == null) return
+        rewriteBase = next.text.takeIf { next.action.diff }
+        val cached = rewriteCache[next]
+        if (cached == null) {
+            handler.postDelayed(rewriteRun, if (next.text == origin?.text) 150L else prefs.translatePauseMs.toLong())
+        } else {
+            rewriteFor = next
+            result = cached
+        }
+    }
+
+    private fun applyOrAsk() {
+        val request = rewriteKey(host.query.toString())
+        if (request == null) {
+            if (host.query.isBlank()) status = "没有要改的文字，先输入或点「一键插入」"
+            sync()
+            return
+        }
+        syncRewrite(request)
+        if (rewriteFor == request && result.isNotEmpty()) { writeResult(result); return }
+        handler.removeCallbacks(rewriteRun)
+        rewrite()
+    }
 
     private fun rewrite() {
-        val q = host.query.toString()
-        if (host.sink != Sink.TRANSLATE || mode != "rewrite") return
-        if (custom) return
-        val src = q
-        if (src.isBlank()) { status = "没有要改的文字：在上面打字，或点「一键插入」"; sync(); return }
-        val a = rewriteAction()
-        val k = rewriteKey(q)
-        rewriting = true; status = ""; result = ""; rewriteBase = if (a.diff) src else null
-        rewriteFor = k
+        val request = rewriteRequest ?: return
+        if (host.sink != Sink.TRANSLATE || request != rewriteKey(host.query.toString()) || rewriteStarted) return
+        rewriteStarted = true
+        rewriteFor = null; status = ""; result = ""; rewritePartial = ""
         sync()
-        ai.rewrite(a, src,
-            onText = { s -> if (mode == "rewrite" && rewriteFor == k) { result = s; strip.result = s; strip.busy = false; strip.refresh() } },
-            onDone = { r ->
-                if (rewriteFor != k) return@rewrite
-                rewriting = false
-                r.onSuccess { result = it; rewriteCache[k] = it }.onFailure { result = ""; status = it.said("出错了"); failedFor = k; rewriteFor = "" }
-                if (mode == "rewrite") sync()
+        ai.rewrite(request.action, request.text,
+            onText = { partial ->
+                if (host.sink == Sink.TRANSLATE && request == rewriteRequest && request == rewriteKey(host.query.toString())) {
+                    rewritePartial = partial
+                    sync()
+                }
+            },
+            onDone = { response ->
+                if (host.sink != Sink.TRANSLATE || request != rewriteRequest || request != rewriteKey(host.query.toString())) return@rewrite
+                rewriteStarted = false
+                rewriteFor = request
+                rewritePartial = ""
+                response.onSuccess {
+                    result = it
+                    if (it.isNotBlank()) rewriteCache[request] = it else status = "没有收到改写结果"
+                }.onFailure { status = it.said("改写失败") }
+                sync()
             })
-    }
-
-    /** 替换 what it came from (the selection, or the field's text), or 插入 after it. */
-    private fun applyRewrite(replace: Boolean) {
-        val t = result
-        if (t.isEmpty()) return
-        val whole = fromField.isNotEmpty() && !fromSelection
-        val sel = fromSelection
-        host.closeSink()
-        when {
-            replace && whole -> host.editor.replace(t, wholeField = true)
-            replace && sel -> host.editor.type(t, pairable = false, source = TypingStats.Source.AI)
-            replace -> host.editor.type(t, pairable = false, source = TypingStats.Source.AI)
-            else -> host.editor.insertAfterSelection(t)
-        }
     }
 
     // ---- 聊天 ----
 
     private fun send() {
-        val said = host.query.toString().trim()
+        val draft = host.query.toString()
+        val said = draft.trim()
         if (said.isEmpty() || ai.chatBusy) return
+        if (Llm.resolve(prefs, prefs.aiProvider) == null) {
+            status = "先在设置里添加 AI 服务"
+            sync()
+            return
+        }
+        val session = chatSession
+        val caret = host.queryCaret
+        host.resetQueryUndo()
         host.queryCaret = -1; host.query.setLength(0)
-        status = ""; answer = ""
+        status = ""
+        fun chatIsOpen() = host.sink == Sink.TRANSLATE && mode == "chat"
         ai.chat(said,
-            onText = { s -> if (mode == "chat") { answer = s; strip.result = s; strip.busy = false; strip.refresh() } },
-            onDone = { r ->
-                r.onSuccess { answer = it }.onFailure { status = it.said("没连上") }
-                if (mode == "chat") sync()
+            onText = { if (chatIsOpen()) sync() },
+            onDone = { response ->
+                if (chatIsOpen()) {
+                    if (session == chatSession) response.onFailure {
+                        status = it.said("没连上")
+                        if (host.query.isEmpty()) { host.query.append(draft); host.queryCaret = caret }
+                    }
+                    host.syncBar()
+                }
             })
-        sync(); host.syncBar()
+        host.syncBar()
     }
 
     // ---- 翻译 ----
 
-    /**
-     * How long to wait before asking. Offline translation costs nothing: at once, nearly. An AI
-     * request is one of the day's calls: only once typing pauses, or a sentence is finished.
-     */
-    private fun delayFor(q: String): Long = when {
-        fromSelection -> 0L
-        service.engine == "mlkit" -> 400L
-        q.trimEnd().lastOrNull()?.let { it in "。！？!?…\n" } == true -> 150L
-        else -> prefs.translatePauseMs.toLong()
+    private data class Translation(val text: String, val source: String, val target: String, val engine: String)
+    private val cache = object : LinkedHashMap<Translation, String>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Translation, String>?) = size > 40
+    }
+    private var translationRequest: Translation? = null
+    private var translationStarted = false
+    private var translationFor: Translation? = null
+    private var translationPartial = ""
+    private var commitWhenReady: Translation? = null
+
+    private fun sourceLanguage(q: String): String = when {
+        from != "auto" -> from
+        q.isBlank() -> if (to == "en") "zh" else "en"
+        else -> TranslateService.guess(q)
     }
 
-    /** Translations already had, so going back to a text (a deleted character) asks nothing. */
-    private val cache = object : LinkedHashMap<String, String>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 40
+    private fun translationKey(q: String): Translation? = if (mode == "translate" && q.isNotBlank())
+        Translation(q, sourceLanguage(q), to, service.engine) else null
+
+    private fun resetTranslation() {
+        handler.removeCallbacks(run)
+        if (translationStarted) service.cancel()
+        translationRequest = null; translationFor = null; translationStarted = false
+        translationPartial = ""; commitWhenReady = null
     }
-    private fun key(q: String) = "${service.engine}|$from|$to|$q"
-    /** 上屏 pressed before the translation came: it is sent when it comes. */
-    private var commitWhenReady = false
+
+    private fun syncTranslation(next: Translation?) {
+        if (next == translationRequest) return
+        resetTranslation()
+        translationRequest = next
+        result = ""; status = ""
+        if (next == null) return
+        val cached = cache[next]
+        if (cached != null) {
+            translationFor = next
+            result = cached
+        } else {
+            val delay = when {
+                fromSelection || next.source == next.target -> 0L
+                next.engine == "mlkit" -> 400L
+                next.text.trimEnd().lastOrNull()?.let { it in "。！？!?…\n" } == true -> 150L
+                else -> prefs.translatePauseMs.toLong()
+            }
+            handler.postDelayed(run, delay)
+        }
+    }
 
     private fun translate() {
-        val q = host.query.toString()
-        if (host.sink != Sink.TRANSLATE || mode != "translate" || q.isBlank()) return
-        val k = key(q)
-        service.translate(q, from, to, onPartial = { t ->
-            if (host.query.toString() == q) { strip.result = t; strip.refresh() }
-        }) { r ->
-            if (host.sink != Sink.TRANSLATE || mode != "translate" || host.query.toString() != q) return@translate
-            resultFor = q
-            r.onSuccess { result = it; strip.status = ""; cache[k] = it }
-             .onFailure { result = ""; strip.result = ""; strip.status = it.said("翻译失败"); commitWhenReady = false }
-            strip.busy = false
+        val request = translationRequest ?: return
+        if (host.sink != Sink.TRANSLATE || request != translationKey(host.query.toString()) || translationStarted) return
+        translationStarted = true
+        translationFor = null; translationPartial = ""; result = ""; status = ""
+        sync()
+        service.translate(request.text, request.source, request.target, onPartial = { partial ->
+            if (host.sink == Sink.TRANSLATE && request == translationRequest && request == translationKey(host.query.toString())) {
+                translationPartial = partial
+                sync()
+            }
+        }) { response ->
+            if (host.sink != Sink.TRANSLATE || request != translationRequest || request != translationKey(host.query.toString())) return@translate
+            translationStarted = false
+            translationFor = request
+            translationPartial = ""
+            val shouldCommit = commitWhenReady == request
+            commitWhenReady = null
+            response.onSuccess {
+                result = it
+                if (it.isNotBlank()) cache[request] = it else status = "没有收到译文"
+            }.onFailure { status = it.said("翻译失败") }
             sync()
-            if (commitWhenReady && result.isNotEmpty()) { commitWhenReady = false; commit() }
+            if (shouldCommit && result.isNotBlank()) writeResult(result)
         }
     }
 
-    /**
-     * What 一键插入 puts in the box: what was just copied (a message to answer, most often), or
-     * else what is already written in the field.
-     */
-    private fun insertable(): Pair<String, String> {
+    /** Enter can submit an unfinished translation; a visible result button only uses a ready result. */
+    private fun commit(whileWaiting: Boolean = true) {
+        host.finishComposing()
+        val request = translationKey(host.query.toString()) ?: return
+        syncTranslation(request)
+        if (translationFor == request && result.isNotBlank()) { writeResult(result); return }
+        if (!whileWaiting) return
+        commitWhenReady = request
+        handler.removeCallbacks(run)
+        translate()
+    }
+
+    /** Clipboard text is independent of the app field. A field capture records what can be replaced. */
+    private fun insertable(): Pair<String, Origin?> {
+        val editor = host.editor
         if (mode == "rewrite") {
-            // 改写: what is written in the field comes first
-            val all = host.editor.allText() ?: (host.editor.textBefore(4000) + host.editor.textAfter(4000))
-            if (all.isNotBlank()) return all to all
+            val all = editor.allText()
+            if (!all.isNullOrBlank()) return all to Origin(all, Source.FIELD, null)
+            val surrounding = editor.textBefore(4000) + editor.textAfter(4000)
+            if (surrounding.isNotBlank()) return surrounding to null
         }
-        val cm = host.context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-        val clip = runCatching { cm.primaryClip?.getItemAt(0)?.coerceToText(host.context)?.toString() }.getOrNull()?.trim().orEmpty()
-        if (clip.isNotEmpty() && clip.length <= 2000) return clip to ""
-        val raw = host.editor.textBefore(500)
-        return raw.trim() to raw
+        val cm = host.context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val item = runCatching { cm.primaryClip?.getItemAt(0)?.text }.getOrNull()
+        if (item != null && item.length <= 2000) {
+            val clip = item.toString().trim()
+            if (clip.isNotEmpty()) return clip to null
+        }
+        val raw = editor.textBefore(500)
+        return raw.trim() to Origin(raw, Source.BEFORE_CARET, editor.selection())
     }
-    /** What 一键插入 (or 改写) took from the field, to be replaced by the answer. */
-    private var fromField = ""
 
-    /** ↵ or 上屏: sends the translation when it is for the text as it is now. */
-    fun commit() {
-        val t = result
-        if (t.isEmpty() || resultFor != host.query.toString()) {
-            // still waiting for the pause: ask now, and send it when it comes
-            if (host.query.isNotBlank() && host.sink == Sink.TRANSLATE) { commitWhenReady = true; handler.removeCallbacks(run); translate() }
-            return
+    private fun destinationLabel() = if (origin != null) "替换" else "上屏"
+
+    private fun writeResult(text: String) {
+        val editor = host.editor
+        val original = origin
+        if (original != null) {
+            val matches = when (original.source) {
+                Source.SELECTION -> editor.selectedText() == original.text
+                Source.FIELD -> editor.allText() == original.text
+                Source.BEFORE_CARET -> editor.matchesBefore(original.text) && editor.selectedText().isNullOrEmpty()
+            }
+            if (!matches || (original.range != null && original.range != editor.selection())) {
+                origin = null
+                host.notice("原文位置或内容已变，再点上屏可插入结果")
+                sync()
+                return
+            }
         }
-        val field = fromField
-        host.closeSink()
-        // what was taken from the field gives way to its translation
-        if (field.isNotEmpty() && host.editor.textBefore(field.length) == field) host.editor.replaceBefore(field.length, field.takeWhile { it.isWhitespace() })
-        // a selection being translated is replaced: committing over it does that
-        host.editor.type(t, pairable = false, source = TypingStats.Source.AI)
+        val written = when (original?.source) {
+            Source.SELECTION -> editor.replaceMatched(text, original.text, wholeField = false)
+            Source.FIELD -> editor.replaceMatched(text, original.text, wholeField = true)
+            Source.BEFORE_CARET -> editor.replaceBefore(original.text.length,
+                original.text.takeWhile { it.isWhitespace() } + text + original.text.takeLastWhile { it.isWhitespace() },
+                source = TypingStats.Source.AI, expected = original.text)
+            null -> editor.insertAfterSelection(text)
+        }
+        if (written) host.closeSink() else host.notice("此处暂时无法写入，结果仍在面板里")
     }
+
 }
 
 /** Services' models as list rows: the short model name, and whose it is. */

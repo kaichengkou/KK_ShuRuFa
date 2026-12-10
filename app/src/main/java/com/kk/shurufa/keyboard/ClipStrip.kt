@@ -23,6 +23,13 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+/** Limits text before it reaches any measurement, preserving a surrogate pair at the boundary. */
+internal fun String.clipPrefix(limit: Int): String {
+    if (length <= limit) return this
+    val end = if (limit > 0 && this[limit - 1].isHighSurrogate()) limit - 1 else limit
+    return substring(0, end) + "…"
+}
+
 /**
  * 最近: recent clips as a row of cards that scrolls sideways. A fling coasts with adjustable
  * friction and always comes to rest with a card aligned to the left edge, so the text being

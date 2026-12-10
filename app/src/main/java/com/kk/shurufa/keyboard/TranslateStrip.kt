@@ -58,7 +58,6 @@ class TranslateStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     var engineName = "离线"
     var source = ""
-    var sourceIsSelection = false
     var result = ""
     var status = ""
     var busy = false
@@ -95,7 +94,7 @@ class TranslateStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     /** What it does changed: the content crossfades into the new one. */
     fun switched() {
-        picking = null; held = 0f; lastAnswer = ""
+        closeLists(); held = 0f
         if (Motion.on(prefs)) { swapT.set(0f); swapT.animateTo(1f, dur(240), Motion.ENTER) } else swapT.set(1f)
         refresh()
     }
@@ -144,9 +143,12 @@ class TranslateStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
         return (w - 2 * dp(Ui.EDGE) - dp(28f) - bw).toInt().coerceAtLeast(1)
     }
 
-    /** The last answer shown: while a new one is on its way it stays, faded, rather than blinking away. */
-    private var lastAnswer = ""
-    private fun answerText() = when { result.isNotEmpty() -> result.also { lastAnswer = it }; busy && lastAnswer.isNotEmpty() -> lastAnswer; busy -> busyText; status.isNotEmpty() -> status; else -> resultHint.also { lastAnswer = "" } }
+    private fun answerText() = when {
+        result.isNotEmpty() -> result.clipPrefix(1_200)
+        busy -> busyText
+        status.isNotEmpty() -> status
+        else -> resultHint
+    }
 
     /** The header, the text line, and the answer's lines (two at least, up to a few). */
     /** The tallest the text has needed since it was last emptied: typing does not make it jump up and down. */
@@ -272,9 +274,9 @@ class TranslateStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     private fun drawText(c: Canvas, innerL: Float, innerT: Float, innerR: Float, inputH: Float, btnH: Float) {
         val t = theme
-        val clearW = if (source.isNotEmpty() && !sourceIsSelection) dp(28f) else 0f
+        val clearW = if (source.isNotEmpty()) dp(28f) else 0f
         val tagW = when {
-            source.isEmpty() && !sourceIsSelection && insertable.isNotEmpty() -> chipWidth("一键插入", icon = "clipboard", textSp = Ui.LABEL)
+            source.isEmpty() && insertable.isNotEmpty() -> chipWidth("一键插入", icon = "clipboard", textSp = Ui.LABEL)
             sourceTag.isNotEmpty() -> tagWidth(sourceTag)
             else -> 0f
         }
@@ -289,10 +291,10 @@ class TranslateStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val shownH = (sl.getLineBottom(minOf(sl.lineCount - 1, firstLine + 1)) - sl.getLineTop(firstLine)).toFloat()
         val srcTop = innerT + (inputH - shownH) / 2 - sl.getLineTop(firstLine)
         // the placeholder sits just after the caret, not under it
-        val srcX = innerL + if (source.isEmpty() && !sourceIsSelection) dp(5f) else 0f
+        val srcX = innerL + if (source.isEmpty()) dp(5f) else 0f
         srcBox.set(innerL, innerT, innerL + srcW + dp(6f), innerT + inputH); srcOrigin.set(srcX, srcTop)
         c.save(); c.clipRect(innerL - dp(2f), innerT + dp(2f), innerL + srcW + dp(8f), innerT + inputH - dp(2f)); c.translate(srcX, srcTop); sl.draw(c); c.restore()
-        if (!sourceIsSelection) {
+        run {
             // a caret where typing goes, blinking at half a second
             val since = SystemClock.uptimeMillis() - caretSince
             val on = (since / 530) % 2 == 0L
@@ -315,7 +317,7 @@ class TranslateStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
             c.drawLine(cx - d, cy - d, cx + d, cy + d, xPaint); c.drawLine(cx - d, cy + d, cx + d, cy - d, xPaint)
             hits.add("clear", r, slop = dp(6f))
         }
-        if (source.isEmpty() && !sourceIsSelection && insertable.isNotEmpty()) {
+        if (source.isEmpty() && insertable.isNotEmpty()) {
             // 一键插入: the box is empty, and there is something to work on at hand
             r.set(innerR - tagW, innerT + (inputH - btnH) / 2, innerR, innerT + (inputH + btnH) / 2)
             drawChip(c, r, "一键插入", ChipStyle.SOFT, pressed = pressed == "insert", icon = "clipboard", textSp = Ui.LABEL)
@@ -329,8 +331,7 @@ class TranslateStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val resT = innerT + inputH + dp(1f)
         val res = answerText()
         val has = result.isNotEmpty()
-        val stale = !has && busy && res == lastAnswer && lastAnswer.isNotEmpty()
-        val rl = resLayout ?: layout(res, textW(width), if (has) t.ink else t.hint, TextUtils.TruncateAt.END, MAX_LINES, medium = (has || stale) && mode == "translate", marked = has).also { resLayout = it }
+        val rl = resLayout ?: layout(res, textW(width), if (has) t.ink else t.hint, TextUtils.TruncateAt.END, MAX_LINES, medium = has && mode == "translate", marked = has).also { resLayout = it }
         val room = innerB - resT
         c.save(); c.clipRect(innerL, resT, innerR, innerB); c.translate(innerL, resT + ((room - rl.height) / 2).coerceAtLeast(dp(6f))); rl.draw(c); c.restore()
         action?.let { (id, label) ->

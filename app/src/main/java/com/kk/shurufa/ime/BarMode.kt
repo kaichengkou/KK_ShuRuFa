@@ -55,6 +55,7 @@ internal enum class BarMode {
             val zhWaits = s.isZh && letters
             return when {
                 s.panel == Panel.MATH -> MATH
+                s.sink == Sink.TRANSLATE && s.panel == Panel.NUM -> TRANSLATE
                 s.panel == Panel.NUM -> NUM
                 s.sink == Sink.TRANSLATE && free -> TRANSLATE
                 s.greeting && s.sink == null && free && !s.predictions -> GREETING

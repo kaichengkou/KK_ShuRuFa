@@ -5,6 +5,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
@@ -16,10 +18,11 @@ import com.kk.shurufa.keyboard.Output
 import com.kk.shurufa.keyboard.SheetHandle
 import com.kk.shurufa.keyboard.TabStrip
 import com.kk.shurufa.keyboard.Ui
+import com.kk.shurufa.keyboard.clipPrefix
 import java.io.File
 
 /**
- * 剪贴板: what was copied is remembered (sensitive copies are not), offered once as a paste chip
+ * 剪贴板: what was copied is remembered (sensitive copies are not), briefly offered as a paste chip
  * on the bar, and listed in the panel — 最近 as a sideways strip, 收藏 below. Once there is
  * something to sort, a row of filters (验证码 · 链接 · 号码 …) narrows both to one kind and shows
  * only the part that matters: the code out of the message, the link out of the text. A tap
@@ -31,40 +34,57 @@ class ClipboardFeature(private val host: Host) {
     private val prefs get() = host.prefs
     val clips = ClipHistory(File(ctx.filesDir, "clipboard.txt")) { prefs.clipKeep }
 
-    private var pending: String? = null
-    private var pendingAt = 0L
+    private data class Preview(val text: String, val kind: String, val image: Boolean, val expiresAt: Long, val copy: Int)
+    data class Chip(val text: String, val kind: String, val copy: Int)
+    private var pending: Preview? = null
+    private var copy = 0
+    private var appearances = 0
+    private var visible = false
+    private val handler = Handler(Looper.getMainLooper())
+    private val expire = Runnable { dismissChip(); host.syncBar() }
 
     private val manager get() = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     private val listener = ClipboardManager.OnPrimaryClipChangedListener { onCopied() }
 
     fun register() = manager.addPrimaryClipChangedListener(listener)
-    fun unregister() = manager.removePrimaryClipChangedListener(listener)
+    fun unregister() { manager.removePrimaryClipChangedListener(listener); dismissChip() }
 
     private fun onCopied() {
         val clip = manager.primaryClip ?: return
+        val copiedAt = SystemClock.elapsedRealtime()
         // a password manager marks what it copies as sensitive on any Android version, not only 13+
         // where the mark got its constant (fcitx5 reads it the same way)
         if (clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true) return
         val item = clip.getItemAt(0) ?: return
+        val currentCopy = ++copy
         val uri = item.uri
         if (uri != null && clip.description.hasMimeType("image/*")) {
             // our own picture put back on the clipboard for the app's paste: already in the list
             if (uri.authority == images.authority) return
             val mime = (0 until clip.description.mimeTypeCount).map { clip.description.getMimeType(it) }.firstOrNull { it.startsWith("image/") } ?: "image/png"
-            Background.load({ images.save(uri, mime) }) { entry -> if (entry != null) added(entry) }
+            Background.load({ images.save(uri, mime) }) { entry -> if (entry != null) added(entry, copiedAt, currentCopy) }
             return
         }
         val text = item.coerceToText(ctx)?.toString() ?: return
         if (text.isBlank()) return
-        added(text)
+        added(text, copiedAt, currentCopy)
     }
 
-    private fun added(text: String) {
+    private fun added(text: String, copiedAt: Long, currentCopy: Int) {
         // 临时模式: what is copied is not kept
         if (prefs.incognito) return
         clips.add(text)
         images.prune(clips.entries().map { it.text })
-        if (prefs.clipSuggest) { pending = text; pendingAt = SystemClock.uptimeMillis() }
+        val left = copiedAt + PREVIEW_MS - SystemClock.elapsedRealtime()
+        if (prefs.clipSuggest && copy == currentCopy && left > 0) {
+            val match = ClipHistory.classify(text)
+            val paste = if (match?.kind == ClipKind.CODE) match.value else text
+            pending = Preview(paste, match?.kind?.title.orEmpty(), match?.kind == ClipKind.IMAGE, copiedAt + PREVIEW_MS, currentCopy)
+            appearances = 0
+            visible = false
+            handler.removeCallbacks(expire)
+            handler.postDelayed(expire, left)
+        }
         if (built && host.panel == Panel.CLIPBOARD) refresh()
         host.syncBar()
     }
@@ -72,28 +92,33 @@ class ClipboardFeature(private val host: Host) {
     /** Copied pictures, kept as files beside the history, with small thumbnails for the panel. */
     private val images = ClipImages(ctx)
 
-    /** The paste chip's text while it is fresh (a minute and a half after copying). */
-    fun pendingChip(): String? = pending?.takeIf { SystemClock.uptimeMillis() - pendingAt < 90_000 }
+    /** A repaint does not spend an appearance; leaving and coming back to the chip does. */
+    fun hasPreview(): Boolean = prefs.clipSuggest && pending?.let {
+        SystemClock.elapsedRealtime() < it.expiresAt && (visible || appearances < MAX_APPEARANCES)
+    } == true
 
-    fun dismissChip() { pending = null }
+    fun hidePreview() { visible = false }
+
+    fun dismissChip() {
+        pending = null
+        visible = false
+        handler.removeCallbacks(expire)
+    }
 
     /**
      * What the paste chip shows (its text and kind) and pastes: for a message with a code in it,
      * only the code — the chip of an SMS that just came in offers 482913, not the whole message.
      */
-    fun chip(): Pair<String, String>? {
-        val t = pendingChip() ?: return null
-        val m = ClipHistory.classify(t)
-        return when (m?.kind) {
-            ClipKind.IMAGE -> "" to m.kind.title
-            ClipKind.CODE -> m.value to m.kind.title
-            else -> t to m?.kind?.title.orEmpty()
-        }
+    fun chip(): Chip? {
+        if (!hasPreview()) return null
+        val preview = pending ?: return null
+        if (!visible) { appearances++; visible = true }
+        return Chip(if (preview.image) "" else preview.text.clipPrefix(96), preview.kind, preview.copy)
     }
 
     fun pasteChip() {
-        val t = pendingChip() ?: return
-        paste(ClipHistory.classify(t)?.takeIf { it.kind == ClipKind.CODE }?.value ?: t)
+        val preview = pending ?: return
+        if (visible && hasPreview()) paste(preview.text)
     }
 
     // ---- the panel ----
@@ -194,7 +219,7 @@ class ClipboardFeature(private val host: Host) {
         strip.emptyText = if (only == null) "复制过的文字会出现在这里" else "最近没有复制过${only.title}"
         strip.setCards(recent.map { e ->
             if (ClipImages.isImage(e.text)) ClipStrip.Card("", ClipKind.IMAGE.title, e.pinned, isImage = true, image = thumb(e.text), key = e.text)
-            else ClipStrip.Card(text(e), kinds[e.text]?.kind?.title.orEmpty(), e.pinned, key = e.text)
+            else ClipStrip.Card(short(text(e)), kinds[e.text]?.kind?.title.orEmpty(), e.pinned, key = e.text)
         }, keep)
         favs.header = if (favItems.isEmpty()) "收藏" else "收藏 ${favItems.size}"
         favs.tags = favItems.map { kinds[it.text]?.kind?.title.orEmpty() }
@@ -203,13 +228,12 @@ class ClipboardFeature(private val host: Host) {
 
     private fun short(t: String): String {
         if (ClipImages.isImage(t)) return "图片"
-        val s = t.replace(SPACES, " ").trim()
-        return if (s.length > prefs.clipMaxChars) s.take(prefs.clipMaxChars) + "…" else s
+        return t.clipPrefix(prefs.clipMaxChars).replace(SPACES, " ").trim()
     }
 
     fun paste(text: String) {
         host.finishComposing()
-        pending = null
+        dismissChip()
         val img = ClipImages.parse(text)
         if (img == null) { host.editor.type(text, pairable = false, source = TypingStats.Source.PASTE); return }
         val (file, mime) = img
@@ -246,7 +270,11 @@ class ClipboardFeature(private val host: Host) {
         refresh(keep = op != "§clear")
     }
 
-    private companion object { val SPACES = Regex("\\s+") }
+    private companion object {
+        val SPACES = Regex("\\s+")
+        const val PREVIEW_MS = 5_000L
+        const val MAX_APPEARANCES = 2
+    }
 }
 
 /** What a clip is, in the order the clipboard's filter tabs show them; [title] is the tab's name and a card's tag. */
@@ -270,9 +298,18 @@ class ClipHistory(private val file: File, private val keep: () -> Int) {
     }
 
     private fun save() {
-        val snapshot = list.joinToString("\u0002") { (if (it.pinned) "1" else "0") + it.text }
+        val snapshot = list.toList()
         // written beside the file and moved over it: a write cut short never takes the 收藏 with it
-        Background.run { val tmp = File(file.path + ".tmp"); tmp.writeText(snapshot); if (!tmp.renameTo(file)) { file.delete(); tmp.renameTo(file) } }
+        Background.run {
+            val tmp = File(file.path + ".tmp")
+            tmp.bufferedWriter().use { out ->
+                snapshot.forEachIndexed { index, entry ->
+                    if (index > 0) out.append('\u0002')
+                    out.append(if (entry.pinned) '1' else '0').append(entry.text)
+                }
+            }
+            if (!tmp.renameTo(file)) { file.delete(); tmp.renameTo(file) }
+        }
     }
 
     fun add(text0: String) {
@@ -309,7 +346,7 @@ class ClipHistory(private val file: File, private val keep: () -> Int) {
         const val MAX_CHARS = 20_000
 
         private val LINK = Regex("(https?://|www\\.)[^\\s，。、；！？）)】」”\"'<>]+")
-        private val MAIL = Regex("[\\w.+-]+@[\\w-]+(\\.[\\w-]+)+")
+        private val MAIL = Regex("(?<![\\w.+-])[\\w.+-]+@[\\w-]+(\\.[\\w-]+)+")
         private val DIGITS = Regex("(?<![\\d.])\\d{4,8}(?![\\d.])")
         private val CODE_WORDS = Regex("验证码|校验码|动态码|确认码|驗證碼|激活码|code|otp|pin", RegexOption.IGNORE_CASE)
         private val MOBILE = Regex("(?<!\\d)(\\+?86[-\\s]?)?1[3-9]\\d[-\\s]?\\d{4}[-\\s]?\\d{4}(?!\\d)")
@@ -322,13 +359,13 @@ class ClipHistory(private val file: File, private val keep: () -> Int) {
         fun classify(t: String): Match? {
             if (ClipImages.isImage(t)) return Match(ClipKind.IMAGE, t)
             // a long text is judged by its start: the panel classifies every clip each time it shows
-            val s = t.trim().let { if (it.length > 2000) it.substring(0, 2000) else it }
+            val s = t.take(2000).trim()
             if (s.isEmpty()) return null
             // a code: the whole clip, or a 4–8 digit run in a message that says it is one
             if (s.length <= 8 && DIGITS.matches(s)) return Match(ClipKind.CODE, s)
             if (s.length <= 300 && CODE_WORDS.containsMatchIn(s)) DIGITS.find(s)?.let { return Match(ClipKind.CODE, it.value) }
             LINK.find(s)?.let { return Match(ClipKind.LINK, it.value.trimEnd('.', ',')) }
-            MAIL.find(s)?.let { return Match(ClipKind.MAIL, it.value) }
+            if ('@' in s) MAIL.find(s)?.let { return Match(ClipKind.MAIL, it.value) }
             MOBILE.find(s)?.let { return Match(ClipKind.NUMBER, it.value.filter { c -> c.isDigit() || c == '+' }) }
             if (PHONE.matches(s) && s.count { it.isDigit() } >= 7) return Match(ClipKind.NUMBER, s)
             if (s.length <= 400 && (LATEX.containsMatchIn(s) || MATH_SIGNS.containsMatchIn(s) ||

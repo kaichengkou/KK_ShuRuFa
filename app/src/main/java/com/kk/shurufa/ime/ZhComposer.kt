@@ -42,35 +42,46 @@ class ZhComposer(context: Context, private val prefs: Prefs) {
 
     /** Where syllables start in the typed letters, read from the pinyin part of the preedit. */
     fun gaps(input: String, preedit: String): Set<Int> {
-        val tokens = preedit.split(' ', '\'').filter { it.isNotEmpty() }
-        val syl = tokens.dropWhile { t -> t.any { isCjk(it) } }.map { it.filter { c -> !isCjk(c) } }
-        val gaps = mutableSetOf<Int>()
-        var p = input.length - syl.sumOf { it.length } - input.count { it == '\'' }
-        if (p < 0) return emptySet()
-        for (t in syl) {
-            if (p > 0) gaps += p
-            p += t.length
-            if (p < input.length && input[p] == '\'') p++
-        }
-        return gaps
+        val positions = inputPositions(preedit, input)
+        return preedit.indices.filter { preedit[it].isWhitespace() || preedit[it] == '\'' }
+            .map { positions[it + 1] }
+            .filter { it in 1 until input.length && input[it - 1] != '\'' && input[it] != '\'' }
+            .toSet()
     }
 
     /** Caret position in the preedit when it is not at the end, else -1 ([cursorBytes] is Rime's UTF-8 offset). */
     fun caretInPreedit(preedit: String, cursorBytes: Int): Int {
         val utf8 = preedit.toByteArray(Charsets.UTF_8)
-        if (cursorBytes <= 0 || cursorBytes >= utf8.size) return -1
+        if (cursorBytes < 0 || cursorBytes >= utf8.size) return -1
         return String(utf8, 0, cursorBytes, Charsets.UTF_8).length
     }
 
-    /** Maps a tap at [index] of the preedit to a position in the typed [input], or -1 on a chosen character. */
-    fun inputPosition(preedit: String, input: String, index: Int): Int {
-        var j = 0
-        for (k in 0 until minOf(index, preedit.length)) {
-            val ch = preedit[k]
-            if (isCjk(ch)) return -1
-            if (j < input.length && (ch == input[j] || ((ch == 'u' || ch == 'ü') && input[j] == 'v'))) j++
+    /** Maps the display boundary to raw input. A converted prefix opens editing at its right edge. */
+    fun inputPosition(preedit: String, input: String, index: Int): Int =
+        inputPositions(preedit, input)[index.coerceIn(0, preedit.length)]
+
+    private fun inputPositions(preedit: String, input: String): IntArray {
+        val start = preedit.indexOfLast { isCjk(it) } + 1
+        val positions = IntArray(preedit.length + 1) { input.length }
+        // The unconverted syllables end at the same place in both strings. Walking back from
+        // there skips display-only spaces and works after a prefix was replaced by characters.
+        var raw = input.length
+        for (i in preedit.lastIndex downTo start) {
+            val char = preedit[i]
+            when {
+                char.isWhitespace() -> if (raw > 0 && input[raw - 1] == '\'') raw--
+                char == '\'' -> if (raw > 0 && input[raw - 1] == '\'') raw--
+                char.isLetterOrDigit() -> {
+                    while (raw > 0 && input[raw - 1] == '\'') raw--
+                    if (raw > 0) raw--
+                }
+            }
+            positions[i] = raw
         }
-        return j
+        val prefix = if (start == 0 || start == preedit.length) 0 else raw
+        for (i in 0..start) positions[i] = prefix
+        if (preedit.isNotEmpty()) positions[preedit.length] = input.length
+        return positions
     }
 
     /** The notes shown above candidates, aligned with them. */

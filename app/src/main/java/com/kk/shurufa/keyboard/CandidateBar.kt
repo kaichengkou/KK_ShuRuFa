@@ -122,6 +122,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private var simpleNum = false
     private var resultChip: String? = null
     private var clipText = ""
+    private var clipCopy = 0
     private var clipKind = ""
     private var message = ""
 
@@ -149,6 +150,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private val candRects = mutableListOf<RectF>()
     private var candCount = 0
     private val preeditRect = RectF()
+    private var preeditLeft = 0f
     /** The toolbar button last tapped, and how far its motion has run. */
     private var tappedTool: Tool? = null
     private val tapT = Tween(1f)
@@ -176,7 +178,9 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private fun readables(): List<Readable> {
         val out = ArrayList<Readable>()
         val list = mode == Mode.CANDIDATES || mode == Mode.PREDICTIONS
-        if (mode == Mode.CANDIDATES && preedit.isNotEmpty()) out += Readable("拼音 $preedit", RectF(preeditRect)) {}
+        if (mode == Mode.CANDIDATES && preedit.isNotEmpty()) out += Readable("拼音 $preedit", RectF(preeditRect)) {
+            listener?.onPreeditTap(if (caret < 0) preedit.length else caret)
+        }
         if (list) {
             val next = mode == Mode.PREDICTIONS
             for (i in 0 until minOf(candCount, candidates.size)) {
@@ -269,7 +273,11 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         switchTo(Mode.PREDICTIONS)
     }
 
-    fun showClip(text: String, kind: String) { clipText = text; clipKind = kind; switchTo(Mode.CLIP) }
+    fun showClip(text: String, kind: String, copy: Int = 0) {
+        val label = text.clipPrefix(96).replace('\n', ' ').replace('\r', ' ').trim()
+        if (clipCopy != copy || clipText != label || clipKind != kind) cancelCandidateTouch()
+        clipText = label; clipKind = kind; clipCopy = copy; switchTo(Mode.CLIP)
+    }
 
     /** The number keyboard's bar: the 标准/学术 switch first, then the calculator line or the format switch. */
     fun showMath(format: String, simple: Boolean) {
@@ -326,6 +334,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     /** 拼音编辑: the typed letters, large, with a caret that can be dragged letter by letter. */
     fun showEdit(input: String, caretPos: Int, gapsBefore: Set<Int>) {
+        if (mode != Mode.EDIT) editScroll = 0f
         editInput = input; editCaret = caretPos.coerceIn(0, input.length); editGaps = gapsBefore
         switchTo(Mode.EDIT)
     }
@@ -464,19 +473,26 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         preeditRect.setEmpty()
         if (composing && preedit.isNotEmpty()) {
             tp.textAlign = Paint.Align.LEFT
-            tp.textSize = sp(Ui.SMALL)
+            tp.textSize = sp(Ui.SMALL); tp.typeface = Ui.regular
             // what is being typed is read while typing: inkSoft, not the faint hint grey
             tp.color = theme.inkSoft
             tp.alpha = (255 * a).toInt()
             val x0 = dp(12f)
-            c.drawText(preedit, x0, dp(14f), tp)
-            preeditRect.set(0f, 0f, x0 + tp.measureText(preedit) + dp(12f), dp(18f))
+            val right = width - endW
+            val room = (right - 2 * x0).coerceAtLeast(0f)
+            val full = tp.measureText(preedit)
+            val cursorX = if (caret >= 0) tp.measureText(preedit, 0, caret) else full
+            preeditLeft = x0 - (cursorX - room).coerceIn(0f, (full - room).coerceAtLeast(0f))
+            c.save(); c.clipRect(0f, 0f, right, dp(18f))
+            c.drawText(preedit, preeditLeft, dp(14f), tp)
+            preeditRect.set(0f, 0f, minOf(right, full + x0 * 2), dp(18f))
             if (caret in 0 until preedit.length) {
                 // the pinyin is being edited: show where letters will go
-                val cx = x0 + tp.measureText(preedit, 0, caret)
+                val cx = preeditLeft + cursorX
                 bg.color = theme.accent
                 c.drawRect(cx - dp(0.8f), dp(3.5f), cx + dp(0.8f), dp(16f), bg)
             }
+            c.restore()
         }
         if (!composing && predictionLabel.isNotEmpty()) {
             // 按原拼音 / 查找: on the pinyin line, where what was typed always shows
@@ -490,7 +506,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         var x = dp(4f) - scrollX0
         // one line for the pinyin is always kept, so the words sit at the same height whether they
         // are candidates, predictions, or follow a deletion
-        val top = dp(16f)
+        val top = dp(if (composing) 18f else 16f)
         val bottom = height - dp(3f)
         tp.textAlign = Paint.Align.LEFT
         val size = sp(Ui.CANDIDATE * prefs.candidateScale)
@@ -617,20 +633,14 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     private fun drawClip(c: Canvas, a: Float) {
         val closeW = dp(END_DP)
-        val label = clipText.replace('\n', ' ').trim()
         val tag = "粘贴" + if (clipKind.isNotEmpty()) " · $clipKind" else ""
         tp.textAlign = Paint.Align.LEFT
         tp.textSize = sp(Ui.SMALL); tp.typeface = Ui.medium
         val tagW = tp.measureText(tag)
         tp.textSize = sp(Ui.BODY); tp.typeface = Ui.regular
-        val maxText = width - 2 * closeW - tagW - dp(40f)
-        var shown = label
-        if (tp.measureText(shown) > maxText) {
-            var end = shown.length
-            val ell = tp.measureText("…")
-            while (end > 1 && tp.measureText(shown, 0, end) + ell > maxText) end--
-            shown = shown.substring(0, end) + "…"
-        }
+        val maxText = (width - 2 * closeW - tagW - dp(40f)).coerceAtLeast(0f)
+        ellipsizer.set(tp)
+        val shown = android.text.TextUtils.ellipsize(clipText, ellipsizer, maxText, android.text.TextUtils.TruncateAt.END).toString()
         val w = tagW + tp.measureText(shown) + dp(40f)
         // centered in the bar, between equal margins
         val left = (width - w) / 2
@@ -762,14 +772,25 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         for ((i, ch) in editInput.withIndex()) {
             if (i in editGaps && i > 0) { x += gap; editPos[editPos.size - 1] = x - gap / 2 }
             val s = ch.toString()
-            drawText(c, s, x, cy, tp)
             x += tp.measureText(s)
             editPos += x
         }
         // caret
         val cx = editPos.getOrElse(editCaret) { x }
+        val right = (editLimit - dp(6f)).coerceAtLeast(dp(16f))
+        if (cx - editScroll > right) editScroll = cx - right
+        if (cx - editScroll < dp(16f)) editScroll = cx - dp(16f)
+        editScroll = editScroll.coerceIn(0f, (x - right).coerceAtLeast(0f))
+        c.save(); c.clipRect(0f, 0f, editLimit.coerceAtLeast(0f), height.toFloat()); c.translate(-editScroll, 0f)
+        x = dp(16f)
+        for ((i, ch) in editInput.withIndex()) {
+            if (i > 0 && i in editGaps) x += gap
+            drawText(c, ch.toString(), x, cy, tp)
+            x = editPos[i + 1]
+        }
         bg.color = Colors.fade(theme.accent, a)
         c.drawRoundRect(cx - dp(1.2f), cy - size * 0.62f, cx + dp(1.2f), cy + size * 0.62f, dp(1f), dp(1f), bg)
+        c.restore()
         val bw = chipWidth("完成")
         val bh = dp(Ui.BUTTON_H)
         val r = tmp.apply { set(width - bw - dp(8f), cy - bh / 2, width - dp(8f), cy + bh / 2) }
@@ -778,10 +799,12 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     private var pressedDone = false
+    private var editScroll = 0f
+    private var editSelecting = false
 
     private fun editCaretAt(x: Float): Int {
         var best = 0; var bd = Float.MAX_VALUE
-        editPos.forEachIndexed { i, px -> val d = abs(px - x); if (d < bd) { bd = d; best = i } }
+        editPos.forEachIndexed { i, px -> val d = abs(px - editScroll - x); if (d < bd) { bd = d; best = i } }
         return best
     }
 
@@ -860,7 +883,8 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 pressedTarget = null
                 pressedPreedit = false
                 downY = e.y; vDrag = false
-                if (mode == Mode.EDIT && e.x < editLimit) {
+                editSelecting = mode == Mode.EDIT && e.x < editLimit
+                if (editSelecting) {
                     editCaret = editCaretAt(e.x); listener?.onEditCaret(editCaret); invalidate()
                     vt?.recycle(); vt = null
                     return true
@@ -884,8 +908,8 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
             }
             MotionEvent.ACTION_MOVE -> {
                 if (abs(e.x - downX) > slop || abs(e.y - downY) > slop) handler.removeCallbacks(patRunnable)
-                if (mode == Mode.EDIT && e.x < editLimit) {
-                    val p = editCaretAt(e.x)
+                if (mode == Mode.EDIT && editSelecting) {
+                    val p = editCaretAt(e.x.coerceIn(0f, editLimit.coerceAtLeast(0f)))
                     if (p != editCaret) { editCaret = p; listener?.onEditCaret(p); invalidate() }
                     return true
                 }
@@ -921,7 +945,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 pressedGreet = null
                 // held 小K: the pat was the whole gesture
                 if (patted) { patted = false; pressedTool = null; invalidate(); vt?.recycle(); vt = null; return true }
-                if (mode == Mode.EDIT && e.x < editLimit) return true
+                if (editSelecting) { editSelecting = false; vt?.recycle(); vt = null; return true }
                 if (vDrag) {
                     vt?.computeCurrentVelocity(1000)
                     onVerticalDrag?.invoke(2, e.rawY, vt?.yVelocity ?: 0f)
@@ -945,8 +969,8 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                         postInvalidateOnAnimation()
                     }
                     pressedPreedit && preeditRect.contains(e.x, e.y) && mode == Mode.CANDIDATES && abs(e.x - downX) < slop -> {
-                        tp.textSize = sp(Ui.SMALL)
-                        val x = e.x - dp(12f)
+                        tp.textSize = sp(Ui.SMALL); tp.typeface = Ui.regular
+                        val x = e.x - preeditLeft
                         var idx = 0
                         while (idx < preedit.length && tp.measureText(preedit, 0, idx + 1) - tp.measureText(preedit, idx, idx + 1) / 2 < x) idx++
                         listener?.onPreeditTap(idx)
@@ -965,6 +989,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 invalidate()
             }
             MotionEvent.ACTION_CANCEL -> {
+                editSelecting = false
                 handler.removeCallbacks(longRunnable)
                 handler.removeCallbacks(patRunnable); patted = false
                 cancelCandidateTouch()
