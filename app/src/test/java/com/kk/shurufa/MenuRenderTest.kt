@@ -17,6 +17,7 @@ import com.kk.shurufa.keyboard.PickList
 import com.kk.shurufa.keyboard.PopupOverlay
 import com.kk.shurufa.online.Llm
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -116,6 +117,46 @@ class MenuRenderTest {
         f.invalidate(); save("bar_ai", f)
         bar.showMath("uni", simple = true); bar.showMoney("1050" to "壹仟零伍拾元整"); f.invalidate(); save("bar_money", f)
         bar.showMoney(null)
+    }
+
+    @Test fun clipboardMenuDismissesWhenACardWithTheSameLabelIsReplaced() {
+        val overlay = PopupOverlay(ctx, prefs)
+        val strip = com.kk.shurufa.keyboard.ClipStrip(ctx, prefs).apply { this.overlay = overlay }
+        val width = (320 * d).toInt()
+        val height = (240 * d).toInt()
+        overlay.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+        overlay.layout(0, 0, width, height)
+        strip.setCards(listOf(com.kk.shurufa.keyboard.ClipStrip.Card("482913", "验证码", false, key = "first message")), false)
+        val anchor = RectF(20 * d, 100 * d, 80 * d, 140 * d)
+        overlay.showOptions(anchor, 40 * d, listOf(Output("删除", "§del")), anchor.centerX(), selectFirst = false)
+        var choices = 0
+        overlay.finishMenu(strip) { choices++ }
+        assertTrue(overlay.sticky)
+        strip.setCards(listOf(com.kk.shurufa.keyboard.ClipStrip.Card("482913", "验证码", false, key = "second message")), true)
+        assertTrue(!overlay.sticky)
+        assertEquals(0, choices)
+    }
+
+    @Test fun liftingOutsideAModelPickerDoesNotSelectARow() {
+        val view = View(ctx)
+        val picker = PickList(view)
+        picker.items = listOf(PickList.Item("a", "Model A"), PickList.Item("b", "Model B"))
+        val bitmap = Bitmap.createBitmap((300 * d).toInt(), (160 * d).toInt(), Bitmap.Config.ARGB_8888)
+        try {
+            picker.draw(Canvas(bitmap), RectF(10 * d, 10 * d, 290 * d, 140 * d),
+                com.kk.shurufa.keyboard.KbTheme.resolve(ctx, prefs), 12 * d)
+            fun touch(action: Int, x: Float): String? {
+                val event = android.view.MotionEvent.obtain(0, 0, action, x * d, 30 * d, 0)
+                return try { picker.onTouch(event) } finally { event.recycle() }
+            }
+            touch(android.view.MotionEvent.ACTION_DOWN, 100f)
+            assertEquals(null, touch(android.view.MotionEvent.ACTION_UP, 299f))
+            touch(android.view.MotionEvent.ACTION_DOWN, 100f)
+            assertEquals("a", touch(android.view.MotionEvent.ACTION_UP, 100f))
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     private fun setPicking(v: Any, value: Any?) {

@@ -193,12 +193,12 @@ class ClipboardFeature(private val host: Host) {
         favItems = all.filter { it.pinned && shown(it) }
         strip.emptyText = if (only == null) "复制过的文字会出现在这里" else "最近没有复制过${only.title}"
         strip.setCards(recent.map { e ->
-            if (ClipImages.isImage(e.text)) ClipStrip.Card("", ClipKind.IMAGE.title, e.pinned, isImage = true, image = thumb(e.text))
-            else ClipStrip.Card(text(e), kinds[e.text]?.kind?.title.orEmpty(), e.pinned)
+            if (ClipImages.isImage(e.text)) ClipStrip.Card("", ClipKind.IMAGE.title, e.pinned, isImage = true, image = thumb(e.text), key = e.text)
+            else ClipStrip.Card(text(e), kinds[e.text]?.kind?.title.orEmpty(), e.pinned, key = e.text)
         }, keep)
         favs.header = if (favItems.isEmpty()) "收藏" else "收藏 ${favItems.size}"
         favs.tags = favItems.map { kinds[it.text]?.kind?.title.orEmpty() }
-        favs.setItems(favItems.map { short(text(it)) }, resetScroll = !keep)
+        favs.setItems(favItems.map { short(text(it)) }, resetScroll = !keep, keys = favItems.map { it.text })
     }
 
     private fun short(t: String): String {

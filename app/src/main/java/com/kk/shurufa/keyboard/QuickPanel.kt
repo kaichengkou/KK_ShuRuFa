@@ -7,13 +7,14 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.view.MotionEvent
 import com.kk.shurufa.Prefs
-import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * 快捷面板: everything on one page, in the order it is reached for. Switches first, as chips that
  * take the accent's tint when on (the chip is the state); then rows of things to insert or open,
- * each row named at its start; links to the settings last, small. No pages to swipe through.
+ * each row named at its start; links to the settings last. The keyboard scrolls this page when
+ * the content needs more height than the space available.
  */
 @SuppressLint("ViewConstructor")
 class QuickPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
@@ -30,6 +31,7 @@ class QuickPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
             // a switch that changes fades into its new state instead of jumping
             v.flatMap { it.tiles }.forEach { t -> fills.getOrPut(t.id) { Tween(if (t.on == true) 1f else 0f) }.animateTo(if (t.on == true) 1f else 0f, dur(Motion.SWAP + 60)) }
             field = v
+            requestLayout()
             invalidate()
             readerChanged()
         }
@@ -48,7 +50,7 @@ class QuickPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+    private val tp = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val ip = Paint(Paint.ANTI_ALIAS_FLAG)
     private val hits = Hits()
     private val fills = HashMap<String, Tween>()
@@ -62,83 +64,98 @@ class QuickPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         invalidate()
     }
 
+    private class Placement(val tile: Tile, val bounds: RectF, val kind: Kind, val glyph: String?)
+    private class Heading(val title: String, val y: Float)
+    private class Page(val placements: List<Placement>, val headings: List<Heading>, val footerTop: Float?, val height: Float)
+    private var page = Page(emptyList(), emptyList(), null, 0f)
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = MeasureSpec.getSize(widthMeasureSpec)
+        page = layoutPage(width.toFloat())
+        setMeasuredDimension(width, resolveSize(page.height.roundToInt(), heightMeasureSpec))
+    }
+
+    private fun layoutPage(width: Float): Page {
+        val placements = ArrayList<Placement>()
+        val headings = ArrayList<Heading>()
+        val pad = dp(12f)
+        val gap = dp(8f)
+        val right = width - pad
+        var y = dp(10f)
+        var footerTop: Float? = null
+        for (section in sections) {
+            if (section.tiles.isEmpty()) continue
+            if (section.kind == Kind.SWITCHES) {
+                val h = dp(40f)
+                val w = ((width - 2 * pad - 3 * gap) / 4).coerceAtLeast(1f)
+                section.tiles.forEachIndexed { i, tile ->
+                    val x = pad + i % 4 * (w + gap)
+                    val top = y + i / 4 * (h + gap)
+                    placements += Placement(tile, RectF(x, top, x + w, top + h), section.kind, null)
+                }
+                y += ((section.tiles.size + 3) / 4) * (h + gap) + dp(2f)
+                continue
+            }
+
+            val footer = section.kind == Kind.FOOTER
+            if (footer) footerTop = y
+            val rowH = dp(if (footer) 34f else 36f)
+            if (section.label.isNotEmpty()) headings += Heading(section.label, y + rowH / 2)
+            val left = pad + if (section.label.isNotEmpty()) dp(40f) else 0f
+            var x = left
+            tp.typeface = Ui.regular
+            tp.textSize = sp(if (footer) Ui.SMALL else Ui.LABEL)
+            for (tile in section.tiles) {
+                val glyph = glyphOf(tile.id)?.takeIf { it == Icons.KAY || it in Icons.all }
+                val extra = if (glyph != null) dp(if (footer) 36f else 42f) else dp(26f)
+                val w = (tp.measureText(tile.title) + extra).coerceAtMost((right - left).coerceAtLeast(1f))
+                if (x != left && x + w > right) {
+                    x = left
+                    y += rowH + dp(4f)
+                }
+                placements += Placement(tile, RectF(x, y, x + w, y + rowH), section.kind, glyph)
+                x += w + dp(5f)
+            }
+            y += rowH + gap
+        }
+        return Page(placements, headings, footerTop, y)
+    }
+
     override fun onDraw(c: Canvas) {
         val t = theme
         c.drawColor(t.background)
         hits.clear()
-        val padX = dp(12f)
-        val gap = dp(8f)
-        val switches = sections.firstOrNull { it.kind == Kind.SWITCHES }
-        val rows = sections.filter { it.kind == Kind.ROW && it.tiles.isNotEmpty() }
-        val footer = sections.firstOrNull { it.kind == Kind.FOOTER }
-        val switchRows = ((switches?.tiles?.size ?: 0) + 3) / 4
-        // heights fit the panel: switch chips shrink a little on a short keyboard, never below 34dp
-        val rowH = dp(34f); val footH = dp(30f)
-        val fixed = dp(10f) + rows.size * (rowH + gap) + (if (footer != null) footH + dp(4f) else 0f) + dp(6f) +
-            rows.count { rowWidth(it) > width - 2 * padX - dp(40f) } * (rowH + dp(6f))
-        val sw = ((height - fixed) / max(1, switchRows) - gap).coerceIn(dp(34f), dp(44f))
         val a = appear.value
         var again = appear.running || press.running
-        var y = dp(10f)
-        var n = 0
-        // switches: 4 to a row
-        switches?.let { s ->
-            val w = (width - 2 * padX - 3 * gap) / 4
-            s.tiles.forEachIndexed { i, tile ->
-                val col = i % 4; val row = i / 4
-                val x = padX + col * (w + gap)
-                val ty = y + row * (sw + gap) + rise(a, n++)
-                r.set(x, ty, x + w, ty + sw)
-                val fill = fills[tile.id]
-                if (fill?.running == true) again = true
-                drawSwitch(c, tile, r, fill?.value ?: 0f, alpha(a, n))
-                hits.add(tile.id, r)
-            }
-            y += switchRows * (sw + gap) + dp(2f)
+        val bottomSpace = (height - page.height).coerceAtLeast(0f)
+        page.footerTop?.let { top ->
+            bg.color = t.divider
+            c.drawRect(dp(12f), top + bottomSpace - dp(3f), width - dp(12f), top + bottomSpace - dp(3f) + dp(1f), bg)
         }
-        // rows of actions: a quiet name, then chips as wide as their words
-        for (row in rows) {
-            tp.textAlign = Paint.Align.LEFT; tp.typeface = Ui.medium; tp.textSize = sp(Ui.SMALL); tp.color = t.hint
-            drawText(c, row.label, padX + dp(2f), y + rowH / 2, tp)
-            var x = padX + dp(40f)
-            for (tile in row.tiles) {
-                tp.typeface = Ui.regular; tp.textSize = sp(Ui.LABEL)
-                // in a row, only a real icon: a text glyph (日 before 日期) would say the name twice
-                val glyph = glyphOf(tile.id)?.takeIf { Icons.all.containsKey(it) }
-                val cw = tp.measureText(tile.title) + dp(if (glyph != null) 42f else 26f)
-                if (x + cw > width - padX) { x = padX + dp(40f); y += rowH + dp(6f) }
-                val up = rise(a, n++)
-                r.set(x, y + up, x + cw, y + rowH + up)
-                drawChip(c, tile, r, glyph, alpha(a, n))
-                hits.add(tile.id, r)
-                x += cw + dp(6f)
+        tp.textAlign = Paint.Align.LEFT
+        tp.typeface = Ui.medium
+        tp.textSize = sp(Ui.SMALL)
+        tp.color = t.hint
+        page.headings.forEach { drawText(c, it.title, dp(14f), it.y, tp) }
+        page.placements.forEachIndexed { i, p ->
+            val tile = p.tile
+            val shift = if (p.kind == Kind.FOOTER) bottomSpace else 0f
+            val alpha = alpha(a, i + 1)
+            if (alpha <= 0f) return@forEachIndexed
+            r.set(p.bounds)
+            r.offset(0f, shift + rise(a, i))
+            when (p.kind) {
+                Kind.SWITCHES -> {
+                    val fill = fills[tile.id]
+                    if (fill?.running == true) again = true
+                    drawSwitch(c, tile, r, fill?.value ?: 0f, alpha)
+                }
+                Kind.ROW -> drawChip(c, tile, r, p.glyph, alpha)
+                Kind.FOOTER -> drawLink(c, tile, r, p.glyph, alpha)
             }
-            y += rowH + gap
-        }
-        // the way to the settings, last and small
-        footer?.let { f ->
-            val fy = height - footH - dp(6f)
-            var x = width - padX
-            for (tile in f.tiles.reversed()) {
-                tp.typeface = Ui.regular; tp.textSize = sp(Ui.SMALL)
-                val glyph = glyphOf(tile.id)
-                val cw = tp.measureText(tile.title) + dp(if (glyph != null) 36f else 20f)
-                r.set(x - cw, fy, x, fy + footH)
-                drawLink(c, tile, r, glyph, alpha(a, n++))
-                hits.add(tile.id, r)
-                x -= cw + dp(4f)
-            }
+            hits.add(tile.id, r)
         }
         if (again) postInvalidateOnAnimation()
-    }
-
-    /** How wide a row's chips are together (to know whether it needs a second line). */
-    private fun rowWidth(s: Section): Float {
-        tp.typeface = Ui.regular; tp.textSize = sp(Ui.LABEL)
-        return s.tiles.sumOf { t ->
-            val g = glyphOf(t.id)?.takeIf { Icons.all.containsKey(it) }
-            (tp.measureText(t.title) + dp(if (g != null) 42f else 26f) + dp(6f)).toDouble()
-        }.toFloat()
     }
 
     /** Things arrive one after another, from a little lower. */
@@ -146,7 +163,7 @@ class QuickPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private fun alpha(a: Float, i: Int) = stagger(a, i)
     private fun stagger(a: Float, i: Int): Float { val d = (i * 0.03f).coerceAtMost(0.4f); return ((a - d) / (1 - d)).coerceIn(0f, 1f) }
 
-    private fun glyphOf(id: String) = GLYPHS[id] ?: GLYPHS[id.removePrefix("tool:")]
+    private fun glyphOf(id: String) = if (id == "tool:ai") prefs.kayIcon else GLYPHS[id] ?: GLYPHS[id.removePrefix("tool:")]
 
     private fun pressOf(id: String) = if (pressed == id) press.value else 0f
 
@@ -179,13 +196,16 @@ class QuickPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private fun drawChip(c: Canvas, tile: Tile, rr: RectF, glyph: String?, alpha: Float) {
         val t = theme
         val pv = pressOf(tile.id)
-        bg.color = Colors.fade(Colors.blend(t.soft, t.softPressed, pv), alpha)
-        c.drawRoundRect(rr, rr.height() / 2, rr.height() / 2, bg)
+        bg.color = Colors.fade(Colors.blend(Colors.fade(t.soft, 0.52f), t.softPressed, pv), alpha)
+        val radius = dp(10f)
+        c.drawRoundRect(rr, radius, radius, bg)
         val ink = Colors.fade(t.ink, alpha)
         var tx = rr.left + dp(13f)
         if (glyph != null) { drawGlyph(c, glyph, rr.left + dp(19f), rr.centerY(), dp(15f), Colors.fade(t.inkSoft, alpha)); tx = rr.left + dp(31f) }
         tp.textAlign = Paint.Align.LEFT; tp.typeface = Ui.regular; tp.textSize = sp(Ui.LABEL); tp.color = ink
-        drawText(c, tile.title, tx, rr.centerY(), tp)
+        val shown = android.text.TextUtils.ellipsize(tile.title, tp,
+            (rr.right - tx - dp(5f)).coerceAtLeast(0f), android.text.TextUtils.TruncateAt.END)
+        drawText(c, shown, tx, rr.centerY(), tp)
     }
 
     private fun drawLink(c: Canvas, tile: Tile, rr: RectF, glyph: String?, alpha: Float) {
@@ -196,12 +216,14 @@ class QuickPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         var tx = rr.left + dp(10f)
         if (glyph != null) { drawGlyph(c, glyph, rr.left + dp(16f), rr.centerY(), dp(14f), ink); tx = rr.left + dp(26f) }
         tp.textAlign = Paint.Align.LEFT; tp.typeface = Ui.regular; tp.textSize = sp(Ui.SMALL); tp.color = ink
-        drawText(c, tile.title, tx, rr.centerY(), tp)
+        val shown = android.text.TextUtils.ellipsize(tile.title, tp,
+            (rr.right - tx - dp(5f)).coerceAtLeast(0f), android.text.TextUtils.TruncateAt.END)
+        drawText(c, shown, tx, rr.centerY(), tp)
     }
 
     /** An icon by name, or a short text glyph (繁, 日, 壹 …). */
     private fun drawGlyph(c: Canvas, glyph: String, cx: Float, cy: Float, size: Float, color: Int, filled: Boolean = false) {
-        if (Icons.all.containsKey(glyph)) {
+        if (glyph == Icons.KAY || glyph in Icons.all) {
             ip.color = color
             Icons.draw(c, glyph, cx, cy, size, ip, filled = filled)
         } else {
@@ -224,7 +246,8 @@ class QuickPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 val id = hits.at(e.x, e.y)
                 if (id != null && id == pressed) onTile?.invoke(id)
                 press.animateTo(0f, dur(Motion.RELEASE))
-                postDelayed({ pressed = null; invalidate() }, dur(Motion.RELEASE))
+                val released = pressed
+                postDelayed({ if (pressed == released && press.target == 0f) pressed = null; invalidate() }, dur(Motion.RELEASE))
                 invalidate()
             }
             MotionEvent.ACTION_CANCEL -> { pressed = null; invalidate() }

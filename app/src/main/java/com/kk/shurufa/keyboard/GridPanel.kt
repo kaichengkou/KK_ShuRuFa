@@ -82,6 +82,7 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     enum class CellStyle { SOLID, SOFT, RAIL, FLAT, CARD, PLAIN }
 
     private var items: List<String> = emptyList()
+    private var itemKeys: List<String> = emptyList()
     private val cells = mutableListOf<RectF>()
     private var contentH = 0f
     private var scrollPos = 0f
@@ -103,7 +104,16 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private var fadeTop: LinearGradient? = null
     private var fadeBottom: LinearGradient? = null
 
-    fun setItems(list: List<String>, resetScroll: Boolean = true) {
+    /** [keys] identify the underlying items when [list] contains shortened labels. */
+    fun setItems(list: List<String>, resetScroll: Boolean = true, keys: List<String> = list) {
+        if (itemKeys != keys || items != list) {
+            handler.removeCallbacks(longRunnable)
+            pressed = -1
+            if (menuFor >= 0) overlay?.hideOptions()
+            menuFor = -1
+            overlay?.dismissMenu(this)
+        }
+        itemKeys = keys
         items = list
         layouts.clear()
         if (resetScroll) { scrollPos = 0f; scroller.forceFinished(true) }
@@ -438,8 +448,8 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         if (rows.isNullOrEmpty() && opts.isEmpty()) return@Runnable
         locateIn(overlay)
         val r = RectF(cells[i]).apply { offset(layerOffset[0], -scrollPos + layerOffset[1]) }
-        if (!rows.isNullOrEmpty()) overlay?.showOptionRows(r, dp(44f), rows, downX + layerOffset[0])
-        else overlay?.showOptions(r, dp(44f), opts, downX + layerOffset[0])
+        if (!rows.isNullOrEmpty()) overlay?.showOptionRows(r, dp(44f), rows, downX + layerOffset[0], selectFirst = false)
+        else overlay?.showOptions(r, dp(44f), opts, downX + layerOffset[0], selectFirst = false)
         menuFor = i
         onFeedback?.invoke(Feel.POPUP)
         invalidate()
@@ -507,13 +517,9 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 val held = SystemClock.uptimeMillis() - downAt
                 when {
                     menuFor >= 0 -> {
-                        val o = overlay
                         val idx = menuFor
-                        if (o == null || o.pickedByDrag()) {
-                            o?.selected()?.let { onLongOption?.invoke(idx, it) }
-                            o?.hideOptions()
-                        } else o.stick { pick -> pick?.let { onLongOption?.invoke(idx, it) } }   // stays open for a tap
                         menuFor = -1
+                        overlay?.finishMenu(this) { onLongOption?.invoke(idx, it) }
                     }
                     dragging -> {
                         vt?.computeCurrentVelocity(1000)

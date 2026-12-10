@@ -31,7 +31,14 @@ import kotlin.math.roundToInt
 @SuppressLint("ViewConstructor")
 class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
     /** A clip: its text, or a picture ([image] is its thumbnail; null while it loads). */
-    data class Card(val text: String, val tag: String, val starred: Boolean, val isImage: Boolean = false, val image: android.graphics.Bitmap? = null)
+    data class Card(
+        val text: String,
+        val tag: String,
+        val starred: Boolean,
+        val isImage: Boolean = false,
+        val image: android.graphics.Bitmap? = null,
+        val key: String = text,
+    )
 
     var title = "最近"
     /** 清空 in the title line: the first tap asks (再点一次清空), a second within a few seconds clears. */
@@ -63,6 +70,15 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private val body = TextPaint(Paint.ANTI_ALIAS_FLAG)
 
     fun setCards(list: List<Card>, keepPosition: Boolean) {
+        if (cards.size != list.size || cards.indices.any { cards[it].key != list[it].key || cards[it].starred != list[it].starred }) {
+            handler.removeCallbacks(longRunnable)
+            pressed = -1
+            if (menuFor >= 0) overlay?.hideOptions()
+            menuFor = -1
+            overlay?.dismissMenu(this)
+            clearAsked = 0L
+            handler.removeCallbacks(expireClear)
+        }
         cards = list
         layouts.clear(); shaders.clear()
         measureCards()
@@ -274,10 +290,17 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private var vt: VelocityTracker? = null
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private val handler = Handler(Looper.getMainLooper())
+    private val expireClear = Runnable {
+        clearAsked = 0L
+        invalidate()
+        readerChanged()
+    }
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         handler.removeCallbacks(longRunnable)
+        handler.removeCallbacks(expireClear)
+        clearAsked = 0L
     }
 
     private fun hit(x: Float, y: Float): Int {
@@ -292,7 +315,8 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
         if (opts.isEmpty()) return@Runnable
         locateIn(overlay)
         val r = onLayer(rectOf(i))
-        overlay?.showOptions(RectF(r.left, r.top, r.right, r.top + dp(44f)), dp(44f), opts, downX + layerOffset[0])
+        overlay?.showOptions(RectF(r.left, r.top, r.right, r.top + dp(44f)), dp(44f), opts,
+            downX + layerOffset[0], selectFirst = false)
         menuFor = i
         onFeedback?.invoke(Feel.POPUP)
         invalidate()
@@ -308,8 +332,17 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     /** 清空 was tapped: the first tap asks, a second soon after clears. */
     private fun clearTapped() {
-        if (asking) { clearAsked = 0L; onClear?.invoke() } else { clearAsked = android.os.SystemClock.uptimeMillis(); onFeedback?.invoke(Feel.TICK) }
+        handler.removeCallbacks(expireClear)
+        if (asking) {
+            clearAsked = 0L
+            onClear?.invoke()
+        } else {
+            clearAsked = android.os.SystemClock.uptimeMillis()
+            onFeedback?.invoke(Feel.TICK)
+            handler.postDelayed(expireClear, clearAskMs)
+        }
         invalidate()
+        readerChanged()
     }
 
     // ---- 读屏: the cards in view, by their kind and text, and 清空 ----
@@ -394,13 +427,9 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 val held = android.os.SystemClock.uptimeMillis() - downAt
                 when {
                     menuFor >= 0 -> {
-                        val o = overlay
                         val idx = menuFor
-                        if (o == null || o.pickedByDrag()) {
-                            o?.selected()?.let { onLongOption?.invoke(idx, it) }
-                            o?.hideOptions()
-                        } else o.stick { pick -> pick?.let { onLongOption?.invoke(idx, it) } }   // stays open for a tap
                         menuFor = -1
+                        overlay?.finishMenu(this) { onLongOption?.invoke(idx, it) }
                     }
                     dragging -> {
                         vt?.computeCurrentVelocity(1000)

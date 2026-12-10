@@ -52,7 +52,11 @@ class KeyboardRenderTest {
         override fun onOutput(key: Key, output: Output) { events += "out:${output.text}" }
         override fun onFunction(key: Key) { events += "fn:${key.fn?.id}" }
         override fun longOptions(key: Key): List<Output> =
-            if (key.main?.text == "a") listOf(Output.of("～"), Output.of("A"), Output.of("a"), Output.of("á")) else emptyList()
+            when {
+                key.main?.text == "a" -> listOf(Output.of("～"), Output.of("A"), Output.of("a"), Output.of("á"))
+                key.fn == Fn.LANGUAGE -> listOf(Output("中文", "§lang:zh"), Output("English", "§lang:en"))
+                else -> emptyList()
+            }
         override fun longOptionRows(key: Key): List<List<Output>> =
             if (key.main?.text == "l") listOf(listOf(Output.of("？"), Output.of("?"), Output.of("¿")), listOf(Output.of("L"), Output.of("l"), Output.of("ł")))
             else listOf(longOptions(key))
@@ -109,6 +113,36 @@ class KeyboardRenderTest {
     }
 
     private fun idle(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+
+    @Test fun functionMenuWaitsForAnExplicitChoice() {
+        kb.setRows(LayoutRepo(ctx).keyboard("zh").rows)
+        layoutRoot()
+        val (x, y) = keyCenter { it.fn == Fn.LANGUAGE }
+        fun openMenu() {
+            touch(MotionEvent.ACTION_DOWN, x, y)
+            idle(600)
+            touch(MotionEvent.ACTION_UP, x, y)
+            assertTrue(overlay.sticky)
+            assertTrue(events.isEmpty())
+        }
+        openMenu()
+        shot("menu_language_waiting")
+        val now = SystemClock.uptimeMillis()
+        val outside = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 0f, overlay.height - 1f, 0)
+        try {
+            assertTrue(root.dispatchTouchEvent(outside))
+        } finally {
+            outside.recycle()
+        }
+        assertTrue(events.isEmpty())
+        assertTrue(!overlay.sticky)
+        openMenu()
+        val provider = overlay.accessibilityNodeProvider!!
+        assertEquals("English", provider.createAccessibilityNodeInfo(1)!!.contentDescription.toString())
+        assertTrue(provider.performAction(1, AccessibilityNodeInfo.ACTION_CLICK, null))
+        assertEquals(listOf("opt:§lang:en"), events)
+        assertTrue(!overlay.sticky)
+    }
 
     /**
      * 落点自适应: a tap just inside q, next to w, reads as q until the keyboard has seen that this

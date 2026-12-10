@@ -160,7 +160,10 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     private fun switchTo(m: Mode) {
-        if (m != mode) { fade.set(0f); fade.animateTo(1f, dur(Motion.SWAP), Motion.ENTER) }
+        if (m != mode) {
+            cancelCandidateTouch()
+            fade.set(0f); fade.animateTo(1f, dur(Motion.SWAP), Motion.ENTER)
+        }
         mode = m
         invalidate()
         readerChanged()
@@ -250,6 +253,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val entering = mode != Mode.CANDIDATES
         // more of the same menu (fetched as the row was scrolled): the row stays where it is
         val more = !entering && pre == preedit && cands.size > candidates.size && cands.subList(0, candidates.size) == candidates
+        if (!more && (entering || pre != preedit || cands != candidates)) cancelCandidateTouch()
         preedit = pre; candidates = cands; notes = annotations; caret = caretIndex
         if (entering) { fade.set(0f); fade.animateTo(1f, dur(120), Motion.ENTER) }
         if (!more) { scrollX0 = 0f; scroller.forceFinished(true); moreAskedAt = -1 }
@@ -259,6 +263,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     fun showPredictions(words: List<String>, label: String = "", marks: List<String> = emptyList()) {
+        if (words != candidates) cancelCandidateTouch()
         preedit = ""; candidates = words; notes = marks; predictionLabel = label
         scrollX0 = 0f; scroller.forceFinished(true)
         switchTo(Mode.PREDICTIONS)
@@ -419,7 +424,12 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 tp.typeface = Ui.regular
             } else {
                 ip.color = ink
-                Icons.draw(c, tool.id, cx, cy, dp(Ui.TOOL_ICON), ip, t = t)
+                val size = when (tool) {
+                    Tool.TRANSLATE -> Ui.TOOL_ICON - 1f
+                    Tool.QUICK, Tool.MIC -> Ui.TOOL_ICON + 1f
+                    else -> Ui.TOOL_ICON
+                }
+                Icons.draw(c, tool.id, cx, cy, dp(size), ip, t = t)
             }
             hits.add("tool:${tool.id}", cx - slot / 2, 0f, cx + slot / 2, height.toFloat())
         }
@@ -807,7 +817,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         locateIn(overlay)
         val r = RectF(candRects[i]).apply { offset(-scrollX0 + layerOffset[0], layerOffset[1]) }
         overlay?.showOptions(RectF(r.left, r.bottom + r.height(), r.right, r.bottom + r.height() * 2), r.height(), opts,
-            downX + layerOffset[0], fingerY = downY + layerOffset[1])
+            downX + layerOffset[0], fingerY = downY + layerOffset[1], selectFirst = false)
         menuOpen = true
         listener?.onFeedback(Feel.POPUP)
     }
@@ -821,6 +831,18 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     private var rawScroll = 0f
+    private var pressedTarget: String? = null
+    private var pressedPreedit = false
+
+    internal fun cancelCandidateTouch() {
+        pressedCand = -1
+        pressedTarget = null
+        pressedPreedit = false
+        handler.removeCallbacks(longRunnable)
+        if (menuOpen) overlay?.hideOptions()
+        menuOpen = false
+        overlay?.dismissMenu(this)
+    }
 
     private fun candidateAt(x: Float, y: Float): Int {
         for (i in 0 until candCount) if (candRects[i].contains(x + scrollX0, y)) return i
@@ -835,6 +857,8 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 scroller.forceFinished(true)
+                pressedTarget = null
+                pressedPreedit = false
                 downY = e.y; vDrag = false
                 if (mode == Mode.EDIT && e.x < editLimit) {
                     editCaret = editCaretAt(e.x); listener?.onEditCaret(editCaret); invalidate()
@@ -846,6 +870,8 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 pressedCand = if (list && e.x < width - dp(END_DP) && !preeditRect.contains(e.x, e.y)) candidateAt(e.x, e.y) else -1
                 if (pressedCand >= 0 && (mode == Mode.CANDIDATES || mode == Mode.PREDICTIONS)) handler.postDelayed(longRunnable, LongPress.delay(450))
                 val hit = hits.at(e.x, e.y)
+                pressedTarget = hit
+                pressedPreedit = mode == Mode.CANDIDATES && preeditRect.contains(e.x, e.y)
                 pressedTool = hit?.takeIf { mode == Mode.TOOLBAR && it.startsWith("tool:") }?.let { Tool.of(it.removePrefix("tool:")) }
                 patted = false
                 if (pressedTool == Tool.AI) handler.postDelayed(patRunnable, 420)
@@ -904,13 +930,9 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 }
                 when {
                     menuOpen -> {
-                        val o = overlay
                         val idx = if (mode == Mode.PREDICTIONS) -1 - pressedCand else pressedCand
-                        if (o == null || o.pickedByDrag()) {
-                            o?.selected()?.let { listener?.onCandidateOption(idx, it) }
-                            o?.hideOptions()
-                        } else o.stick { pick -> pick?.let { listener?.onCandidateOption(idx, it) } }
                         menuOpen = false
+                        overlay?.finishMenu(this) { listener?.onCandidateOption(idx, it) }
                     }
                     dragging -> {
                         vt?.computeCurrentVelocity(1000)
@@ -922,7 +944,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                         }
                         postInvalidateOnAnimation()
                     }
-                    preeditRect.contains(e.x, e.y) && mode == Mode.CANDIDATES && abs(e.x - downX) < slop -> {
+                    pressedPreedit && preeditRect.contains(e.x, e.y) && mode == Mode.CANDIDATES && abs(e.x - downX) < slop -> {
                         tp.textSize = sp(Ui.SMALL)
                         val x = e.x - dp(12f)
                         var idx = 0
@@ -931,18 +953,21 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                     }
                     pressedCand >= 0 -> {
                         val i = pressedCand
-                        if (mode == Mode.PREDICTIONS) listener?.onCandidate(-1 - i) else listener?.onCandidate(i)
+                        if (list && candidateAt(e.x, e.y) == i) {
+                            listener?.onCandidate(if (mode == Mode.PREDICTIONS) -1 - i else i)
+                        }
                     }
-                    else -> hits.at(e.x, e.y)?.let { tap(it) }
+                    else -> pressedTarget?.takeIf { it == hits.at(e.x, e.y) }?.let { tap(it) }
                 }
-                pressedCand = -1; pressedTool = null; pressedClip = false; pressedDone = false; pressedQuery = false
+                pressedCand = -1; pressedTarget = null; pressedPreedit = false
+                pressedTool = null; pressedClip = false; pressedDone = false; pressedQuery = false
                 vt?.recycle(); vt = null
                 invalidate()
             }
             MotionEvent.ACTION_CANCEL -> {
                 handler.removeCallbacks(longRunnable)
                 handler.removeCallbacks(patRunnable); patted = false
-                if (menuOpen) { overlay?.hideOptions(); menuOpen = false }
+                cancelCandidateTouch()
                 if (dragging) { scroller.springBack(scrollX0.toInt(), 0, 0, scrollMax.toInt(), 0, 0); postInvalidateOnAnimation() }
                 pressedCand = -1; pressedTool = null; pressedClip = false; pressedDone = false; pressedQuery = false
                 vt?.recycle(); vt = null; invalidate()

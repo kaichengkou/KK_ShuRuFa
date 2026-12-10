@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.view.MotionEvent
+import android.view.View
 import com.kk.shurufa.Prefs
 import kotlin.math.abs
 import kotlin.math.floor
@@ -27,6 +28,14 @@ class PopupOverlay(context: Context, prefs: Prefs) : KbView(context, prefs) {
     init {
         isClickable = false
         isFocusable = false
+        readable {
+            if (!sticky) emptyList() else cells.flatMapIndexed { row, line ->
+                line.mapIndexed { col, bounds ->
+                    val option = rows[row][col]
+                    Readable(option.label, RectF(bounds)) { closeSticky(option) }
+                }
+            }
+        }
     }
 
     // Never ask for height of our own: the input view must be as tall as the keys, not the screen.
@@ -102,9 +111,9 @@ class PopupOverlay(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private val pad get() = dp(5f)
 
     /** [fingerY]: where the finger really is, when the menu is not anchored on it (the candidate bar). */
-    fun showOptionRows(key: RectF, keyH: Float, options: List<List<Output>>, fingerX: Float, fingerY: Float? = null) {
+    fun showOptionRows(key: RectF, keyH: Float, options: List<List<Output>>, fingerX: Float, fingerY: Float? = null, selectFirst: Boolean = true) {
         val all = options.flatten()
-        if (all.isEmpty()) return
+        if (all.isEmpty() || width <= dp(20f)) return
         words = all.any { it.text.startsWith("§") || glyphs(it.label) > 3 }
         cellH = keyH * 1.02f
         mirror = key.centerX() > width / 2f
@@ -118,7 +127,7 @@ class PopupOverlay(context: Context, prefs: Prefs) : KbView(context, prefs) {
             for (row in options) {
                 var line = mutableListOf<Output>(); var ws = mutableListOf<Float>(); var used = 0f
                 for (o in row) {
-                    val w = (text.measureText(o.label) + 2 * padX).coerceIn(dp(56f), avail)
+                    val w = (text.measureText(o.label) + 2 * padX).coerceAtLeast(dp(56f)).coerceAtMost(avail)
                     if (line.isNotEmpty() && used + w > avail) { lines += line; lw += ws; line = mutableListOf(); ws = mutableListOf(); used = 0f }
                     line += o; ws += w; used += w
                 }
@@ -155,7 +164,8 @@ class PopupOverlay(context: Context, prefs: Prefs) : KbView(context, prefs) {
             }
         }
         keyBottom = key.bottom
-        selRow = 0; selCol = 0
+        selRow = if (selectFirst) 0 else -1
+        selCol = selRow
         startX = fingerX
         startY = fingerY ?: key.centerY()
         lastX = fingerX; lastY = startY
@@ -167,8 +177,8 @@ class PopupOverlay(context: Context, prefs: Prefs) : KbView(context, prefs) {
         invalidate()
     }
 
-    fun showOptions(key: RectF, keyH: Float, options: List<Output>, fingerX: Float, fingerY: Float? = null) =
-        showOptionRows(key, keyH, listOf(options), fingerX, fingerY)
+    fun showOptions(key: RectF, keyH: Float, options: List<Output>, fingerX: Float, fingerY: Float? = null, selectFirst: Boolean = true) =
+        showOptionRows(key, keyH, listOf(options), fingerX, fingerY, selectFirst)
 
     private var startX = 0f
     private var startY = 0f
@@ -227,20 +237,38 @@ class PopupOverlay(context: Context, prefs: Prefs) : KbView(context, prefs) {
     var sticky = false
         private set
     private var onChoose: ((Output?) -> Unit)? = null
+    private var menuOwner: View? = null
     /** Told when a sticky menu opens or closes (the window must then accept taps anywhere). */
     var onStickyChanged: ((Boolean) -> Unit)? = null
 
     /** True when the finger slid onto an option before lifting (classic drag-to-pick). */
-    fun pickedByDrag(): Boolean {
+    private fun pickedByDrag(): Boolean {
         val m = dp(10f)
         return moved && selRow >= 0 && lastX >= opRect.left - m && lastX <= opRect.right + m && lastY >= opRect.top - m && lastY <= opRect.bottom + m
     }
 
-    fun stick(choose: (Output?) -> Unit) {
+    private fun stick(choose: (Output?) -> Unit) {
         sticky = true; onChoose = choose
         selRow = -1
         onStickyChanged?.invoke(true)
+        readerChanged()
         invalidate()
+    }
+
+    /** A drag into the menu picks at once. Lifting on the trigger leaves it open for a tap. */
+    fun finishMenu(owner: View, choose: (Output) -> Unit) {
+        val pick = selected()?.takeIf { pickedByDrag() }
+        if (pick != null) {
+            hideOptions()
+            choose(pick)
+        } else {
+            menuOwner = owner
+            stick { it?.let(choose) }
+        }
+    }
+
+    internal fun dismissMenu(owner: View) {
+        if (menuOwner === owner) dismissSticky()
     }
 
     private fun optionAt(x: Float, y: Float): Pair<Int, Int>? {
@@ -254,9 +282,10 @@ class PopupOverlay(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     private fun closeSticky(pick: Output?) {
         val cb = onChoose
-        sticky = false; onChoose = null
+        sticky = false; onChoose = null; menuOwner = null
         hideOptions()
         onStickyChanged?.invoke(false)
+        readerChanged()
         cb?.invoke(pick)
     }
 
@@ -266,6 +295,10 @@ class PopupOverlay(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val hit = optionAt(e.x, e.y)
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                if (e.actionMasked == MotionEvent.ACTION_DOWN && !opRect.contains(e.x, e.y)) {
+                    closeSticky(null)
+                    return true
+                }
                 val r = hit?.first ?: -1
                 val c = hit?.second ?: -1
                 if (r != selRow || c != selCol) {

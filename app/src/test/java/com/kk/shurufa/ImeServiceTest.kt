@@ -221,6 +221,36 @@ class ImeServiceTest {
         ime.onDestroy()
     }
 
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    fun compactQuickPanelScrollsToItsToolsAndFooter() {
+        Prefs(ctx).apply { put(Prefs.KEY_HEIGHT, 36); put(Prefs.TOOLBAR_ITEMS, "") }
+        val (ime, view) = start("light")
+        ime.onTool(Tool.QUICK)
+        idle()
+        shot(view, "quick_compact_top")
+        val scroll = KkImeService::class.java.getDeclaredField("quickScroll")
+            .apply { isAccessible = true }.get(ime) as android.widget.ScrollView
+        val quick = scroll.getChildAt(0)
+        val hits = quick.javaClass.getDeclaredField("hits").apply { isAccessible = true }
+            .get(quick) as com.kk.shurufa.keyboard.Hits
+        val tool = hits.rect("tool:clipboard")!!
+        val footer = hits.rect("settings")!!
+        assertTrue("the short viewport scrolls", quick.height > scroll.height)
+        assertTrue("the footer comes after the tools", footer.top >= tool.bottom)
+        scroll.scrollTo(0, quick.height)
+        shot(view, "quick_compact_bottom")
+        assertTrue("settings is inside the scrolled viewport", footer.bottom - scroll.scrollY <= scroll.height)
+        val time = android.os.SystemClock.uptimeMillis()
+        for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
+            val event = android.view.MotionEvent.obtain(time, time, action, tool.centerX(), tool.centerY() - scroll.scrollY, 0)
+            scroll.dispatchTouchEvent(event)
+            event.recycle()
+        }
+        assertEquals(Panel.CLIPBOARD, ime.panel)
+        ime.onDestroy()
+    }
+
     /** 纸墨 in both lights: the keyboard, the emoji panel and the AI panel. */
     @Test fun paper() {
         for (theme in listOf("light", "dark")) {

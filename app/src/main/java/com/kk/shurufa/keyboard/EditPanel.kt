@@ -96,7 +96,7 @@ class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         dr = minOf(leftW, areaBottom - top) / 2
     }
 
-    private fun enabled(b: Btn) = when (b.fn) { Fn.COPY, Fn.CUT -> hasSelection || selecting; else -> true }
+    private fun enabled(b: Btn) = when (b.fn) { Fn.COPY, Fn.CUT -> hasSelection; else -> true }
 
     // ---- 读屏: the buttons, and the dial's sectors and center as boxes ----
     init { readable { readables() } }

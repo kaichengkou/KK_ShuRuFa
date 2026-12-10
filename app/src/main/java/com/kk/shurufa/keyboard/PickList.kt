@@ -25,7 +25,11 @@ class PickList(private val host: View) {
     class Item(val id: String, val name: String, val sub: String = "")
 
     var items: List<Item> = emptyList()
-        set(v) { field = v; clamp() }
+        set(v) {
+            if (field.getOrNull(pressed)?.id != v.getOrNull(pressed)?.id) pressed = -1
+            field = v
+            clamp()
+        }
     var current = ""
     var title = ""
     /** Row height in dp. */
@@ -58,6 +62,10 @@ class PickList(private val host: View) {
     /** Brings the current choice into view (call when the list opens). */
     fun reveal() {
         scroller.forceFinished(true)
+        pendingReveal = true
+    }
+
+    private fun revealCurrent() {
         val i = items.indexOfFirst { it.id == current }
         scroll = if (i < 0 || list.height() <= 0f) 0f else (i * rowH - (list.height() - rowH) / 2)
         clamp()
@@ -79,7 +87,7 @@ class PickList(private val host: View) {
             top = card.top + dp(24f)
         }
         list = RectF(card.left + dp(4f), top, card.right - dp(4f), card.bottom - dp(4f))
-        if (pendingReveal) reveal()
+        if (pendingReveal) revealCurrent()
         var moving = false
         if (scroller.computeScrollOffset()) { scroll = scroller.currY.toFloat(); clamp(); moving = !scroller.isFinished }
         c.save()
@@ -141,7 +149,7 @@ class PickList(private val host: View) {
                 scroller.forceFinished(true)
                 vt?.recycle(); vt = VelocityTracker.obtain().also { it.addMovement(e) }
                 downY = e.y; lastY = e.y; dragging = false
-                pressed = rowAt(e.y)
+                pressed = if (list.contains(e.x, e.y)) rowAt(e.y) else -1
                 host.invalidate()
             }
             MotionEvent.ACTION_MOVE -> {
@@ -164,7 +172,7 @@ class PickList(private val host: View) {
                     }
                 } else {
                     val i = rowAt(e.y)
-                    if (i >= 0 && i == pressed) pick = items[i].id
+                    if (i >= 0 && i == pressed && list.contains(e.x, e.y)) pick = items[i].id
                 }
                 vt?.recycle(); vt = null
                 pressed = -1; dragging = false

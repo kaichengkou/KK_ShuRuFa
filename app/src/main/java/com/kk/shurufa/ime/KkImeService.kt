@@ -117,6 +117,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     private lateinit var symbolPanel: View
     private lateinit var editPanel: EditPanel
     private lateinit var quickPanel: QuickPanel
+    private lateinit var quickScroll: android.widget.ScrollView
     private lateinit var clipPanel: View
     private lateinit var emojiPanel: View
     private lateinit var aiPanel: View
@@ -131,6 +132,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
 
     private var lang = "zh"
     private var tempLang: String? = null
+    private var insertionLanguage: String? = null
     private var shift = Shift.OFF
     private var autoShift = false
     private var lastShiftTap = 0L
@@ -368,6 +370,10 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         clipPanel = clipboard.build { newHandle() }
         emojiPanel = emoji.build()
         quickPanel = QuickPanel(this, prefs).also { it.theme = kbTheme; it.onTile = { id -> onQuickTile(id) }; it.onPress = { haptics.play(HapticEvent.LETTER) } }
+        quickScroll = android.widget.ScrollView(this).apply {
+            isFillViewport = true
+            addView(quickPanel, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
         column.addView(translate.build(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         column.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         column.addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -468,7 +474,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         }
     }
 
-    private val curLang get() = tempLang ?: lang
+    private val curLang get() = insertionLanguage ?: tempLang ?: lang
     override val language: String get() = curLang
     override val isZh: Boolean get() = layout(curLang).engine == "rime"
     private val composing get() = isZh && RimeEngine.ready && RimeBridge.input().isNotEmpty()
@@ -484,6 +490,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         // a selection already in the field (made before the keyboard came) counts from the start
         editor.onSelection(info.initialSelStart.coerceAtLeast(0), info.initialSelEnd.coerceAtLeast(0))
         tempLang = null
+        insertionLanguage = null
         predictions = emptyList()
         editor.reset()
         val cls = info.inputType and InputType.TYPE_MASK_CLASS
@@ -569,6 +576,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         editor.selectMode = false
         greeting = null
         if (RimeEngine.ready) RimeBridge.clearComposition()
+        insertionLanguage = null
         zh.reset()
         predictions = emptyList()
         editor.finishComposingText()
@@ -597,8 +605,19 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         val settled = editor.settled
         val own = editor.onSelection(newSelStart, newSelEnd, oldSelStart, oldSelEnd)
         if (!own && composing && sink == null && leftThePinyin(was, settled, newSelStart, newSelEnd, candidatesStart, candidatesEnd)) dropPinyin()
-        // the caret moved by a tap, not by typing: 句首大写 as the new place has it
-        if (!own && !composing) updateAutoCap()
+        if (!own && !composing) {
+            updateAutoCap()
+            if (built && sink == null && (newSelStart != oldSelStart || newSelEnd != oldSelEnd)) {
+                if (predictions.isNotEmpty() || cloudShown.isNotEmpty() || corrected != null) {
+                    bar.cancelCandidateTouch()
+                    predictions = emptyList()
+                    cloudShown = emptyList()
+                    corrected = null
+                    revertChip = false
+                    syncBar()
+                }
+            }
+        }
         // a tap in the field (the caret moved by the app, not by typing) puts the line away
         if (greeting != null && SystemClock.uptimeMillis() - greetingAt > 800 && (newSelStart != oldSelStart || newSelEnd != oldSelEnd)) dropGreeting()
         if (built && panel == Panel.CURSOR) syncEditPanel()
@@ -741,7 +760,14 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             Panel.CURSOR -> { editor.refreshSelection(); syncEditPanel(); content.addView(editPanel, fixed) }
             Panel.SYMBOLS -> { symbols.refresh(); content.addView(symbolPanel, fixed) }
             Panel.CLIPBOARD -> { clipboard.refresh(); content.addView(clipPanel, fixed) }
-            Panel.QUICK -> { refreshQuick(); content.addView(quickPanel, fixed); if (entering) quickPanel.animateIn() }
+            Panel.QUICK -> {
+                refreshQuick()
+                content.addView(quickScroll, fixed)
+                if (entering) {
+                    quickScroll.scrollTo(0, 0)
+                    quickPanel.animateIn()
+                }
+            }
             Panel.EMOJI -> { emoji.refresh(); content.addView(emojiPanel, fixed) }
             Panel.AI -> { content.addView(aiPanel, fixed); if (entering) ai.onOpened() }
             Panel.VOICE -> { content.addView(voicePanel, fixed); if (entering) voice.onOpened() }
@@ -960,8 +986,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     /** 日期 · 时间 · 农历: types 雾凇's trigger, whose candidates then fill the bar. */
     private fun rimeTool(code: String) {
         if (!RimeEngine.ready) { notice("中文引擎还没准备好"); return }
-        if (!isZh) setLanguage(prefs.languages.firstOrNull { layout(it).engine == "rime" } ?: "zh")
         finishComposing()
+        if (!isZh) insertionLanguage = prefs.languages.firstOrNull { layout(it).engine == "rime" } ?: "zh"
         showPanel(Panel.LETTERS)
         RimeBridge.setInput(code)
         flushRime()
@@ -1045,6 +1071,14 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             pinyinEdit = false
             aiCand.clear()
             aiShown = false
+            if (insertionLanguage != null) {
+                insertionLanguage = null
+                predictions = emptyList()
+                if (panel == Panel.LETTERS) {
+                    keyboard.setRows(lettersRows())
+                    updateAutoCap()
+                }
+            }
         }
         // the opened grid first: it fetches the most, and the bar then reads from what it fetched
         if (panel == Panel.CANDIDATES && composing) {

@@ -433,6 +433,11 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         } else fl[Dir.UP]?.let {
             val h = hintLabel(it.label)
             val top = rect.top + dp(4f) + hintPaint.textSize * 0.5f
+            // Thin punctuation needs slightly more ink than digits at this size.
+            if (h == "'" || h == "’" || h == "‘" || h == "-" || h == "−" || h == "_") {
+                hintPaint.typeface = Ui.medium
+                hintPaint.textSize *= 1.12f
+            }
             if (it.label == "——") {
                 // 破折号: one unbroken stroke, clearly longer than a dash would be
                 val right = rect.right - dp(6f)
@@ -900,7 +905,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 mode = Mode.POPUP
                 overlay?.hidePreview()
                 locateIn(overlay)
-                overlay?.showOptionRows(onLayer(activeRect!!), keyH, opts, lastX + layerOffset[0])
+                overlay?.showOptionRows(onLayer(activeRect!!), keyH, opts, lastX + layerOffset[0], selectFirst = k.fn == null)
                 listener?.onFeedback(Feel.POPUP)
             }
         }
@@ -921,7 +926,11 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 if (main != null) listener?.onOutput(k, if (fl != null) k.flicks[fl] ?: main else main)
                 else { tapped(k); listener?.onFunction(k) }
             }
-            Mode.POPUP -> overlay?.selected()?.let { listener?.onOption(k, it) }
+            Mode.POPUP -> {
+                val popup = overlay
+                if (k.fn == null) popup?.selected()?.let { listener?.onOption(k, it) }
+                else popup?.finishMenu(this) { listener?.onOption(k, it) }
+            }
             Mode.SPACE_SWIPE -> {
                 val off = spaceOffset.value
                 if (abs(off) > dp(24f)) {
@@ -940,7 +949,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
             else -> {}
         }
         bsArmed = null
-        if (mode == Mode.POPUP) overlay?.hideOptions()
+        if (mode == Mode.POPUP && (!commit || k?.fn == null)) overlay?.hideOptions()
         // the label springs home from wherever the finger left it
         spaceOffset.enabled = Motion.on(prefs)
         if (spaceOffset.value != 0f) spaceOffset.animateTo(0f)

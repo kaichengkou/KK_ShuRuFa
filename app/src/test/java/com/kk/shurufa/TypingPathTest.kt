@@ -288,6 +288,33 @@ class TypingPathTest {
         assertEquals("So teh ", text)
     }
 
+    @Test fun movingTheCaretDismissesThePreviousCompletion() {
+        lang("en")
+        waitForWords("t")
+        fieldHas("We have ")
+        type("th")
+        assertTrue("the" in predictions())
+        val end = text.length
+        Selection.setSelection(field.text, 2)
+        ime.onUpdateSelection(end, end, 2, 2, -1, -1)
+        assertTrue(predictions().isEmpty())
+        ime.onCandidate(-1)
+        assertEquals("We have th", text)
+    }
+
+    @Test fun cancellingAQuickInsertRestoresTheOriginalLanguage() {
+        lang("ru")
+        fieldHas("Сегодня ")
+        ime.onTool(Tool.QUICK)
+        val quick = KkImeService::class.java.getDeclaredField("quickPanel")
+            .apply { isAccessible = true }.get(ime) as com.kk.shurufa.keyboard.QuickPanel
+        quick.onTile?.invoke("date")
+        assertEquals("rq", FakeRime.input)
+        back(2)
+        assertEquals("ru", ime.language)
+        assertEquals("Сегодня ", text)
+    }
+
     // ---- across languages ---------------------------------------------------------------------
 
     @Test fun mixedSentenceAcrossTheThreeLanguages() {
