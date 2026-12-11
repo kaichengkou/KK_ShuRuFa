@@ -127,7 +127,7 @@ class KeyboardRenderTest {
             override fun onEditCaret(pos: Int) { selected += pos }
             override fun onPreeditTap(index: Int) { preeditTaps += index }
         }
-        bar.showEdit("dazi", 2, setOf(2))
+        bar.showEdit("dazi", 2, setOf(2), "打字")
         layoutRoot(); shot("pinyin_edit_gap")
         fun positions(name: String) = (CandidateBar::class.java.getDeclaredField(name)
             .apply { isAccessible = true }.get(bar) as List<*>).map { it as Float }

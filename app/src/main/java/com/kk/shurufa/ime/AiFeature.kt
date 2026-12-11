@@ -82,7 +82,7 @@ class AiFeature(private val host: Host, private val kay: Kay) {
                     "place" -> showPlace(force = true)
                     "line" -> { recallLine(); syncChat() }
                     "clear" -> { forget(); syncChat() }
-                    "reply" -> host.openStrip("chat")
+                    "reply" -> returnToDraft?.invoke() ?: host.openStrip("chat")
                     "stop" -> { cancel(); syncChat() }
                     else -> if (b.startsWith("target:")) { prefs.put(Prefs.AI_PROVIDER, b.removePrefix("target:")); syncHeader() }
                 }
@@ -107,13 +107,18 @@ class AiFeature(private val host: Host, private val kay: Kay) {
     private var lastWave = 0L
     private var inConversation = false
 
+    private var returnToDraft: (() -> Unit)? = null
+
+    fun discardDraft() { returnToDraft = null }
+
     fun back(): Boolean {
         if (!inConversation) return false
-        if (!panel.dismissPicker()) showHome(animate = true)
+        if (!panel.dismissPicker()) returnToDraft?.invoke() ?: showHome(animate = true)
         return true
     }
 
     private fun showHome(animate: Boolean) {
+        discardDraft()
         inConversation = false
         panel.dismissPicker()
         home.kayName = kay.name
@@ -129,8 +134,9 @@ class AiFeature(private val host: Host, private val kay: Kay) {
     }
 
     /** The whole conversation, on 小K's page. */
-    fun showConversation() {
+    fun showConversation(onReturn: (() -> Unit)? = null) {
         if (host.panel != Panel.AI) host.show(Panel.AI)
+        returnToDraft = onReturn
         inConversation = true
         mute()
         panel.kayName = kay.name

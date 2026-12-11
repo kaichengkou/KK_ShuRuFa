@@ -89,6 +89,8 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         set(v) { if (field != v) { field = v; invalidate() } }
 
     private var editInput = ""
+    private var editPreview = ""
+    private var editTextEnd = 0f
     private var editCaret = 0
     private var editGaps: Set<Int> = emptySet()
     private val editPos = mutableListOf<Float>()   // x of each caret position 0..len
@@ -163,6 +165,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     private fun switchTo(m: Mode) {
+        if (m != Mode.TOOLBAR) dismissUndo()
         if (m != mode) {
             cancelCandidateTouch()
             fade.set(0f); fade.animateTo(1f, dur(Motion.SWAP), Motion.ENTER)
@@ -181,6 +184,10 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val list = mode == Mode.CANDIDATES || mode == Mode.PREDICTIONS
         if (mode == Mode.CANDIDATES && preedit.isNotEmpty()) out += Readable("拼音 $preedit", RectF(preeditRect)) {
             listener?.onPreeditTap(if (caret < 0) preedit.length else caret)
+        }
+        if (mode == Mode.EDIT) {
+            val label = "编辑拼音 $editInput" + if (editPreview.isEmpty()) "" else "，首选 $editPreview"
+            out += Readable(label, RectF(0f, 0f, editLimit, height.toFloat())) { listener?.onEditCaret(editInput.length) }
         }
         if (list) {
             val next = mode == Mode.PREDICTIONS
@@ -209,12 +216,53 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         id == "result" -> resultChip?.let { "填入结果 $it" }
         id == "money" -> moneyChip?.let { "大写金额 ${it.second}" }
         id == "done" -> "完成"
+        id == "toolUndo" -> "$undoLabel，撤销"
+        id == "hideUndo" -> "关闭撤销提示"
         id == "message" -> message
         id.startsWith("hint:") -> "知道了"
         else -> null
     }
 
     fun showToolbar() = switchTo(Mode.TOOLBAR)
+
+    private var undoLabel = ""
+    private var undoAction: (() -> Unit)? = null
+    private val expireUndo = Runnable { dismissUndo() }
+
+    fun offerUndo(label: String, action: () -> Unit) {
+        cancelCandidateTouch()
+        showToolbar()
+        undoLabel = label
+        undoAction = action
+        handler.removeCallbacks(expireUndo)
+        handler.postDelayed(expireUndo, 4000)
+        readerChanged()
+    }
+
+    fun dismissUndo() {
+        if (undoAction == null) return
+        handler.removeCallbacks(expireUndo)
+        undoAction = null
+        undoLabel = ""
+        invalidate()
+        readerChanged()
+    }
+
+    private fun drawUndo(c: Canvas, a: Float) {
+        val cy = height / 2f
+        val size = dp(34f)
+        val r = tmp.apply { set(width - dp(46f), cy - size / 2, width - dp(8f), cy + size / 2) }
+        drawChip(c, r, "", ChipStyle.GHOST, icon = "close", pressed = pressedTarget == "hideUndo", alpha = a)
+        hits.add("hideUndo", r, slop = dp(3f))
+        val right = r.left - dp(6f)
+        r.set(right - chipWidth("撤销", icon = "undo"), r.top, right, r.bottom)
+        drawChip(c, r, "撤销", ChipStyle.ACTIVE, icon = "undo", pressed = pressedTarget == "toolUndo", alpha = a)
+        hits.add("toolUndo", r, slop = dp(3f))
+        tp.textSize = sp(Ui.BODY); tp.textAlign = Paint.Align.LEFT; tp.color = Colors.fade(theme.inkSoft, a)
+        ellipsizer.set(tp)
+        val label = android.text.TextUtils.ellipsize(undoLabel, ellipsizer, (r.left - dp(24f)).coerceAtLeast(0f), android.text.TextUtils.TruncateAt.END)
+        drawText(c, label, dp(16f), cy, tp)
+    }
 
     // ---- 小K's greeting: one line where the toolbar is, with 接着聊 and 已阅 ----
     private var greetText = ""
@@ -255,6 +303,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     /** Updates the candidates. Only the first switch into this mode fades; later updates are instant. */
     fun showCandidates(pre: String, cands: List<String>, annotations: List<String> = emptyList(), caretIndex: Int = -1) {
+        dismissUndo()
         val entering = mode != Mode.CANDIDATES
         // more of the same menu (fetched as the row was scrolled): the row stays where it is
         val more = !entering && pre == preedit && cands.size > candidates.size && cands.subList(0, candidates.size) == candidates
@@ -334,7 +383,8 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private var busySince = 0L
 
     /** 拼音编辑: the typed letters, large, with a caret that can be dragged letter by letter. */
-    fun showEdit(input: String, caretPos: Int, gapsBefore: Set<Int>) {
+    fun showEdit(input: String, caretPos: Int, gapsBefore: Set<Int>, preview: String = "") {
+        editPreview = preview
         if (mode != Mode.EDIT) editScroll = 0f
         editInput = input; editCaret = caretPos.coerceIn(0, input.length); editGaps = gapsBefore
         switchTo(Mode.EDIT)
@@ -347,6 +397,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
+        dismissUndo()
         handler.removeCallbacksAndMessages(null)
     }
 
@@ -360,7 +411,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         if (scroller.computeScrollOffset()) { scrollX0 = scroller.currX.toFloat(); again = true }
         tp.typeface = Ui.regular
         if (a > 0.01f) when (mode) {
-            Mode.TOOLBAR -> again = drawToolbar(c, a) || again
+            Mode.TOOLBAR -> if (undoAction != null) drawUndo(c, a) else again = drawToolbar(c, a) || again
             Mode.GREETING -> again = drawGreeting(c, a) || again
             Mode.CANDIDATES, Mode.PREDICTIONS -> drawCandidates(c, a)
             Mode.CLIP -> drawClip(c, a)
@@ -772,18 +823,19 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         editPos.clear()
         editGlyphX.clear()
         var x = dp(16f)
-        val cy = lineCy
+        val cy = height / 2f + dp(1f)
         val gap = dp(9f)
         editPos += x
         tp.color = theme.ink; tp.alpha = (255 * a).toInt()
         for ((i, ch) in editInput.withIndex()) {
             if (i in editGaps && i > 0) { x += gap; editPos[editPos.size - 1] = x - gap / 2 }
-            val s = ch.toString()
-            editGlyphX += x
-            x += tp.measureText(s)
+            val pad = if (ch == '\'') dp(3f) else 0f
+            editGlyphX += x + pad
+            x += tp.measureText(ch.toString()) + 2 * pad
             editPos += x
         }
-        // caret
+        // Preview disappears before it could squeeze a long composition or obscure the caret.
+        editTextEnd = x
         val cx = editPos.getOrElse(editCaret) { x }
         val right = (editLimit - dp(6f)).coerceAtLeast(dp(16f))
         if (cx - editScroll > right) editScroll = cx - right
@@ -795,13 +847,39 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
             drawText(c, ch.toString(), editGlyphX[i], cy, tp)
         }
         bg.color = Colors.fade(theme.accent, a)
-        c.drawRoundRect(cx - dp(1.2f), cy - size * 0.62f, cx + dp(1.2f), cy + size * 0.62f, dp(1f), dp(1f), bg)
+        c.drawRoundRect(cx - dp(0.9f), cy - size * 0.58f, cx + dp(0.9f), cy + size * 0.58f, dp(1f), dp(1f), bg)
+        // An automatic gap belongs to the preceding syllable. After a typed apostrophe the
+        // next letter goes into the following one. Keep the line clear of both separators.
+        val letter = if (editCaret > 0 && editInput[editCaret - 1] != '\'') editCaret - 1 else editCaret
+        if (letter in editInput.indices && editInput[letter] != '\'') {
+            var start = letter
+            var end = letter
+            while (start > 0 && start !in editGaps && editInput[start - 1] != '\'') start--
+            while (end < editInput.lastIndex && end + 1 !in editGaps && editInput[end + 1] != '\'') end++
+            val y = cy + size * 0.66f
+            c.drawRoundRect(editGlyphX[start], y, editGlyphX[end] + tp.measureText(editInput[end].toString()),
+                y + dp(1.5f), dp(0.75f), dp(0.75f), bg)
+        }
         c.restore()
+        if (editPreview.isNotEmpty()) {
+            val left = x + dp(16f)
+            tp.textSize = sp(Ui.SMALL)
+            val wordX = left + tp.measureText("首选") + dp(6f)
+            if (right - wordX >= sp(Ui.TITLE) * 2) {
+                tp.color = Colors.fade(theme.hint, a)
+                drawText(c, "首选", left, cy, tp)
+                tp.typeface = Ui.medium; tp.textSize = sp(Ui.TITLE); tp.color = Colors.fade(theme.ink, a)
+                ellipsizer.set(tp)
+                val word = android.text.TextUtils.ellipsize(editPreview, ellipsizer, right - wordX, android.text.TextUtils.TruncateAt.END)
+                drawText(c, word, wordX, cy, tp)
+                tp.typeface = Ui.regular
+            }
+        }
         val bw = chipWidth("完成")
         val bh = dp(Ui.BUTTON_H)
         val r = tmp.apply { set(width - bw - dp(8f), cy - bh / 2, width - dp(8f), cy + bh / 2) }
         drawChip(c, r, "完成", ChipStyle.PRIMARY, pressed = pressedDone, alpha = a)
-        hits.add("done", r)
+        hits.add("done", r, slop = dp(4f))
     }
 
     private var pressedDone = false
@@ -889,7 +967,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 pressedTarget = null
                 pressedPreedit = false
                 downY = e.y; vDrag = false
-                editSelecting = mode == Mode.EDIT && e.x < editLimit
+                editSelecting = mode == Mode.EDIT && e.x < minOf(editLimit, editTextEnd + dp(12f))
                 if (editSelecting) {
                     editCaret = editCaretAt(e.x); listener?.onEditCaret(editCaret); invalidate()
                     vt?.recycle(); vt = null
@@ -1039,6 +1117,8 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
             id == "fmt:1" -> l.onMathFormat("tex")
             id == "result" -> resultChip?.let { l.onResultChip(it) }
             id == "money" -> moneyChip?.let { (n, w) -> l.onMoneyChip(n, w) }
+            id == "toolUndo" -> undoAction?.let { dismissUndo(); it() }
+            id == "hideUndo" -> dismissUndo()
             id == "done" -> l.onEditDone()
             id == "message" -> l.onMessageTap()
             id.startsWith("hint:") -> {

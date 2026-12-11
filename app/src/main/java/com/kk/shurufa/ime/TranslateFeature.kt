@@ -7,6 +7,8 @@ import android.os.Handler
 import android.os.Looper
 import android.view.View
 import com.kk.shurufa.Prefs
+import com.kk.shurufa.keyboard.chatBody
+import com.kk.shurufa.keyboard.chatDisplayText
 import com.kk.shurufa.keyboard.Motion
 import com.kk.shurufa.keyboard.PickList
 import com.kk.shurufa.keyboard.TranslateStrip
@@ -43,8 +45,7 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
     private var chatSession = 0
     private var composingSource = false
     private data class Draft(val text: String, val caret: Int = -1, val origin: Origin? = null)
-    private var workDraft = Draft("")
-    private var chatDraft = Draft("")
+    private val drafts = mutableMapOf<String, Draft>()
 
     lateinit var strip: TranslateStrip
         private set
@@ -73,8 +74,7 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
             }
             onPick = { which, value -> if (which == "engine") pickEngine(value) else pickMenu(value) }
             onEngine = {
-                if (Llm.targets(prefs).isEmpty()) host.notice("在 设置 → AI 服务 里填好 Key 后，可以用 AI")
-                sync()
+                if (engines.isEmpty()) host.openSettings("ai") else sync()
             }
             marks = { s -> ai.marked(s, rewriteBase) }
         }
@@ -87,8 +87,7 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
         nextMode = "translate"
         chatSession++
         composingSource = false
-        workDraft = Draft("")
-        chatDraft = Draft("")
+        drafts.clear()
         // what is said to 小K starts empty
         val selection = if (mode == "chat") { host.queryCaret = -1; host.query.setLength(0); null } else selection
         to = prefs.translateTarget
@@ -111,6 +110,7 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
     }
 
     fun onClosed() {
+        drafts.clear()
         chatSession++
         resetTranslation()
         // a rewrite stops with its strip; 小K goes on answering (the conversation keeps it)
@@ -144,11 +144,14 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
         host.finishComposing()
         if (custom) leaveSay()
         val draft = Draft(host.query.toString(), host.queryCaret, origin)
-        val next = when {
-            mode == "chat" -> { chatDraft = draft; workDraft }
-            m == "chat" -> { workDraft = draft; chatDraft }
-            else -> draft
-        }
+        drafts[mode] = draft
+        // Carry the source over on the first translation ↔ rewrite switch only.
+        // Chat never supplies either tool's input and never inherits an app selection.
+        val next = drafts[m] ?: when (m) {
+            "translate" -> drafts["rewrite"]
+            "rewrite" -> drafts["translate"]
+            else -> null
+        } ?: Draft("")
         resetTranslation()
         resetRewrite()
         host.resetQueryUndo()
@@ -165,7 +168,7 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
     }
 
     fun back(): Boolean {
-        if (strip.closeLists()) return true
+        if (strip.closeLists() || strip.collapseAnswer()) return true
         if (!custom) return false
         leaveSay()
         host.syncBar()
@@ -183,7 +186,12 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
         "rewrite" -> AiWriter.base(prefs.kayBaseActions).map { PickList.Item("act:${it.id}", it.title) } +
             prefs.kayCustomActions.map { PickList.Item("ins:$it", it, "我的") } +
             PickList.Item("custom", "✎ 我来说")
-        else -> listOf(PickList.Item("line", "一言", "今天那句"), PickList.Item("all", "看全部对话"), PickList.Item("copy", "复制回答"), PickList.Item("clear", "清空对话"))
+        else -> buildList {
+            add(PickList.Item("all", "查看完整对话"))
+            if (!ai.chatBusy && ai.lastAnswer().isNotBlank()) add(PickList.Item("raw", "复制原始回复", "含格式"))
+            add(PickList.Item("line", "今日一言"))
+            add(PickList.Item("clear", "清空对话"))
+        }
     }
 
     private fun pickMenu(id: String) {
@@ -210,9 +218,25 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
                 host.haptics.play(HapticEvent.OPTION); sync()
             }
             id == "line" -> { ai.recallLine(); status = ""; sync() }
-            id == "copy" -> button("copy")
-            id == "all" -> ai.showConversation()
+            id == "raw" -> button("raw")
+            id == "all" -> readConversation()
             id == "clear" -> { ai.forget(); status = ""; sync() }
+        }
+    }
+
+    /** The full transcript is a detour within this input field. Back or Reply restores the
+     * composer, including the caret and drafts in the other tools. Nothing is persisted. */
+    private fun readConversation() {
+        if (mode != "chat") return
+        host.finishComposing()
+        val current = Draft(host.query.toString(), host.queryCaret)
+        val saved = drafts.toMap()
+        ai.showConversation {
+            host.openStrip("chat")
+            drafts.putAll(saved)
+            host.query.append(current.text)
+            host.queryCaret = current.caret
+            host.syncBar()
         }
     }
 
@@ -272,6 +296,19 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
         return base.firstOrNull { it.id == id } ?: base.firstOrNull() ?: AiWriter.ACTIONS.first()
     }
 
+    // Keep both ends of a translation visible even when the keyboard is only 320 dp wide.
+    private fun shortLanguage(id: String) = when (id) {
+        "zh" -> "中"
+        "en" -> "英"
+        "ru" -> "俄"
+        "ja" -> "日"
+        "ko" -> "韩"
+        "fr" -> "法"
+        "de" -> "德"
+        "es" -> "西"
+        else -> TranslateService.name(id)
+    }
+
     /** Updates the strip; a changed text is translated after a short pause in typing. */
     fun sync(composing: Boolean = composingSource) {
         if (host.sink != Sink.TRANSLATE) return
@@ -287,9 +324,9 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
         when (mode) {
             "translate" -> {
                 val src = sourceLanguage(q)
-                val fromName = if (from == "auto" && q.isBlank()) "自动" else TranslateService.name(src)
+                val fromName = if (from == "auto" && q.isBlank()) "自动" else shortLanguage(src)
                 st.modeLabel = "翻译"
-                st.optLabel = "$fromName → ${TranslateService.name(to)}"
+                st.optLabel = "$fromName → ${shortLanguage(to)}"
                 st.showSwap = true
                 st.optCurrent = "to:$to"
                 st.engineName = service.engineName()
@@ -354,14 +391,18 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
                 st.source = q; st.sourceTag = ""; st.insertable = ""
                 st.placeholder = "给${ai.kayName}发消息"
                 st.chatName = ai.kayName
-                st.chatSendLabel = if (aiTarget == null) "去设置" else "发送"
+                st.chatSendLabel = when {
+                    aiTarget == null -> "去设置"
+                    ai.kayName.length <= 4 -> "发给${ai.kayName}"
+                    else -> "发给助手"
+                }
                 st.chatSendEnabled = aiTarget == null || (!ai.chatBusy && (q.isNotBlank() || composing))
                 st.showChat(ai.chatMessages(), ai.chatExchange)
                 st.busyText = "${ai.kayName}在想…"
                 st.resultHint = if (aiTarget == null) "添加 AI 服务后即可聊天" else ""
                 val answer = ai.chatAnswer().takeIf { status.isEmpty() }.orEmpty()
                 st.result = answer; st.busy = ai.chatBusy; st.status = status
-                st.action = if (answer.isNotEmpty() && !ai.chatBusy) "insert" to "插入" else null
+                st.action = if (answer.isNotEmpty() && !ai.chatBusy && !composing) "insert" to "插入正文" else null
             }
         }
         st.refresh()
@@ -375,7 +416,7 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
 
     /** ↵: what the strip is for. */
     fun enterLabel(): String = when (mode) {
-        "chat" -> "发送给小K"
+        "chat" -> "发送给${ai.kayName}"
         "rewrite" -> if (custom) "确定改法" else "改写或上屏"
         else -> "译文上屏"
     }
@@ -399,18 +440,26 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
                 if (key != null && key == rewriteFor && result.isNotEmpty()) writeResult(result)
             }
             "insert" -> if (mode == "chat" && !ai.chatBusy && status.isEmpty()) {
-                ai.lastAnswer().takeIf { it.isNotEmpty() }?.let { writeResult(it) }
+                if (!composingSource) plainAnswer().takeIf { it.isNotBlank() }?.let { writeResult(it) }
             }
-            "copy" -> {
-                val t = if (mode == "chat" && !ai.chatBusy && status.isEmpty()) ai.lastAnswer() else ""
+            "copy", "raw" -> {
+                val t = when {
+                    mode != "chat" -> result.takeIf { strip.action?.first in setOf("apply", "commit") }.orEmpty()
+                    ai.chatBusy -> ""
+                    b == "raw" -> ai.lastAnswer()
+                    status.isEmpty() -> plainAnswer()
+                    else -> ""
+                }
                 if (t.isEmpty()) return
                 (host.context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("AI", t))
                 host.notice("已复制")
             }
-            "all" -> ai.showConversation()
+            "all" -> readConversation()
             "setup" -> host.openSettings("ai")
         }
     }
+
+    private fun plainAnswer() = chatDisplayText(chatBody(ai.lastAnswer())).toString()
 
     // ---- 改写 ----
 
@@ -626,7 +675,11 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
         return raw.trim() to Origin(raw, Source.BEFORE_CARET, editor.selection())
     }
 
-    private fun destinationLabel() = if (origin != null) "替换" else "上屏"
+    private fun destinationLabel() = when {
+        origin != null -> "替换原文"
+        mode == "translate" -> "插入译文"
+        else -> "插入正文"
+    }
 
     private fun writeResult(text: String) {
         val editor = host.editor
@@ -639,7 +692,7 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
             }
             if (!matches || (original.range != null && original.range != editor.selection())) {
                 origin = null
-                host.notice("原文位置或内容已变，再点上屏可插入结果")
+                host.notice("原文已变，确认位置后可再点插入")
                 sync()
                 return
             }
@@ -652,7 +705,15 @@ class TranslateFeature(private val host: Host, private val service: TranslateSer
                 source = TypingStats.Source.AI, expected = original.text)
             null -> editor.insertAfterSelection(text)
         }
-        if (written) host.closeSink() else host.notice("此处暂时无法写入，结果仍在面板里")
+        if (written) {
+            val label = when {
+                original != null -> "已替换原文"
+                mode == "translate" -> "已插入译文"
+                else -> "已插入正文"
+            }
+            host.closeSink()
+            host.offerToolUndo(label)
+        } else host.notice("此处暂时无法写入，结果仍在面板里")
     }
 
 }

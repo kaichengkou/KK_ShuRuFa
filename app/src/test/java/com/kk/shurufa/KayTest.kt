@@ -25,6 +25,7 @@ import com.kk.shurufa.keyboard.Key
 import com.kk.shurufa.keyboard.Output
 import com.kk.shurufa.keyboard.TranslateStrip
 import com.kk.shurufa.keyboard.chatDisplayText
+import com.kk.shurufa.keyboard.chatBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -179,6 +180,15 @@ class KayTest {
         film("平时：它自己找点事做", 40_000) { now -> L.key(now) }
     }
 
+    @Test fun bodyKeepsMeaningfulEmphasisAndCode() {
+        val body = "*先看定义*\n2 * 3 * 4"
+        assertEquals(body, chatBody(body))
+        assertEquals(body, chatBody("*吐了两个泡泡*\r\n\r\n$body"))
+        assertEquals("*摇摇尾巴*", chatBody("*摇摇尾巴*"))
+        val code = "```\n**hi**\n```"
+        assertEquals("**hi**", chatDisplayText(chatBody(code)).toString().trim())
+    }
+
     @Test fun chatPanel() {
         val prefs = Prefs(ctx)
         val p = com.kk.shurufa.keyboard.AiPanel(ctx, prefs).apply {
@@ -244,6 +254,72 @@ class KayTest {
         touch(MotionEvent.ACTION_DOWN, send.centerX(), send.centerY(), 1000)
         touch(MotionEvent.ACTION_UP, send.centerX(), send.centerY(), 1010)
         assertEquals(listOf("send"), buttons)
+
+        fun tap(id: String) {
+            val rect = hits.rect(id)!!
+            touch(MotionEvent.ACTION_DOWN, rect.centerX(), rect.centerY(), 1200)
+            touch(MotionEvent.ACTION_UP, rect.centerX(), rect.centerY(), 1210)
+        }
+        fun layoutAndDraw() {
+            strip.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec((400 * d).toInt(), View.MeasureSpec.AT_MOST))
+            strip.layout(0, 0, w, strip.measuredHeight)
+            val bitmap = Bitmap.createBitmap(w, strip.height, Bitmap.Config.ARGB_8888)
+            try { strip.draw(Canvas(bitmap)) } finally { bitmap.recycle() }
+        }
+        val compact = strip.height
+        tap("expand")
+        layoutAndDraw()
+        assertTrue(strip.height > compact)
+        assertTrue(strip.collapseAnswer())
+        layoutAndDraw()
+        assertEquals(compact, strip.height)
+        assertEquals("给个例子", strip.source)
+        strip.showChat(listOf(ChatTimeline.Message(true, "第一问"), ChatTimeline.Message(false, answer),
+            ChatTimeline.Message(true, "第二问"), ChatTimeline.Message(false, "最新的回答")), 2)
+        layoutAndDraw()
+        touch(MotionEvent.ACTION_DOWN, x, y, 1500)
+        touch(MotionEvent.ACTION_MOVE, x, y + 1000f * d, 1900)
+        touch(MotionEvent.ACTION_UP, x, y + 1000f * d, 2400)
+        layoutAndDraw()
+        assertNull(hits.rect("b:insert"))
+        tap("latest")
+        layoutAndDraw()
+        assertTrue(hits.rect("b:insert") != null)
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    fun longTranslationCanBeReadToTheEndBeforeInsertion() {
+        val prefs = Prefs(ctx).also { it.put(Prefs.ANIMATIONS, false); it.put(Prefs.STYLE, "paper") }
+        val strip = TranslateStrip(ctx, prefs).apply {
+            mode = "translate"; optLabel = "英 → 中"; engineName = "离线"
+            source = "It was raining in the old city."
+            result = "雨落在老城的屋檐上，沿着青瓦慢慢淌下来。".repeat(90) + "雨停了。"
+            action = "commit" to "插入译文"
+            maxStripHeight = (220 * d).toInt()
+        }
+        val w = ctx.resources.displayMetrics.widthPixels
+        strip.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec((300 * d).toInt(), View.MeasureSpec.AT_MOST))
+        strip.layout(0, 0, w, strip.measuredHeight)
+        val hits = TranslateStrip::class.java.getDeclaredField("hits").apply { isAccessible = true }.get(strip) as Hits
+        fun field(name: String) = TranslateStrip::class.java.getDeclaredField(name).apply { isAccessible = true }.get(strip)
+        fun shot(name: String) {
+            val bitmap = Bitmap.createBitmap(w, strip.height, Bitmap.Config.ARGB_8888)
+            try { strip.draw(Canvas(bitmap)); save(bitmap, name) } finally { bitmap.recycle() }
+        }
+        shot("paper_translate_top")
+        assertEquals(strip.result, (field("resLayout") as android.text.StaticLayout).text.toString())
+        val insert = android.graphics.RectF(hits.rect("b:commit")!!)
+        for ((i, event) in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP).withIndex()) {
+            val e = MotionEvent.obtain(0, 10L * i, event, w / 2f, (if (i == 0) 126f else -5000f) * d, 0)
+            try { strip.dispatchTouchEvent(e) } finally { e.recycle() }
+        }
+        shot("paper_translate_bottom")
+        assertTrue((field("answerMax") as Float) > 0)
+        assertEquals(field("answerMax"), field("answerScroll"))
+        assertEquals(insert, hits.rect("b:commit"))
     }
 
     /** The 小K panel in each of its states (for build/screens/kay_panel_*.png). */

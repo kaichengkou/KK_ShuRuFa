@@ -314,6 +314,54 @@ class ImeServiceTest {
     }
 
     /** 纸墨 in both lights: the keyboard, the emoji panel and the AI panel. */
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-xhdpi", shadows = [ShadowRimeBridge::class], instrumentedPackages = ["com.kk.shurufa.rime"])
+    fun paperTypingAndChat() {
+        val prefs = Prefs(ctx)
+        prefs.put(Prefs.STYLE, "paper")
+        prefs.put(Prefs.LANGUAGES, "zh,en")
+        prefs.put(Prefs.AI_KEY, "local-test-fixture")
+        prefs.state.edit().putString(Prefs.KAY_GREETED, java.time.LocalDate.now().toString()).apply()
+        for (theme in listOf("light", "dark")) {
+            FakeRime.ready()
+            val (ime, view) = start(theme)
+            fun type(s: String) {
+                for (ch in s) {
+                    val output = com.kk.shurufa.keyboard.Output.of(ch.toString())
+                    ime.onOutput(Key(main = output), output)
+                }
+                idle()
+            }
+            type("xian")
+            ime.onPreeditTap(2)
+            ime.onFunction(Key(fn = Fn.SPACE))
+            idle()
+            assertEquals("取消分隔", ime.spaceLabel())
+            shot(view, "paper_${theme}_edit")
+            ime.onEditDone()
+            ime.onCandidate(0)
+            val ai = KkImeService::class.java.getDeclaredField("translate").apply { isAccessible = true }
+                .get(ime) as com.kk.shurufa.ime.TranslateFeature
+            val kay = com.kk.shurufa.ime.AiFeature::class.java.getDeclaredField("kay").apply { isAccessible = true }
+                .get(ai.ai) as com.kk.shurufa.ime.Kay
+            kay.heard("什么是实数？", "*游过来吐了个小泡泡*\n\n数轴上的每一个点都对应一个实数。比如 −2、0、½ 和 √2，都是实数。")
+            ime.openStrip("chat")
+            ime.typeInQuery("再举个例子")
+            ime.syncBar()
+            idle()
+            assertEquals("插入正文", ai.strip.action?.second)
+            assertTrue(ai.strip.maxStripHeight > ctx.resources.displayMetrics.density * 300)
+            shot(view, "paper_${theme}_chat")
+            ai.strip.open("opt")
+            idle()
+            shot(view, "paper_${theme}_chat_menu")
+            assertTrue(ai.back())
+            assertEquals("再举个例子", ime.query.toString())
+            ime.onDestroy()
+        }
+        FakeRime.reset()
+    }
+
     @Test fun paper() {
         for (theme in listOf("light", "dark")) {
             Prefs(ctx).put(Prefs.STYLE, "paper")

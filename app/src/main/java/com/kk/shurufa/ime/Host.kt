@@ -59,4 +59,5 @@ interface Host {
     fun newKeyboard(): KeyboardView
     /** A short notice over the bar, instead of a toast over the app. */
     fun notice(text: String)
+    fun offerToolUndo(label: String)
 }

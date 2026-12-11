@@ -301,7 +301,7 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
             if (end != null && !ic.setSelection(end, end)) return false
             if (!ic.commitText(text, 1)) return false
         } finally { ic.endBatchEdit() }
-        history.push(EditHistory.Op.Insert(text))
+        history.push(EditHistory.Op.Insert(text), isolated = true)
         record(text, TypingStats.Source.AI)
         return true
     }
@@ -458,6 +458,36 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
             ic.deleteSurroundingText(before.length, after.length)
         }
         return true
+    }
+
+    /** A short-lived undo button belongs to exactly one tool write. Never send Ctrl-Z to the
+     * surrounding app if it moved on, changed fields, or does not expose a reliable position. */
+    fun toolUndo(): (() -> Boolean)? {
+        val connection = ic ?: return null
+        val op = history.peek()
+        val written = when (op) {
+            is EditHistory.Op.Insert -> op.text
+            is EditHistory.Op.Replace -> op.text
+            else -> return null
+        }
+        val position = selection() ?: return null
+        val end = position.second
+        if (written.isEmpty() || position.first != end || end < written.length) return null
+        return undo@{
+            if (ic !== connection || op !== history.peek() || selection() != position ||
+                !matchesBefore(written) || !selectedText().isNullOrEmpty()) return@undo false
+            dirty()
+            connection.beginBatchEdit()
+            try {
+                if (!connection.setSelection(end - written.length, end)) return@undo false
+                if (!connection.commitText((op as? EditHistory.Op.Replace)?.old.orEmpty(), 1)) {
+                    connection.setSelection(end, end)
+                    return@undo false
+                }
+                history.pop()
+                true
+            } finally { connection.endBatchEdit() }
+        }
     }
 
     /** 下滑撤销: undoes the keyboard's own last edit, or asks the app (Ctrl+Z) when there is none. */
@@ -727,11 +757,13 @@ class EditHistory {
     private val ops = ArrayDeque<Op>()
     private var lastAt = 0L
 
-    fun push(op: Op) {
+    fun peek(): Op? = ops.lastOrNull()
+
+    fun push(op: Op, isolated: Boolean = false) {
         val now = SystemClock.uptimeMillis()
         val prev = ops.lastOrNull()
         // consecutive single deletions or insertions within a short pause undo together
-        if (now - lastAt < 1500 && prev != null) {
+        if (!isolated && lastAt > 0L && now - lastAt < 1500 && prev != null) {
             if (op is Op.Delete && prev is Op.Delete) { ops.removeLast(); ops.addLast(Op.Delete(op.text + prev.text)); lastAt = now; return }
             if (op is Op.Insert && prev is Op.Insert && op.tail.isEmpty() && prev.tail.isEmpty() && op.text.length <= 2 && !op.text.contains('\n')) {
                 ops.removeLast(); ops.addLast(Op.Insert(prev.text + op.text)); lastAt = now; return
@@ -739,7 +771,7 @@ class EditHistory {
         }
         ops.addLast(op)
         while (ops.size > 50) ops.removeFirst()
-        lastAt = now
+        lastAt = if (isolated) 0L else now
     }
 
     fun pop(): Op? = ops.removeLastOrNull().also { lastAt = 0 }

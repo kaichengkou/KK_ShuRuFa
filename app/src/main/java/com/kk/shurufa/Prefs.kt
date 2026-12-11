@@ -99,7 +99,12 @@ class Prefs(context: Context) {
     val hintScale get() = f(HINT_SCALE, 1f)
     val showHints get() = hintMode != "none"
     /** 角标: all (every key's slide characters), digits (the top row's numbers only), none. */
-    val hintMode get() = s(HINT_MODE, if (b(SHOW_HINTS, true)) "all" else "none")
+    val defaultHints get() = when {
+        sp.contains(SHOW_HINTS) -> if (b(SHOW_HINTS, true)) "all" else "none"
+        style == "paper" && !showAllHints -> "digits"
+        else -> "all"
+    }
+    val hintMode get() = s(HINT_MODE, defaultHints)
     /** 字体, for everything on the keyboard: sans 黑体, serif 宋体, custom a font file the user chose. */
     val font get() = s(CAND_FONT, if (style == "paper") "serif" else "sans")
     val showAllHints get() = b(SHOW_ALL_HINTS, false)
@@ -113,7 +118,7 @@ class Prefs(context: Context) {
     val themeShade get() = sp.getInt(THEME_SHADE, 0)
     /** The hue (0–359) of the 自定义 accent. */
     val accentHue get() = sp.getInt(ACCENT_HUE, 200)
-    val accent get() = s(ACCENT, "teal")                  // teal | indigo | coral | green | violet | graphite | system
+    val accent get() = s(ACCENT, if (style == "paper") "cinnabar" else "teal")                  // teal | indigo | coral | green | violet | graphite | system
     val cursorLabels get() = s(CURSOR_LABELS, DEFAULT_CURSOR_LABELS)    // icon | both | text
 
     // Motion

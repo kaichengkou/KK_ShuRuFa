@@ -580,8 +580,8 @@ object SharkLife {
             return Shark.Pose(Shark.Face.SLEEP, extra = Shark.Extra.Z, phase = ((now / Z_MS) % 3).toInt()) to minOf(Z_MS - now % Z_MS, 5 * 60_000 - idle)
         }
         // left alone for a while, it stops playing by itself: it only blinks now and then until it dozes off
-        val playful = lastKey > 0 && idle < PLAY_MS
-        // now and then, something of its own, typing or not: it does what it likes
+        val playful = lastKey > 0 && idle in 1200L until PLAY_MS
+        // A quiet interval before starting a new act keeps a burst of typing undisturbed.
         if (nextSay == 0L) nextSay = now + spread(tune.sayEvery) / 2
         if (now >= nextSay && playful) {
             nextSay = now + spread(tune.sayEvery)
@@ -615,6 +615,7 @@ object SharkLife {
             if (still) null else 1700 - now % 1700,
             if (fast) 1000L else null,
             if (lastKey > 0) 90_000 - idle else null,
+            if (lastKey > 0 && idle < 1200L) 1200L - idle else null,
             if (playful) nextAct - now else null,
             if (playful) nextSay - now else null,
             if (playful) PLAY_MS - idle else null,

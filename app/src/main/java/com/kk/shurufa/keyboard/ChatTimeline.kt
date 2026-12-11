@@ -23,8 +23,8 @@ import kotlin.math.roundToInt
 internal class ChatTimeline(private val host: KbView) {
     data class Message(val mine: Boolean, val text: String)
 
-    private data class Bubble(val layout: StaticLayout, val width: Float, val top: Float, val mine: Boolean) {
-        fun bottom(padding: Float) = top + layout.height + padding * 2
+    private data class Block(val layout: StaticLayout, val top: Float, val mine: Boolean) {
+        val bottom get() = top + layout.height
     }
 
     private val metrics = host.resources.displayMetrics
@@ -45,12 +45,16 @@ internal class ChatTimeline(private val host: KbView) {
     private var maxScroll = 0f
     private var scrollToLatest = true
     private var messages = emptyList<Message>()
-    private var bubbles = emptyList<Bubble>()
+    private var blocks = emptyList<Block>()
     private val layouts = HashMap<Message, StaticLayout>()
     private var revision = -1
     private var layoutWidth = 0
     private var dirty = true
+    val canScroll get() = maxScroll > 0f
     val hasMessages get() = messages.isNotEmpty()
+    val latestVisible get() = blocks.lastOrNull()?.let {
+        !it.mine && it.top + minOf(dp(12f), it.layout.height.toFloat()) <= scroll + viewport.height()
+    } == true
 
     fun submit(new: List<Message>, exchange: Int) {
         if (revision != exchange) {
@@ -67,6 +71,7 @@ internal class ChatTimeline(private val host: KbView) {
     fun showLatest() {
         scroller.forceFinished(true)
         scrollToLatest = true
+        host.invalidate()
     }
 
     fun invalidateLayouts() {
@@ -74,36 +79,42 @@ internal class ChatTimeline(private val host: KbView) {
         dirty = true
     }
 
-    fun draw(c: Canvas, bounds: RectF, speaker: String, hint: String) {
+    fun draw(c: Canvas, bounds: RectF, hint: String) {
         viewport.set(bounds)
         if (bounds.isEmpty) return
         val theme = host.theme
-        val padding = dp(8f)
-        val width = (bounds.width() - 2 * padding - dp(22f)).toInt().coerceAtLeast(1)
+        val indent = dp(10f)
+        val width = (bounds.width() - dp(7f)).toInt().coerceAtLeast(1)
         if (width != layoutWidth) { layoutWidth = width; invalidateLayouts() }
         if (dirty) {
             var y = dp(3f)
-            bubbles = messages.map { message ->
+            blocks = messages.map { message ->
+                // The question reads like a quotation. Keep the answer at the full column
+                // width so the first screen still contains useful text on a 320 dp device.
                 val layout = layouts.getOrPut(message) {
-                    val styled = if (message.mine) message.text else chatDisplayText(message.text)
+                    val styled = if (message.mine) message.text else chatDisplayText(chatBody(message.text))
                     val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                        textSize = sp(Ui.BODY)
-                        color = theme.ink
+                        textSize = sp(if (message.mine) Ui.SMALL else Ui.EMPHASIS)
+                        color = if (message.mine) theme.inkSoft else theme.ink
                         typeface = Ui.regular
                     }
-                    val ideal = Layout.getDesiredWidth(styled, paint).roundToInt().coerceIn(1, width)
-                    StaticLayout.Builder.obtain(styled, 0, styled.length, paint, ideal)
+                    val w = if (message.mine) (width - indent.toInt()).coerceAtLeast(1) else width
+                    StaticLayout.Builder.obtain(styled, 0, styled.length, paint, w)
                         .setLineSpacing(dp(2f), 1f).setIncludePad(false).build()
                 }
-                if (!message.mine) y += dp(16f)
-                Bubble(layout, layout.width + padding * 2, y, message.mine).also { y = it.bottom(padding) + dp(8f) }
+                Block(layout, y, message.mine).also { y = it.bottom + dp(if (it.mine) 6f else 14f) }
             }
             dirty = false
         }
-        maxScroll = ((bubbles.lastOrNull()?.bottom(padding) ?: 0f) + dp(3f) - bounds.height()).coerceAtLeast(0f)
+        maxScroll = ((blocks.lastOrNull()?.bottom ?: 0f) + dp(3f) - bounds.height()).coerceAtLeast(0f)
         if (scrollToLatest) {
-            val latest = bubbles.indexOfLast { it.mine }.coerceAtLeast(0)
-            scroll = ((bubbles.getOrNull(latest)?.top ?: 0f) - dp(3f)).coerceIn(0f, maxScroll)
+            val latest = blocks.indexOfLast { it.mine }.coerceAtLeast(0)
+            val question = blocks.getOrNull(latest)
+            val reply = blocks.getOrNull(latest + 1)
+            val start = question?.top ?: 0f
+            val top = if (question?.mine == true && reply != null && reply.top - start > bounds.height() / 2)
+                reply.top else start
+            scroll = (top - dp(3f)).coerceIn(0f, maxScroll)
             scrollToLatest = false
         }
         if (scroller.computeScrollOffset()) {
@@ -114,21 +125,18 @@ internal class ChatTimeline(private val host: KbView) {
         c.save()
         c.clipRect(bounds)
         c.translate(bounds.left, bounds.top - scroll)
-        for (bubble in bubbles) {
-            val bottom = bubble.bottom(padding)
-            if (bottom < scroll || bubble.top - dp(16f) > scroll + bounds.height()) continue
-            val x = if (bubble.mine) bounds.width() - bubble.width - dp(4f) else 0f
-            if (!bubble.mine) {
-                text.color = theme.inkSoft
-                text.textSize = sp(Ui.CAPTION)
-                text.typeface = Ui.medium
-                c.drawText(speaker, x + dp(2f), bubble.top - dp(4f), text)
+        for (block in blocks) {
+            if (block.bottom < scroll || block.top > scroll + bounds.height()) continue
+            if (block.mine) {
+                fill.color = Colors.blend(theme.surface, theme.inkSoft, 0.32f)
+                c.drawRoundRect(0f, block.top + dp(2f), dp(2f), block.bottom - dp(2f), dp(1f), dp(1f), fill)
             }
-            fill.color = if (bubble.mine) theme.accentSoft else theme.soft
-            c.drawRoundRect(x, bubble.top, x + bubble.width, bottom, dp(10f), dp(10f), fill)
-            c.save(); c.translate(x + padding, bubble.top + padding); bubble.layout.draw(c); c.restore()
+            c.save()
+            c.translate(if (block.mine) indent else 0f, block.top)
+            block.layout.draw(c)
+            c.restore()
         }
-        if (bubbles.isEmpty() && hint.isNotBlank()) {
+        if (blocks.isEmpty() && hint.isNotBlank()) {
             text.color = theme.inkSoft
             text.textSize = sp(Ui.SMALL)
             text.typeface = Ui.regular
@@ -139,7 +147,7 @@ internal class ChatTimeline(private val host: KbView) {
             val range = bounds.height()
             val handle = (range * range / (range + maxScroll)).coerceIn(minOf(dp(12f), range), range)
             val y = bounds.top + (range - handle) * (scroll / maxScroll)
-            fill.color = theme.divider
+            fill.color = Colors.blend(theme.surface, theme.inkSoft, 0.36f)
             c.drawRoundRect(bounds.right - dp(2f), y, bounds.right, y + handle, dp(1f), dp(1f), fill)
         }
     }
@@ -188,7 +196,16 @@ private val chatHeading = Regex("^#{1,6}\\s+(.+)")
 private val chatListItem = Regex("^\\s*[-*]\\s+(.+)")
 private val chatInline = Regex("\\*\\*(?=\\S)([^*\\n]+?)\\*\\*|(?<!\\*)\\*(?=\\S)([^*\\n]+?)\\*(?!\\*)|`([^`\\n]+)`")
 
-/** Common reply markup for display. Copy and insert still use the original answer. */
+// Only suppress a short standalone shark stage direction before actual text. Preserve
+// italic headings, ordinary emphasis, arithmetic and code. The original remains in history.
+private val sharkAside = Regex("""^\*[^*\r\n]{0,40}(?:游过来|吐.{0,4}泡泡|摇.{0,3}尾巴|[甩挥].{0,3}鳍)[^*\r\n]{0,24}\*[ \t]*\r?\n""")
+
+internal fun chatBody(reply: String): String {
+    val aside = sharkAside.find(reply) ?: return reply
+    return reply.substring(aside.range.last + 1).trimStart('\r', '\n').ifBlank { reply }
+}
+
+/** Common reply markup for display and plain-text insertion. */
 internal fun chatDisplayText(reply: String): CharSequence {
     val shown = SpannableStringBuilder()
     var code = false

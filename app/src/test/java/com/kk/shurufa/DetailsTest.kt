@@ -51,6 +51,39 @@ class DetailsTest {
         assertEquals("zh", PinyinTones.mark("zh", 2))
     }
 
+    @Test fun paperFillsInMissingPreferencesOnly() {
+        val prefs = Prefs(ctx)
+        prefs.put(Prefs.STYLE, "paper")
+        assertEquals("cinnabar", prefs.accent)
+        assertEquals("digits", prefs.hintMode)
+        prefs.put(Prefs.STYLE, "modern")
+        assertEquals("all", prefs.hintMode)
+        prefs.put(Prefs.ACCENT, "teal")
+        prefs.put(Prefs.SHOW_HINTS, false)
+        prefs.put(Prefs.STYLE, "paper")
+        assertEquals("teal", prefs.accent)
+        assertEquals("none", prefs.hintMode)
+        prefs.put(Prefs.HINT_MODE, "all")
+        assertEquals("all", prefs.hintMode)
+    }
+
+    @Test fun paperTextContrastInBothLights() {
+        fun ratio(a: Int, b: Int): Float {
+            val x = android.graphics.Color.luminance(a)
+            val y = android.graphics.Color.luminance(b)
+            return (maxOf(x, y) + 0.05f) / (minOf(x, y) + 0.05f)
+        }
+        val prefs = Prefs(ctx)
+        prefs.put(Prefs.STYLE, "paper")
+        for (scheme in listOf("light", "dark")) {
+            prefs.put(Prefs.THEME, scheme)
+            val t = KbTheme.resolve(ctx, prefs)
+            assertTrue(ratio(t.ink, t.surface) >= 7f)
+            assertTrue(ratio(t.hint, t.surface) >= 4.5f)
+            assertTrue(ratio(t.onAccent, t.accent) >= 4.5f)
+        }
+    }
+
     @Test fun themeTuning() {
         val prefs = Prefs(ctx)
         prefs.put(Prefs.STYLE, "paper"); prefs.put(Prefs.THEME, "light")

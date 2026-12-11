@@ -11,6 +11,8 @@ import android.text.SpannableStringBuilder
 import android.view.View
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.ExtractedText
+import android.view.inputmethod.ExtractedTextRequest
 import androidx.test.core.app.ApplicationProvider
 import com.kk.shurufa.ime.KkImeService
 import com.kk.shurufa.ime.AiFeature
@@ -55,6 +57,16 @@ class TypingPathTest {
     private class Field(view: View) : BaseInputConnection(view, true) {
         val text: Editable = SpannableStringBuilder().also { Selection.setSelection(it, 0) }
         override fun getEditable(): Editable = text
+        var exposeSelection = false
+        override fun getExtractedText(request: ExtractedTextRequest?, flags: Int): ExtractedText? {
+            if (!exposeSelection) return null
+            return ExtractedText().apply {
+                text = this@Field.text
+                partialStartOffset = -1
+                selectionStart = Selection.getSelectionStart(text)
+                selectionEnd = Selection.getSelectionEnd(text)
+            }
+        }
     }
 
     @Before fun start() {
@@ -159,6 +171,34 @@ class TypingPathTest {
         assertEquals("nihao", FakeRime.input)
         ime.onCandidate(0)
         assertEquals("你好", text)
+    }
+
+    @Test fun livePinyinPreviewAndSeparatorToggleStayInSync() {
+        type("xian")
+        ime.onPreeditTap(2)
+        val bar = KkImeService::class.java.getDeclaredField("bar").apply { isAccessible = true }.get(ime)
+        fun preview() = bar.javaClass.getDeclaredField("editPreview").apply { isAccessible = true }.get(bar)
+        assertEquals("先", preview())
+        ime.onEditCaret(0)
+        assertEquals("完成", ime.spaceLabel())
+        type(" ")
+        assertEquals("xian", FakeRime.input)
+        assertEquals("", text)
+        ime.onPreeditTap(2)
+        type(" ")
+        assertEquals("取消分隔", ime.spaceLabel())
+        assertEquals("西安", preview())
+        ime.onEditCaret(2)
+        type(" ")
+        assertEquals("分隔", ime.spaceLabel())
+        assertEquals("先", preview())
+        type("  ")
+        assertEquals("xian", FakeRime.input)
+        type(" ")
+        ime.onEditDone()
+        assertEquals("", text)
+        ime.onCandidate(0)
+        assertEquals("西安", text)
     }
 
     @Test fun explicitPinyinSeparatorSurvivesEditsOnBothSides() {
@@ -438,13 +478,13 @@ class TypingPathTest {
         val strip = translation().strip
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(800))
         ShadowTranslateService.calls.single().done(Result.success("Bonjour"))
-        assertEquals("替换", strip.action?.second)
+        assertEquals("替换原文", strip.action?.second)
         Selection.setSelection(field.text, 6, 11)
         ime.onUpdateSelection(0, 5, 6, 11, -1, -1)
         strip.onButton?.invoke("commit")
         assertEquals("Hello there", text)
         assertEquals("Bonjour", strip.result)
-        assertEquals("上屏", strip.action?.second)
+        assertEquals("插入译文", strip.action?.second)
     }
 
     @Test
@@ -487,6 +527,101 @@ class TypingPathTest {
         strip.onPick?.invoke("mode", "mode:chat")
         assertEquals("hello", ime.query.toString())
         assertEquals("", text)
+    }
+
+    @Test fun readingTheFullConversationPreservesDraftsOnlyInThisField() {
+        Prefs(ctx).put(Prefs.AUTO_CAP, false)
+        lang("en")
+        ime.openStrip("rewrite")
+        type("rewrite draft")
+        val tool = translation()
+        tool.switchTo("chat")
+        type("unsent")
+        ime.queryCaret = 2
+        tool.strip.onPick?.invoke("opt", "all")
+        assertTrue(tool.ai.back())
+        assertEquals("unsent", ime.query.toString())
+        assertEquals(2, ime.queryCaret)
+        tool.switchTo("rewrite")
+        assertEquals("rewrite draft", ime.query.toString())
+        tool.switchTo("chat")
+        tool.strip.onPick?.invoke("opt", "all")
+        ime.onFinishInputView(true)
+        tool.ai.back()
+        assertEquals("", ime.query.toString())
+        assertEquals(null, ime.sink)
+    }
+
+    @Test fun toolUndoIsBoundToOneWriteAndOnePosition() {
+        field.exposeSelection = true
+        fieldHas("今天出发")
+        Selection.setSelection(field.text, 0, 2)
+        assertTrue(ime.editor.replaceMatched("明天", "今天", wholeField = false))
+        val undo = ime.editor.toolUndo()!!
+        assertEquals("明天出发", text)
+        assertTrue(undo())
+        assertEquals("今天出发", text)
+        assertTrue(!undo())
+        fieldHas("好")
+        ime.editor.type("的")
+        assertTrue(ime.editor.insertAfterSelection("呀"))
+        assertTrue(ime.editor.toolUndo()!!.invoke())
+        assertEquals("好的", text)
+        assertTrue(ime.editor.insertAfterSelection("好的"))
+        val moved = ime.editor.toolUndo()!!
+        Selection.setSelection(field.text, 2)
+        assertTrue(!moved())
+        assertEquals("好的好的", text)
+        Selection.setSelection(field.text, 4)
+        field.text.replace(2, 4, "今天")
+        assertTrue(!moved())
+        assertEquals("好的今天", text)
+    }
+
+    @Test fun switchingAmongThreeToolsKeepsEachDraftAndCaret() {
+        Prefs(ctx).put(Prefs.AUTO_CAP, false)
+        lang("en")
+        ime.openStrip("translate")
+        type("draft")
+        val tool = translation()
+        tool.switchTo("rewrite")
+        assertEquals("draft", ime.query.toString())
+        type("ing")
+        tool.strip.onCaret?.invoke(3)
+        tool.switchTo("chat")
+        type("question")
+        tool.switchTo("translate")
+        assertEquals("draft", ime.query.toString())
+        tool.switchTo("rewrite")
+        assertEquals("drafting", ime.query.toString())
+        assertEquals(3, ime.queryCaret)
+        tool.switchTo("chat")
+        assertEquals("question", ime.query.toString())
+        ime.closeSink()
+        ime.openStrip("chat")
+        assertEquals("", ime.query.toString())
+    }
+
+    @Test fun chatWritesOnlyItsBodyAndTheUndoButtonRestoresTheField() {
+        field.exposeSelection = true
+        fieldHas("笔记")
+        ime.openStrip("chat")
+        val tool = translation()
+        val kay = AiFeature::class.java.getDeclaredField("kay").apply { isAccessible = true }
+            .get(tool.ai) as com.kk.shurufa.ime.Kay
+        kay.heard("什么是实数？", "*游过来吐了个小泡泡*\n\n**实数**包括有理数和无理数。")
+        tool.sync()
+        tool.strip.onButton?.invoke("insert")
+        assertEquals("笔记实数包括有理数和无理数。", text)
+        assertNull(ime.sink)
+        val bar = KkImeService::class.java.getDeclaredField("bar").apply { isAccessible = true }.get(ime)
+        bar.javaClass.getDeclaredMethod("tap", String::class.java).apply { isAccessible = true }.invoke(bar, "toolUndo")
+        assertEquals("笔记", text)
+        ime.openStrip("chat")
+        tool.strip.onButton?.invoke("insert")
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(4100))
+        bar.javaClass.getDeclaredMethod("tap", String::class.java).apply { isAccessible = true }.invoke(bar, "toolUndo")
+        assertEquals("笔记实数包括有理数和无理数。", text)
     }
 
     @Test fun toolDraftKeepsChineseCandidatesAndEditingOutOfTheAppField() {

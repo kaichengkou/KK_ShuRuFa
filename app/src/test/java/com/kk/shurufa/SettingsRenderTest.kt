@@ -24,7 +24,7 @@ import java.time.Duration
 class SettingsRenderTest {
     private val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
 
-    private fun render(page: String, theme: String) {
+    private fun render(page: String, theme: String, name: String = page) {
         Prefs(ctx).put(Prefs.THEME, theme)
         val intent = Intent(ctx, SettingsActivity::class.java).putExtra("page", page)
         val activity = Robolectric.buildActivity(SettingsActivity::class.java, intent).setup().get()
@@ -33,7 +33,7 @@ class SettingsRenderTest {
         val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
         v.draw(Canvas(b))
         File("build/screens").mkdirs()
-        File("build/screens/settings_${theme}_$page.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        File("build/screens/settings_${theme}_$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
         b.recycle()
         activity.finish()
     }
@@ -92,6 +92,15 @@ class SettingsRenderTest {
         for (theme in listOf("light", "dark")) { render("stats", theme); render("home", theme) }
         File(ctx.filesDir, "typing_stats.json").delete()
         com.kk.shurufa.ime.TypingStats.reload()
+    }
+
+    @Config(qualifiers = "w360dp-h800dp-xhdpi")
+    @Test fun paperSettings() {
+        Prefs(ctx).put(Prefs.STYLE, "paper")
+        for (theme in listOf("light", "dark")) {
+            render("home", theme, "paper_home")
+            render("look", theme, "paper_look")
+        }
     }
 
     @Test fun pages() {

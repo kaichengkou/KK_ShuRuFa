@@ -50,7 +50,7 @@ internal fun KeyboardPreview(prefs: Prefs) {
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).clip(RoundedCornerShape(20.dp)),
         factory = { c ->
             val bar = CandidateBar(c, prefs).apply { showToolbar() }
-            val kb = KeyboardView(c, prefs).apply { listener = Quiet }
+            val kb = KeyboardView(c, prefs).apply { listener = Quiet(prefs) }
             holder[0] = bar to kb
             LinearLayout(c).apply {
                 orientation = LinearLayout.VERTICAL
@@ -62,7 +62,9 @@ internal fun KeyboardPreview(prefs: Prefs) {
 }
 
 /** The preview's keys answer presses and nothing else. */
-private object Quiet : KeyboardListener {
+private class Quiet(private val prefs: Prefs) : KeyboardListener {
+    override fun kayOnSpace() = prefs.kayOnSpace
+    override fun kayShy() = prefs.incognito
     override fun onOutput(key: Key, output: Output) {}
     override fun onFunction(key: Key) {}
     override fun longOptions(key: Key): List<Output> = emptyList()

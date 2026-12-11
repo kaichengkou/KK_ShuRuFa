@@ -41,6 +41,8 @@ interface KeyboardListener {
     fun onFeedback(kind: Feel) {}
     fun shiftState(): Shift
     fun spaceLabel(): String
+    /** The tool above the keys already holds the primary action. */
+    fun stripActionActive(): Boolean = false
     /** Whether 小K sits on the space key, before the language. */
     fun kayOnSpace(): Boolean = false
     /** 小K covers its eyes and keeps still (临时模式, passwords). */
@@ -293,7 +295,11 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
             val pv = press?.value ?: 0f
             if (press?.running == true) animating = true
             val armed = k.fn == Fn.BACKSPACE && bsArmed != null
-            val style = if (armed) KeyStyle.ACTION else k.style
+            val style = when {
+                armed -> KeyStyle.ACTION
+                k.fn == Fn.ENTER && listener?.stripActionActive() == true -> KeyStyle.FUNC
+                else -> k.style
+            }
             val inset = pressInset * pv
             val sink = pressDy * pv
             val kr = tmpRect.apply { set(rect.left + inset, rect.top + inset + sink, rect.right - inset, rect.bottom - inset + sink) }
@@ -506,6 +512,11 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
             val fade = 1f - tp
             textPaint.color = theme.hint
             val label = fixedLabel ?: listener?.spaceLabel() ?: ""
+            if (label == "分隔" || label == "取消分隔") {
+                textPaint.color = theme.accent
+                textPaint.typeface = Ui.medium
+                fitText(label, rect.width() - dp(8f), textPaint)
+            }
             val off = spaceOffset.value
             val p = spaceSwap.value
             val old = oldSpaceLabel

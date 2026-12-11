@@ -56,9 +56,9 @@ internal fun LookPage(prefs: Prefs) {
     val ctx = LocalContext.current
     Group("主题") {
         Choice(prefs, Prefs.STYLE, "风格", listOf("modern" to "简约", "paper" to "纸墨"), def = "modern")
-        Note(if (prefs.style == "paper") "纸墨：宣纸色的底、细微的纸纹，墨色的字，默认宋体、朱砂色。" else "简约：冷灰的底、白色的键，默认黑体。")
+        Note(if (prefs.style == "paper") "细纹纸面，默认宋体、朱砂色和数字角标。" else "冷灰底色搭配白色按键，默认使用黑体。")
         Choice(prefs, Prefs.THEME, "明暗", listOf(Brightness.SYSTEM.id to "跟随系统", Brightness.LIGHT.id to "浅色", Brightness.DARK.id to "深色"))
-        var accent by remember { mutableStateOf(prefs.accent) }
+        var accent by remember(prefs.style) { mutableStateOf(prefs.accent) }
         Text("主体色", modifier = Modifier.padding(top = 6.dp))
         Row(Modifier.fillMaxWidth().horizontalScroll(androidx.compose.foundation.rememberScrollState()).padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             KbTheme.ACCENTS.forEach { (id, v) ->
@@ -70,7 +70,7 @@ internal fun LookPage(prefs: Prefs) {
                     Box(Modifier.size(36.dp).clip(CircleShape).background(c)
                         .then(if (accent == id) Modifier.border(3.dp, MaterialTheme.colorScheme.onSurface, CircleShape) else Modifier),
                         contentAlignment = Alignment.Center) {
-                        if (accent == id) Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        if (accent == id) Icon(Icons.Filled.Check, null, tint = if (dark) Color.Black else Color.White, modifier = Modifier.size(18.dp))
                     }
                     Text(name, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp))
                 }
@@ -98,7 +98,9 @@ internal fun LookPage(prefs: Prefs) {
         FloatSlider(prefs, Prefs.LABEL_SCALE, "按键字号", 1f, 0.8f..1.3f, "×")
         FloatSlider(prefs, Prefs.HINT_SCALE, "角标字号", 1f, 0.7f..1.4f, "×")
         FloatSlider(prefs, Prefs.CAND_SCALE, "候选字号", 1f, 0.8f..1.4f, "×")
-        Choice(prefs, Prefs.HINT_MODE, "角标", listOf("all" to "全部", "digits" to "只有数字", "none" to "不显示"), def = "all")
+        androidx.compose.runtime.key(prefs.defaultHints) {
+            Choice(prefs, Prefs.HINT_MODE, "角标", listOf("all" to "全部", "digits" to "只有数字", "none" to "不显示"), def = prefs.defaultHints)
+        }
         Toggle(prefs, Prefs.SHOW_ALL_HINTS, "显示四个方向的角标", "下滑、左滑、右滑的字符也画出来（角标选“全部”时）", false)
         FontChoice(prefs)
     }
@@ -110,7 +112,7 @@ private fun FontChoice(prefs: Prefs) {
     val ctx = LocalContext.current
     val def = if (prefs.style == "paper") "serif" else "sans"
     LocalPageKeys.current?.add(Prefs.CAND_FONT)
-    var v by remember { mutableStateOf(prefs.font) }
+    var v by remember(def) { mutableStateOf(prefs.font) }
     var hasFile by remember { mutableStateOf(com.kk.shurufa.keyboard.Ui.fontFile(ctx).isFile) }
     var error by remember { mutableStateOf<String?>(null) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->

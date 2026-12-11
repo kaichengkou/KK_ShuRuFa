@@ -26,6 +26,7 @@ object FakeRime {
         Entry("nihap", "你好", "〔kk:hap>hao〕"),
         Entry("zhongwen", "中文"),
         Entry("da'zi", "打字"),
+        Entry("xian", "先"), Entry("xi'an", "西安"),
         Entry("qi'zi", "旗子"),
     )
 

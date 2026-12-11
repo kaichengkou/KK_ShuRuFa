@@ -40,7 +40,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -102,7 +104,12 @@ class SettingsActivity : ComponentActivity() {
         setContent {
             var accentTick by remember { mutableIntStateOf(0) }
             DisposableEffect(Unit) {
-                val l = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, k -> if (k == Prefs.ACCENT || k == Prefs.THEME) accentTick++ }
+                val l = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, k ->
+                    when (k) {
+                        null, Prefs.STYLE, Prefs.ACCENT, Prefs.THEME, Prefs.ACCENT_HUE,
+                        Prefs.THEME_WARMTH, Prefs.THEME_SHADE, Prefs.SHOW_ALL_HINTS -> accentTick++
+                    }
+                }
                 prefs.sp.registerOnSharedPreferenceChangeListener(l)
                 onDispose { prefs.sp.unregisterOnSharedPreferenceChangeListener(l) }
             }
@@ -122,9 +129,9 @@ class SettingsActivity : ComponentActivity() {
  */
 private fun settingsColors(kb: KbTheme): androidx.compose.material3.ColorScheme {
     val accent = Color(kb.accent)
-    val bg = if (kb.dark) Color(0xFF111316) else Color(0xFFF3F4F7)
-    val card = if (kb.dark) Color(0xFF1C1F23) else Color.White
-    val high = if (kb.dark) Color(0xFF262A30) else Color(0xFFE9ECF0)
+    val card = Color(kb.surface)
+    val bg = Color(com.kk.shurufa.keyboard.Colors.blend(kb.background, kb.surface, if (kb.dark) 0.15f else 0.44f))
+    val high = Color(kb.surfacePressed)
     val ink = Color(kb.ink)
     val inkSoft = Color(kb.inkSoft)
     // a container is the accent laid thinly over the card
@@ -257,10 +264,10 @@ private fun Home(prefs: Prefs, list: androidx.compose.foundation.lazy.LazyListSt
             }
         }
         item { UpdateBanner { open("about") } }
-        item { key(tick) { StatsSummary { open("stats") } } }
         item { Setup(tick) }
         item { RimeStatus() }
         for ((title, ids) in SECTIONS) item {
+            if ("stats" in ids) key(tick) { StatsSummary { open("stats") } }
             Group(title) {
                 for (id in ids) {
                     val p = PAGES.first { it.id == id }
@@ -272,7 +279,24 @@ private fun Home(prefs: Prefs, list: androidx.compose.foundation.lazy.LazyListSt
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
                             Text(p.title, fontWeight = FontWeight.Medium)
-                            Text(p.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            val sub = if (id == "look") {
+                                val name = if (prefs.style == "paper") "纸墨" else "简约"
+                                val accent = KbTheme.ACCENTS[prefs.accent]?.first ?: "自定义"
+                                "$name · $accent"
+                            } else p.summary
+                            Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (id == "look") {
+                            val scheme = MaterialTheme.colorScheme
+                            Row(Modifier.padding(end = 4.dp).clip(RoundedCornerShape(9.dp)).background(scheme.background).padding(4.dp)) {
+                                for (label in listOf("A", "中", "↵")) {
+                                    val enter = label == "↵"
+                                    Box(Modifier.padding(horizontal = 1.dp).size(22.dp, 26.dp).clip(RoundedCornerShape(5.dp))
+                                        .background(if (enter) scheme.primary else scheme.surfaceContainer), contentAlignment = Alignment.Center) {
+                                        Text(label, fontSize = 12.sp, color = if (enter) scheme.onPrimary else scheme.onSurface)
+                                    }
+                                }
+                            }
                         }
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -289,18 +313,28 @@ private fun Setup(tick: Int) {
     val enabled = remember(tick) { imm.enabledInputMethodList.any { it.packageName == ctx.packageName } }
     val current = remember(tick) { Settings.Secure.getString(ctx.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)?.startsWith(ctx.packageName) == true }
     var test by remember { mutableStateOf("") }
-    Group(if (enabled && current) "试一下" else "开始使用") {
+    Group(if (enabled && current) "试打" else "开始使用") {
         if (!enabled || !current) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
-                Text(if (enabled) "① 已在系统里启用" else "① 在系统设置里启用 KK输入法", Modifier.weight(1f))
+                Text(if (enabled) "① 已在系统里启用" else "① 启用 KK 输入法", Modifier.weight(1f))
                 if (!enabled) Button(onClick = { ctx.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }) { Text("去启用") }
             }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
-                Text("② 切换为当前输入法", Modifier.weight(1f))
+                Text("② 设为当前输入法", Modifier.weight(1f))
                 Button(onClick = { imm.showInputMethodPicker() }, enabled = enabled) { Text("切换") }
             }
         }
-        OutlinedTextField(value = test, onValueChange = { test = it }, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), placeholder = { Text("在这里试打字") }, minLines = 2, shape = RoundedCornerShape(14.dp))
+        val card = MaterialTheme.colorScheme.surfaceContainer
+        TextField(
+            value = test, onValueChange = { test = it }, modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text(if (enabled && current) "输入 xian，点拼音试试分隔" else "在这里试打字") },
+            trailingIcon = if (test.isEmpty()) null else ({ TextButton(onClick = { test = "" }) { Text("清空") } }),
+            minLines = 2, maxLines = 4,
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = card, unfocusedContainerColor = card,
+                unfocusedIndicatorColor = Color.Transparent, focusedIndicatorColor = Color.Transparent,
+            ),
+        )
     }
 }
 
