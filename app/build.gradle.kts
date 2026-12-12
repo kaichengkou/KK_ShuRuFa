@@ -19,8 +19,8 @@ android {
         applicationId = "com.kk.shurufa"
         minSdk = 26
         targetSdk = 35
-        versionCode = 88
-        versionName = "0.22.2"
+        versionCode = 89
+        versionName = "0.23.0"
         ndk { abiFilters += abis }
         externalNativeBuild {
             cmake { arguments += listOf("-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release") }
@@ -80,7 +80,7 @@ android {
     }
     testOptions { unitTests.isIncludeAndroidResources = true }
     // dictionaries are copied out of the APK once, so they can stay compressed (about 3:1)
-    androidResources { noCompress += listOf("gram") }
+    androidResources { noCompress += listOf("gram", "kki") }
 }
 
 // Copy the Rime schema and dictionaries (rime-ice) into the APK assets.
@@ -128,8 +128,19 @@ val prepareExtraData by tasks.registering(Exec::class) {
         "python3 '${rootProject.file("scripts/gen_predict.py")}' '${rootProject.file("rime-data/rime-ice")}' '$out/data/predict_zh.txt' '${rootProject.file("rime-data/octagram/zh-hans-t-essay-bgw.gram")}' && " +
         "python3 '${rootProject.file("scripts/gen_tones.py")}' '${rootProject.file("rime-data/pinyin-data/pinyin.txt")}' '$out/data/pinyin_tones.txt'")
 }
+val rescueAssets = layout.buildDirectory.dir("generated/rescueAssets")
+val prepareRescueData by tasks.registering(Exec::class) {
+    val script = rootProject.file("scripts/gen_rescue.py")
+    val source = rootProject.file("rime-data/rime-ice/cn_dicts")
+    val out = rescueAssets.get().file("rescue.kki").asFile
+    inputs.files(script, source.resolve("8105.dict.yaml"), source.resolve("base.dict.yaml"), source.resolve("ext.dict.yaml"))
+    outputs.file(out)
+    doFirst { out.parentFile.mkdirs() }
+    commandLine("python3", script, source, out)
+}
+android.sourceSets["main"].assets.srcDir(rescueAssets)
 android.sourceSets["main"].assets.srcDir(extraAssets)
-tasks.named("preBuild") { dependsOn(prepareRimeData, prepareExtraData) }
+tasks.named("preBuild") { dependsOn(prepareRimeData, prepareExtraData, prepareRescueData) }
 
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")

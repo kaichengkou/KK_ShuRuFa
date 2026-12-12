@@ -217,6 +217,7 @@ void setCaretPos(int pos) {
 std::vector<std::string> query(const std::string& input, int limit) {
   std::lock_guard<std::mutex> lock(g_mutex);
   RimeSessionId s = kept(g_scratch);
+  api()->set_option(s, "_kk_private", api()->get_option(session(), "_kk_private"));
   std::vector<std::string> v;
   api()->clear_composition(s);
   if (api()->set_input(s, input.c_str())) listCandidates(s, limit, &v, nullptr);

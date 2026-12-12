@@ -17,7 +17,10 @@ import com.kk.shurufa.rime.RimeBridge
  */
 class DeferredLearning(private val delayMs: Long = DELAY_MS) {
     /** [before]: the text just before it in the field, for 联想记忆; [input] empty for an association picked (nothing for Rime). */
-    class Item(val input: String, val text: String, val at: Long, val before: String = "")
+    class Item(val input: String, val text: String, val at: Long, val before: String = "",
+        val selected: Boolean = false, val rejected: String? = null)
+    private var deleted: Item? = null
+    private var deletedAt = 0L
 
     /** A commit that stayed, as it is taught (on the main thread). */
     var onTaught: ((Item) -> Unit)? = null
@@ -27,9 +30,15 @@ class DeferredLearning(private val delayMs: Long = DELAY_MS) {
     private val due = Runnable { flush(all = false) }
 
     /** [text] was committed from [input] (the pinyin syllables behind it, joined). */
-    fun committed(input: String, text: String, before: String = "") {
+    fun committed(input: String, text: String, before: String = "", selected: Boolean = false) {
         if (text.isEmpty() || (input.isEmpty() && before.isEmpty())) return
-        items.addLast(Item(input, text, SystemClock.uptimeMillis(), before))
+        val now = SystemClock.uptimeMillis()
+        val replaced = deleted?.takeIf {
+            before.isNotEmpty() && before == it.before && now - deletedAt <= DELAY_MS && text != it.text &&
+                (selected || (input.isNotEmpty() && input == it.input))
+        }
+        deleted = null
+        items.addLast(Item(input, text, now, before, selected, replaced?.text))
         while (items.size > 30) teach(listOf(items.removeFirst()))
         main.removeCallbacks(due)
         main.postDelayed(due, delayMs)
@@ -41,20 +50,32 @@ class DeferredLearning(private val delayMs: Long = DELAY_MS) {
      */
     fun deleting(before: (Int) -> String) {
         val last = items.lastOrNull() ?: return
-        if (before(last.text.length) == last.text) items.removeLast()
+        if (before(last.text.length) == last.text) {
+            deleted = items.removeLast()
+            deletedAt = SystemClock.uptimeMillis()
+        }
     }
 
     /** 撤销 took the latest input back. */
     fun undone() { items.removeLastOrNull() }
 
     /** The whole field was cleared by the person (上滑清空): nothing pending was meant. */
-    fun clearedAll() { items.clear(); main.removeCallbacks(due) }
+    fun clearedAll() { deleted = null; items.clear(); main.removeCallbacks(due) }
+
+    /** Closing or clearing association memory must also invalidate delayed context pairs. */
+    fun discardContext() {
+        deleted = null
+        val plain = items.filter { it.input.isNotEmpty() }.map { Item(it.input, it.text, it.at) }
+        items.clear()
+        items.addAll(plain)
+    }
 
     /** 临时模式, or a field that is not to be learned from: what is pending is forgotten. */
     fun dropAll() = clearedAll()
 
     /** Teaches what is old enough, or everything (the keyboard is going away). */
     fun flush(all: Boolean) {
+        if (all) deleted = null
         val now = SystemClock.uptimeMillis()
         val ready = ArrayList<Item>()
         while (items.isNotEmpty() && (all || now - items.first().at >= delayMs)) ready += items.removeFirst()

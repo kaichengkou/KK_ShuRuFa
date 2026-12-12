@@ -80,6 +80,18 @@ if(KK_PATCHED EQUAL -1)
   endif()
   file(WRITE "${KK_MEMORY_CC}" "${KK_MEMORY_SRC}")
 endif()
+# Bypass the learned phrase dictionary for private sessions as well as preventing writes.
+set(KK_SCRIPT_CC "${CMAKE_CURRENT_SOURCE_DIR}/librime/src/rime/gear/script_translator.cc")
+file(READ "${KK_SCRIPT_CC}" KK_SCRIPT_SRC)
+if(NOT KK_SCRIPT_SRC MATCHES "_kk_private")
+  string(REPLACE "user_dict_ && user_dict_->loaded() && !IsUserDictDisabledFor(input);"
+                 "!engine_->context()->get_option(\"_kk_private\") && user_dict_ && user_dict_->loaded() && !IsUserDictDisabledFor(input);"
+                 KK_SCRIPT_SRC "${KK_SCRIPT_SRC}")
+  if(NOT KK_SCRIPT_SRC MATCHES "_kk_private")
+    message(FATAL_ERROR "could not isolate the Rime user dictionary")
+  endif()
+  file(WRITE "${KK_SCRIPT_CC}" "${KK_SCRIPT_SRC}")
+endif()
 add_subdirectory(librime)
 target_compile_options(rime-static PRIVATE "-Wno-error=deprecated-declarations")
 

@@ -46,4 +46,32 @@ class ZhMemoryTest {
         ZhMemory.clearAll(ctx)
         assertTrue(m2.suggest("这个项目").isEmpty())
     }
+
+    @Test fun shortContextDoesNotLeakAndOnlyHabitsLast() {
+        var day = 100
+        val m = ZhMemory(ctx) { day }
+        m.learn("今天下午", "去机场")
+        assertTrue(m.suggest("明天下午").isEmpty())
+        m.learn("今天下午", "开会", selected = true)
+        day++
+        m.learn("今天下午", "开会")
+        day += 30
+        m.endSession()
+        assertEquals(listOf("开会"), m.suggest("今天下午"))
+    }
+
+    @Test fun correctionAndPinHaveDifferentPriority() {
+        val m = ZhMemory(ctx)
+        m.clear()
+        repeat(2) { m.learn("下班", "回家") }
+        m.learn("下班", "吃饭", selected = true, rejected = "回家")
+        assertEquals("吃饭", m.suggest("下班").first())
+        assertTrue("回家" !in m.suggest("下班"))
+        assertTrue(m.pin("下班", "回家", true))
+        repeat(5) { m.learn("下班", "吃饭") }
+        assertEquals("回家", m.suggest("下班").first())
+        assertTrue(m.pin("下班", "回家", false))
+        assertEquals("吃饭", m.suggest("下班").first())
+        m.clear()
+    }
 }

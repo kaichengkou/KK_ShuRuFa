@@ -198,4 +198,21 @@ class WordPredictTest {
         ime.onDestroy()
         Prefs(ctx).sp.edit().remove(Prefs.LANGUAGES).apply()
     }
+
+    @Test fun privateModeSkipsPersonalCompletionsFollowersAndCorrections() {
+        val p = loaded("en")
+        p.clearLearned()
+        p.learn(listOf("hello"), "ZzExample")
+        p.keep("teh", true)
+        assertTrue("ZzExample" in p.complete("zzex", emptyList()))
+        assertEquals(null, p.correction("teh", false))
+        p.personal = false
+        assertTrue(p.complete("zzex", emptyList()).isEmpty())
+        assertTrue("ZzExample" !in p.following(listOf("hello"), false))
+        assertEquals("the", p.correction("teh", false))
+        p.learn(emptyList(), "ZzPrivate")
+        p.personal = true
+        assertTrue(p.complete("zzpr", emptyList()).isEmpty())
+        p.clearLearned()
+    }
 }

@@ -39,17 +39,14 @@ class Predictor(private val context: Context, private val memory: ZhMemory? = nu
     fun lookup(key: String): List<String> = words?.get(key)?.split(' ')?.filter { it.isNotEmpty() }.orEmpty()
 
     /** Suggestions for the text just before the cursor: tries the last 4, 3, 2 and 1 characters. */
-    fun suggest(before: String): List<String> {
+    fun suggest(before: String, personal: Boolean = true, scene: WritingScene = WritingScene.GENERAL): List<String> {
         val out = LinkedHashSet<String>()
         nextLine(before)?.let { out += it }
-        val han = before.takeLastWhile { Character.UnicodeScript.of(it.code) == Character.UnicodeScript.HAN }
+        val han = before.takeLast(ZhMemory.MAX_CTX).takeLastWhile { Character.UnicodeScript.of(it.code) == Character.UnicodeScript.HAN }
         if (han.isNotEmpty()) {
             // what this person writes after this, before what the dictionary says
-            memory?.suggest(han)?.forEach { out += it }
-            for (len in minOf(4, han.length) downTo 1) {
-                lookup(han.takeLast(len)).forEach { out += it }
-                if (out.size >= 12) break
-            }
+            if (personal) memory?.suggest(han)?.forEach { out += it }
+            ContextRanker.rank(han, scene, words, out)
         }
         return out.filter { !Muted.has(context, it) }.take(16)
     }

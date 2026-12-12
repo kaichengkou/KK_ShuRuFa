@@ -30,6 +30,49 @@ class PinyinTones(private val context: Context) {
     private fun plain(s: String): String = Normalizer.normalize(s, Normalizer.Form.NFD)
         .replace("u\u0308", "v").replace("U\u0308", "V").replace(MARKS, "").lowercase()
 
+    // Only dictionary syllables are cached here, on the menu thread.
+    private val spellings = HashMap<String, String>()
+
+    /** Can each character account for one full syllable or initial? Never wait for
+     * the reading table on the input thread. A cold table keeps the original third choice. */
+    internal fun canExplain(word: String?, input: String, recoveredLength: Int): Boolean {
+        if (word == null || word.length !in 1..minOf(6, input.length)) return false
+        val readings = table ?: return true
+        // A longer, improvised sequence can almost always be read as a chain of
+        // initials. Protect compact mixed readings and one abbreviated syllable on
+        // longer ones. An entire competing spelling one adjacent key away also wins.
+        val compact = word.length <= maxOf(2, recoveredLength)
+        fun matches(index: Int, at: Int, abbreviated: Boolean, slip: Boolean): Boolean {
+            if (index == word.length) return at == input.length
+            if (input.length - at < word.length - index) return false
+            var initial = false
+            var digraph = false
+            for (form in readings[word[index]] ?: return false) {
+                val syl = spellings.getOrPut(form) { plain(form) }
+                if (syl.firstOrNull() == input[at]) {
+                    initial = true
+                    if (syl.startsWith("zh") || syl.startsWith("sh") || syl.startsWith("ch")) digraph = true
+                }
+                if (at + syl.length > input.length) continue
+                var changed = slip
+                var i = 0
+                while (i < syl.length) {
+                    if (syl[i] != input[at + i]) {
+                        if (changed || abbreviated || word.length != recoveredLength ||
+                            !RescueIndex.neighbours(input[at + i], syl[i])) break
+                        changed = true
+                    }
+                    i++
+                }
+                if (i == syl.length && matches(index + 1, at + i, abbreviated, changed)) return true
+            }
+            if (slip || !initial || (!compact && abbreviated)) return false
+            if (digraph && input.getOrNull(at + 1) == 'h' && matches(index + 1, at + 2, true, false)) return true
+            return matches(index + 1, at + 1, true, false)
+        }
+        return matches(0, 0, false, false)
+    }
+
     companion object {
         private val MARKS = Regex("[\\u0300-\\u036f]")
         private val TONED = mapOf(

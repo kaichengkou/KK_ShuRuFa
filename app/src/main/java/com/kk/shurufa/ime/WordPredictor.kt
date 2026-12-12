@@ -29,6 +29,8 @@ class WordPredictor(private val context: Context, val lang: String) {
     private val file get() = File(context.filesDir, "learned_$lang.tsv")
     private var dirty = false
 
+    // A public dictionary remains useful in a non-personalized field.
+    internal var personal = true
     val ready get() = words != null
 
     init { synchronized(live) { live += this } }
@@ -69,7 +71,7 @@ class WordPredictor(private val context: Context, val lang: String) {
         }
         // what this person writes, also words the table does not have: a word used a few times
         // outranks rare dictionary words
-        for ((k, n) in usedStarting(low)) {
+        if (personal) for ((k, n) in usedStarting(low)) {
             score[k] = (score[k] ?: (100.0 + (bonuses[k] ?: 0.0))) + 10 + 35 * ln(1.0 + n)
         }
         // 不再联想: words the person took off the suggestions stay off
@@ -109,7 +111,7 @@ class WordPredictor(private val context: Context, val lang: String) {
 
     /** A word as it is shown: in the form this person writes it (Андрей, МГУ), else in the case typed. */
     private fun show(word: String, typed: String): String {
-        val f = forms[word] ?: tableForm(word)
+        val f = (if (personal) forms[word] else null) ?: tableForm(word)
         val allCaps = typed.length >= 2 && typed.all { !it.isLetter() || it.isUpperCase() }
         return if (f != null && !allCaps) f else matchCase(word, typed)
     }
@@ -125,15 +127,30 @@ class WordPredictor(private val context: Context, val lang: String) {
         val idx = usedIndex ?: java.util.TreeMap(used).also { usedIndex = it }
         idx.subMap(low, low + '\uffff').map { it.key to it.value }
     }
-    /** [used] sorted, made again after it changes. */
+    /** Incremental prefix index. Rebuild only after bulk loads, aging or eviction. */
     private var usedIndex: java.util.TreeMap<String, Int>? = null
+    private var frequent: List<String>? = null
+
+    private fun recordUse(word: String, count: Int) {
+        used[word] = count
+        usedIndex?.put(word, count)
+        // Counts only increase between rebuilds, so at most one new word can enter the six.
+        frequent = frequent?.let { top ->
+            val candidates = if (word in top) top else top + word
+            candidates.sortedByDescending { used[it] }.take(6)
+        }
+    }
+
+    private fun mostUsed(): List<String> = synchronized(this) {
+        frequent ?: used.entries.sortedByDescending { it.value }.take(6).map { it.key }.also { frequent = it }
+    }
 
     /** [word] taken off the suggestions: what was learned of it goes too. */
     fun forget(word: String) {
         val low = word.lowercase()
         synchronized(this) {
             used.remove(low); forms.remove(low); after.values.forEach { it.remove(low) }; after.remove(low)
-            usedIndex = null; dirty = true
+            usedIndex?.remove(low); frequent = null; kept.remove(low); dirty = true
         }
     }
 
@@ -157,12 +174,12 @@ class WordPredictor(private val context: Context, val lang: String) {
         // never nothing: after a word the tables do not know (a name), the words this person uses
         // most, then the most common ones
         if (out.size < max) {
-            synchronized(this) { used.entries.sortedByDescending { it.value }.take(6).map { it.key } }
+            if (personal) mostUsed()
                 .forEachIndexed { i, w -> if (w !in out) out[w] = 40.0 - i }
             common.forEachIndexed { i, w -> if (w !in out) out[w] = 20.0 - i }
         }
         return out.entries.sortedByDescending { it.value }.map { it.key }.filter { !muted(it) }.take(max)
-            .map { w -> forms[w] ?: tableForm(w) ?: if (capital) w.replaceFirstChar { c -> c.uppercase() } else w }
+            .map { w -> (if (personal) forms[w] else null) ?: tableForm(w) ?: if (capital) w.replaceFirstChar { c -> c.uppercase() } else w }
     }
 
     // ---- 自动纠错 ----
@@ -185,11 +202,11 @@ class WordPredictor(private val context: Context, val lang: String) {
      */
     fun correction(typed: String, sentenceStart: Boolean): String? {
         val dictionary = words ?: return null
-        if (typed.isEmpty() || typed.length > 24) return null
+        if (typed.isEmpty() || typed.length > 24 || languageOf(typed) != lang) return null
         if (!typed.all { isWordChar(it) } || typed.drop(1).any { it.isUpperCase() }) return null
         if (typed[0].isUpperCase() && !sentenceStart) return null
         val low = typed.lowercase()
-        synchronized(this) { if (low in kept || used.containsKey(low) || forms.containsKey(low)) return null }
+        if (personal) synchronized(this) { if (low in kept || used.containsKey(low) || forms.containsKey(low)) return null }
         val own = score(low)
         if (lang == "en") {
             tableForm(low)?.let { f -> if (low.startsWith("i") && (f.length == 1 || f[1] == '\'') && f.startsWith("I")) return f.takeIf { it != typed } }
@@ -223,10 +240,11 @@ class WordPredictor(private val context: Context, val lang: String) {
 
     /** The word was put back after a correction: it stays as written from now on. */
     fun keep(word: String, learn: Boolean) {
+        if (!personal) return
         val w = word.lowercase()
         synchronized(this) {
             kept += w
-            if (learn) { used[w] = maxOf(2, (used[w] ?: 0) + 1); usedIndex = null; dirty = true }
+            if (learn) { recordUse(w, maxOf(2, (used[w] ?: 0) + 1)); dirty = true }
         }
     }
 
@@ -278,7 +296,7 @@ class WordPredictor(private val context: Context, val lang: String) {
         val ctx = context.map { it.lowercase() }
         val out = ArrayList<Pair<String, Double>>()
         val last = ctx.lastOrNull() ?: "^"
-        after[last]?.entries?.sortedByDescending { it.value }?.take(6)?.forEach { (w, c) -> out += w to 120.0 + 30 * ln(1.0 + c) }
+        if (personal) after[last]?.entries?.sortedByDescending { it.value }?.take(6)?.forEach { (w, c) -> out += w to 120.0 + 30 * ln(1.0 + c) }
         if (ctx.size >= 2) n[ctx.takeLast(2).joinToString(" ")]?.split(' ')?.forEachIndexed { i, w -> out += w to 100.0 - i * 6 }
         n[last]?.split(' ')?.forEachIndexed { i, w -> out += w to 80.0 - i * 5 }
         return out
@@ -292,10 +310,9 @@ class WordPredictor(private val context: Context, val lang: String) {
      */
     fun learn(context: List<String>, word: String, sentenceStart: Boolean = false) {
         val w = word.lowercase()
-        if (w.length < 2 || w.length > 30) return
+        if (!personal || w.length < 2 || w.length > 30 || languageOf(w) != lang) return
         synchronized(this) {
-            used[w] = (used[w] ?: 0) + 1
-            usedIndex = null
+            recordUse(w, (used[w] ?: 0) + 1)
             // the written form: a capital inside a sentence (Леонидович) or capitals throughout (МГУ)
             // is how the word is written; a capital opening a sentence only for a word the table lacks
             if (word != w) {
@@ -304,7 +321,7 @@ class WordPredictor(private val context: Context, val lang: String) {
                     if (word != tableForm(w)) forms[w] = word else forms.remove(w)
                 }
             } else if (!sentenceStart) forms.remove(w)
-            val prev = context.lastOrNull()?.lowercase() ?: "^"
+            val prev = context.lastOrNull()?.takeIf { languageOf(it) == lang }?.lowercase() ?: "^"
             after.getOrPut(prev) { HashMap() }.let { it[w] = (it[w] ?: 0) + 1 }
             if (used.size > MAX_WORDS) trim()
             dirty = true
@@ -313,7 +330,7 @@ class WordPredictor(private val context: Context, val lang: String) {
 
     /** Forgets everything learned. */
     fun clearLearned() {
-        synchronized(this) { used.clear(); after.clear(); forms.clear(); usedIndex = null; dirty = false }
+        synchronized(this) { used.clear(); after.clear(); forms.clear(); kept.clear(); usedIndex = null; frequent = null; dirty = false }
         Background.run { file.delete() }
     }
 
@@ -362,7 +379,7 @@ class WordPredictor(private val context: Context, val lang: String) {
                 if (quarters > 0) { age(quarters); agedAt = then.plusMonths(quarters.toLong() * AGE_MONTHS).toString(); dirty = true }
                 else agedAt = then.toString()
             }
-            usedIndex = null
+            usedIndex = null; frequent = null
         }
     }
 
@@ -374,14 +391,14 @@ class WordPredictor(private val context: Context, val lang: String) {
         forms.keys.retainAll(used.keys)
         for (m in after.values) { m.replaceAll { _, n -> n shr shift }; m.values.removeAll { it == 0 } }
         after.values.removeAll { it.isEmpty() }
-        usedIndex = null
+        usedIndex = null; frequent = null
     }
 
     /** Keeps the most used words (and the pairs that lead to them) when the memory grows big. */
     private fun trim() {
         val keep = used.entries.sortedByDescending { it.value }.take(MAX_WORDS * 3 / 4).map { it.key }.toHashSet()
         used.keys.retainAll(keep)
-        usedIndex = null
+        usedIndex = null; frequent = null
         forms.keys.retainAll(keep)
         after.keys.retainAll(keep + "^")
         for (m in after.values) m.keys.retainAll(keep)
@@ -419,6 +436,33 @@ class WordPredictor(private val context: Context, val lang: String) {
 
         /** Languages that have tables. */
         val LANGS = setOf("ru", "en")
+
+        /** Stay out of mixed-script identifiers, Greek, and non-words. */
+        internal fun languageOf(token: String): String? {
+            var language: String? = null
+            for (ch in token) {
+                if (ch == '-' || ch == '\'' || ch == '’') continue
+                val script = when (Character.UnicodeScript.of(ch.code)) {
+                    Character.UnicodeScript.LATIN -> "en"
+                    Character.UnicodeScript.CYRILLIC -> "ru"
+                    else -> return null
+                }
+                if (language != null && language != script) return null
+                language = script
+            }
+            return language
+        }
+
+        /** split() intentionally stops at digits. Don't then treat the tail of an ID,
+         * URL, handle, or email as an ordinary word to replace, complete or remember. */
+        internal fun standalone(before: String, typed: String): Boolean {
+            val end = before.length - typed.length
+            if (end <= 0) return true
+            val ch = before[end - 1]
+            if (ch.isDigit() || ch in "_@#/\\+=%&") return false
+            if (ch == '.' && end >= 2 && before[end - 2].isLetterOrDigit()) return false
+            return true
+        }
 
         /** The word's case follows what was typed: Привет for Пр…, ПРИВЕТ for ПР… */
         fun matchCase(word: String, typed: String): String = when {

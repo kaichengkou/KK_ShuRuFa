@@ -34,4 +34,22 @@ class DeferredLearningTest {
         commit("nihao", "你好"); l.undone(); assertEquals(0, l.pending)
         commit("nihao", "你好"); commit("shijie", "世界"); l.clearedAll(); assertEquals(0, l.pending)
     }
+
+    @Test fun onlyAQuickReselectionInTheSameContextCountsAsFeedback() {
+        val learned = mutableListOf<DeferredLearning.Item>()
+        val l = DeferredLearning().apply { onTaught = { learned += it } }
+        fun erase() {
+            l.committed("shi", "是", "我说")
+            l.deleting { "是" }
+        }
+        erase()
+        l.committed("shi", "事", "我说", selected = true)
+        erase()
+        l.committed("shi", "试", "他想", selected = true)
+        erase()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(8100))
+        l.committed("shi", "时", "我说")
+        l.flush(true)
+        assertEquals(listOf("是", null, null), learned.map { it.rejected })
+    }
 }

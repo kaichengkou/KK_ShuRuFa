@@ -709,6 +709,34 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     private val center = FloatArray(2)
 
+    /** Only available synchronously while delivering this tap. No coordinates leave the view. */
+    internal var edgeAlternative: Char? = null
+        private set
+
+    private fun edgeKey(active: Key): Char? {
+        val model = touch ?: return null
+        val hit = activeRect ?: return null
+        if (!learnTaps || !learnable(active) || hit.width() <= 0 || hit.height() <= 0) return null
+        model.center(active.main!!.text, hit, center)
+        val dx = (downX - center[0]) / hit.width()
+        val dy = (downY - center[1]) / hit.height()
+        if (maxOf(abs(dx), abs(dy)) < 0.30f) return null
+        var distance = (dx * dx + dy * dy + 0.65f).coerceAtMost(0.95f)
+        var alternative: Char? = null
+        for (i in keys.indices) {
+            val k = keys[i]
+            if (k === active || !learnable(k)) continue
+            val r = rects[i]
+            if (abs(r.centerY() - downY) > hit.height() * 1.4f || abs(r.centerX() - downX) > hit.width() * 1.4f) continue
+            model.center(k.main!!.text, r, center)
+            val x = (downX - center[0]) / hit.width()
+            val y = (downY - center[1]) / hit.height()
+            val d = x * x + y * y
+            if (d < distance) { distance = d; alternative = k.main.text.single() }
+        }
+        return alternative
+    }
+
     private fun keyAt(x: Float, y: Float): Int {
         for (i in rects.indices) if (rects[i].contains(x, y)) return adapted(i, x, y)
         // fall back to the nearest key so taps in the gaps still count
@@ -731,6 +759,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
      * center is the key's own, so taps are read exactly by the key shapes.
      */
     private fun adapted(hit: Int, x: Float, y: Float): Int {
+        if (!learnTaps) return hit
         val model = touch ?: return hit
         if (!learnable(keys[hit])) return hit
         val row = rects[hit]
@@ -934,8 +963,11 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
             Mode.PRESS -> if (!heldTooLong || flick != null) {
                 val fl = flick
                 val main = k.main
-                if (main != null) listener?.onOutput(k, if (fl != null) k.flicks[fl] ?: main else main)
-                else { tapped(k); listener?.onFunction(k) }
+                if (main != null) {
+                    if (fl == null) edgeAlternative = edgeKey(k)
+                    try { listener?.onOutput(k, if (fl != null) k.flicks[fl] ?: main else main) }
+                    finally { edgeAlternative = null }
+                } else { tapped(k); listener?.onFunction(k) }
             }
             Mode.POPUP -> {
                 val popup = overlay

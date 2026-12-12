@@ -119,6 +119,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     private lateinit var predictor: Predictor
     private lateinit var zhMemory: ZhMemory
     private lateinit var zh: ZhComposer
+    private lateinit var localMenu: LocalMenu
     private val translateService by lazy { TranslateService(prefs) }
     private lateinit var emoji: EmojiFeature
     private lateinit var clipboard: ClipboardFeature
@@ -175,7 +176,11 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     /** Word suggestions make sense in this field (not passwords, addresses, numbers). */
     private var wordsHere = true
     /** What is typed here may be learned from. */
+    private var scene = WritingScene.GENERAL
     private var learnHere = true
+    private val useMemory get() = learnHere && prefs.zhPredictLearn && !prefs.incognito
+    private var predictionContext = ""
+    private var explicitChoice = false
     /** Neither a password nor an address (by its type or by its hint): sentences start with a capital. */
     private var plainField = true
     /** 云联想, and the continuations at the front of the suggestions now. */
@@ -235,8 +240,14 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         repo = LayoutRepo(this, overrides = { KeyOverrides.load(prefs, it) })
         zhMemory = ZhMemory(this).also { if (prefs.zhPredictLearn) it.load() }
         predictor = Predictor(this, zhMemory)
-        learning.onTaught = { i -> if (prefs.zhPredictLearn && i.before.isNotEmpty()) zhMemory.learn(i.before, i.text) }
+        learning.onTaught = { i ->
+            if (useMemory && i.before.isNotEmpty() && !Muted.has(this, i.text))
+                zhMemory.learn(i.before, i.text, i.selected, i.rejected)
+        }
+        zhMemory.onClear = { resetPersonalSuggestions() }
         zh = ZhComposer(this, prefs).also { it.preload() }
+        localMenu = LocalMenu(this, zh.tones)
+        if (prefs.zhCorrection) localMenu.preload()
         if (prefs.zhPredict) predictor.load()
         if (prefs.packPoetry) predictor.loadPoetry()
         symbols = SymbolsFeature(this)
@@ -255,6 +266,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     }
 
     override fun onDestroy() {
+        zhMemory.onClear = null
         FrameRate.window = null
         if (sink != null) dropSink()
         ai.cancel()
@@ -303,8 +315,16 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         when (key) {
             Prefs.ZH_EMOJI, Prefs.ZH_TRAD -> applyRimeOptions()
             Prefs.ZH_PREDICT -> if (prefs.zhPredict) predictor.load() else { predictions = emptyList(); syncBar() }
-            Prefs.ZH_PREDICT_LEARN -> if (prefs.zhPredictLearn) zhMemory.load()
-            Prefs.ZH_CORRECTION, Prefs.GRAMMAR -> RimeEngine.redeploy(this)
+            Prefs.ZH_PREDICT_LEARN -> {
+                if (prefs.zhPredictLearn) zhMemory.load()
+                resetPersonalSuggestions()
+            }
+            Prefs.WORD_LEARN -> resetPersonalSuggestions()
+            Prefs.ZH_CORRECTION, Prefs.GRAMMAR -> {
+                if (prefs.zhCorrection) localMenu.preload()
+                localMenu.clear()
+                RimeEngine.redeploy(this)
+            }
             Prefs.TOUCH_ADAPT -> if (built) keyboard.touch = if (prefs.touchAdapt) touchModel else null
             Prefs.PACK_POETRY -> { if (prefs.packPoetry) predictor.loadPoetry() else predictor.dropPoetry(); RimeEngine.redeploy(this) }
             Prefs.MATH_FORMAT -> syncBar()
@@ -328,6 +348,12 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     private fun applyPrivacy(info: EditorInfo, kind: Guarded? = Fields.kind(info)) {
         val cls = info.inputType and InputType.TYPE_MASK_CLASS
         plainField = kind == null
+        scene = when {
+            Fields.sends(info) -> WritingScene.CHAT
+            info.imeOptions and EditorInfo.IME_MASK_ACTION == EditorInfo.IME_ACTION_SEARCH -> WritingScene.SEARCH
+            info.inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0 -> WritingScene.DOCUMENT
+            else -> WritingScene.GENERAL
+        }
         val isPassword = kind == Guarded.PASSWORD
         val isAddress = kind == Guarded.ADDRESS
         val noLearning = (info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0 || prefs.incognito
@@ -337,16 +363,40 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         wordsHere = cls == InputType.TYPE_CLASS_TEXT && !isPassword && !isAddress &&
             (info.inputType and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) == 0
         learnHere = wordsHere && !noLearning
-        tapLearn = !noLearning && !isPassword
+        tapLearn = learnHere
+        if (!learnHere) {
+            learning.dropAll()
+            aiCand.clear()
+            cloud.clear()
+        }
         if (built) keyboard.learnTaps = tapLearn
+    }
+
+    private fun resetPersonalSuggestions() {
+        learning.discardContext()
+        localMenu.clear()
+        zhMemory.endSession()
+        predictions = emptyList()
+        predictionContext = ""
+        predictionLabel = ""
+        cloudShown = emptyList()
+        corrected = null
+        revertChip = false
+        if (built) { bar.cancelCandidateTouch(); syncBar() }
     }
 
     /** 临时模式 on or off: learning stops or resumes everywhere, and the colors change. */
     private fun applyIncognito() {
-        applyRimeOptions()
-        if (built) setInputView(onCreateInputView())
-        currentInputEditorInfo?.let { applyPrivacy(it) }
+        currentInputEditorInfo?.let { applyPrivacy(it) } ?: run { learnHere = false }
         if (prefs.incognito) { learning.dropAll(); clipboard.dismissChip() }
+        applyRimeOptions()
+        if (composing) {
+            val raw = RimeBridge.input()
+            RimeBridge.clearComposition()
+            RimeBridge.setInput(raw)
+        }
+        resetPersonalSuggestions()
+        if (built) setInputView(onCreateInputView())
         notice(if (prefs.incognito) "临时模式：输入的内容不学习、不记录" else "已退出临时模式")
     }
 
@@ -526,12 +576,14 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         super.onStartInputView(info, restarting)
         if (built) bar.dismissUndo()
         if (!restarting) {
+            localMenu.clear()
+            zhMemory.endSession()
+            predictionContext = ""
+            cloudShown = emptyList()
             ai.discardDraft()
             if (sink != null) dropSink()
         }
         previewWindowActive = true
-        // Rime's session can have been made anew (a backup's sync): its options with it
-        applyRimeOptions()
         // a selection already in the field (made before the keyboard came) counts from the start
         editor.onSelection(info.initialSelStart.coerceAtLeast(0), info.initialSelEnd.coerceAtLeast(0))
         tempLang = null
@@ -546,7 +598,20 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         val isAddress = kind == Guarded.ADDRESS
         if ((isPassword || isAddress || Fields.asciiOnly(info)) && (isZh || curLang == "ru")) tempLang = latinLanguage()
         // 打字数据: never from passwords, addresses or fields that ask not to be learned from
+        val wasPersonal = learnHere
         applyPrivacy(info, kind)
+        applyRimeOptions()
+        if (wasPersonal != learnHere) {
+            zhMemory.endSession()
+            predictionContext = ""
+            cloudShown = emptyList()
+            localMenu.clear()
+            if (restarting && composing) {
+                val raw = RimeBridge.input()
+                RimeBridge.clearComposition()
+                RimeBridge.setInput(raw)
+            }
+        }
         autoSpaced = false
         // the field says what goes in it: numbers get the number pad, with the marks that field takes
         numbers.fieldOps = Fields.numberOps(info)
@@ -620,7 +685,9 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         if (built) bar.dismissUndo()
         previewWindowActive = false
         // leaving the field: what stayed is learned now
+        localMenu.clear()
         learning.flush(all = true)
+        zhMemory.endSession()
         if (sink != null) dropSink()
         stopBackgroundWork()
         editor.selectMode = false
@@ -726,6 +793,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         // Rime never learns at the moment of a commit (a guard added to its Memory): commits that
         // stay are taught a few seconds later (学习延后), and in 临时模式 not at all
         RimeBridge.setOption("_kk_no_learning", true)
+        RimeBridge.setOption("_kk_private", !learnHere || prefs.incognito)
     }
 
     // ---- panels -------------------------------------------------------------------------
@@ -926,7 +994,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         val (cands, comments) = zhCandidates(barCands)
         askAiCandidate(input, pre, cands.firstOrNull().orEmpty())
         aheadCloud(pre, cands.firstOrNull().orEmpty())
-        val aiAnswer = aiCand.answerFor(input)
+        val aiAnswer = if (learnHere && sink == null && !toneFiltering) aiCand.answerFor(input) else null
         // in the 浮窗 it leaves the bar as Rime has it
         val floating = prefs.aiPlace == AiPlace.FLOAT
         if (floating) floatCand = aiAnswer
@@ -948,9 +1016,9 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     /** The suggestions after a word, with 云联想's continuations first (or in the 浮窗) when they came. */
     private fun showSuggestions() {
         // read from the field only when it is going to be asked (each read is a call into the app)
-        val before = if (prefs.cloudPredict) editor.textBefore(prefs.cloudContext) else ""
+        val before = if (learnHere && prefs.cloudPredict) editor.textBefore(prefs.cloudContext) else ""
         val revert = revertChip && corrected != null
-        val cloudHere = predictionLabel.isEmpty() && !revert
+        val cloudHere = learnHere && prefs.cloudPredict && predictionLabel.isEmpty() && !revert
         if (cloudHere) askCloud(before)
         cloudShown = if (cloudHere) cloud.answerFor(before) else emptyList()
         if (prefs.aiPlace == AiPlace.FLOAT && cloudShown.isNotEmpty()) { floatCloud = cloudShown; cloudShown = emptyList() }
@@ -1115,20 +1183,34 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     private fun rimeKey(code: Int, mask: Int = 0): Boolean {
         if (!RimeEngine.ready) return false
         // 上文感知: a new composition starts; the grammar model weighs its first word by what it follows
-        if (mask == 0 && code in 'a'.code..'z'.code && RimeBridge.input().isEmpty()) RimeBridge.setContext(zhContext())
+        if (mask == 0 && code in 'a'.code..'z'.code) {
+            val raw = RimeBridge.input()
+            if (raw.isEmpty()) {
+                val before = zhContext()
+                RimeBridge.setContext(before)
+                // Reuse the suggestions just shown. Never use a stale list after a cursor move.
+                localMenu.start(when {
+                    !prefs.zhPredict || !useMemory || before.isEmpty() -> emptyList()
+                    before == predictionContext && predictionLabel.isEmpty() && predictions.isNotEmpty() -> predictions.take(3)
+                    else -> zhMemory.suggest(before, 3)
+                })
+            }
+            predictions = emptyList()
+            localMenu.record(raw, code.toChar(), keyboard.edgeAlternative)
+        }
         val handled = RimeBridge.processKey(code, mask)
         flushRime()
         return handled
     }
 
     /** Takes what Rime committed (if anything) into the field, or into the query while a sink is open. */
-    private fun flushRime() {
-        val commit = RimeBridge.commitText()
+    private fun flushRime(recovered: RescueIndex.Match? = null) {
+        val commit = recovered?.word ?: RimeBridge.commitText()
         if (commit.isNotEmpty() && sink != null) {
             zh.reset()
             queryType(commit)
         } else if (commit.isNotEmpty()) {
-            val syl = zh.syllables()
+            val syl = recovered?.syllables ?: zh.syllables()
             var out = if (prefs.pinyinMode && commit.any { isCjk(it) }) zh.tones.convert(commit, syl) else commit
             if (prefs.pinyinMode && out != commit) {
                 // 拼音模式 separates consecutive words with a space
@@ -1137,7 +1219,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             }
             zh.reset()
             // learned later if it stays (a slip deleted right away teaches nothing)
-            if (learnHere && commit.any { isCjk(it) }) learning.committed(syl.joinToString(""), commit, before = editor.textBefore(8))
+            if (learnHere && commit.any { isCjk(it) }) learning.committed(syl.joinToString(""), commit,
+                before = if (useMemory) editor.textBeforeComposing(ZhMemory.MAX_CTX) else "", selected = explicitChoice)
             punct.restoreFullWidth(out)
             val spaced = pangu(out)
             editor.type(spaced, pairable = false, syllables = if (out == commit) syl else null)
@@ -1150,6 +1233,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             editor.finishComposingText()
         }
         if (RimeBridge.input().isEmpty()) {
+            localMenu.clear()
             zh.reset()
             if (pinyinEdit) keyboard.invalidate()
             pinyinCaret = null
@@ -1201,8 +1285,14 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     }
 
     /** 中文联想 after what is before the caret ([fallback] where the field shows nothing), unless off or in 拼音模式. */
-    private fun zhSuggestions(fallback: String = ""): List<String> =
-        if (prefs.zhPredict && !prefs.pinyinMode) predictor.suggest(editor.textBefore(20).ifEmpty { fallback }) else emptyList()
+    private fun zhSuggestions(fallback: String = ""): List<String> {
+        predictionContext = ""
+        if (!prefs.zhPredict || prefs.pinyinMode || !wordsHere) return emptyList()
+        val text = editor.textBefore(40).ifEmpty { fallback }
+        val personal = useMemory
+        if (personal) predictionContext = ZhMemory.key(text)
+        return predictor.suggest(text, personal, scene)
+    }
 
     // ---- the field ----------------------------------------------------------------------
 
@@ -1312,13 +1402,15 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             return
         }
         if (panel == Panel.NUM) { numbers.typed(t); return }
-        predictions = emptyList()
+        // Keep the preceding word's suggestions until rimeKey has taken its context.
+        if (!isZh || panel != Panel.LETTERS) predictions = emptyList()
         editor.deletedRun.clear()
         if (isZh && panel == Panel.LETTERS) {
             if (isMain && t.length == 1 && (t[0] in 'a'..'z' || (t == "'" && composing))) {
                 if (rimeKey(t[0].code)) return
                 if (!RimeEngine.ready) { editor.type(t); return }
             }
+            predictions = emptyList()
             if (composing && t == "@") {
                 // the letters before @ were an address, not pinyin: they go in as typed
                 val raw = RimeBridge.input()
@@ -1672,7 +1764,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             val word = predictions.getOrNull(-1 - index) ?: return
             val run = editor.deletedRun.toList()
             // 联想记忆: an association picked is what this person writes after this
-            if (learnHere) learning.committed("", word, before = editor.textBefore(8))
+            if (useMemory) learning.committed("", word, before = editor.textBefore(ZhMemory.MAX_CTX), selected = true)
             editor.type(pangu(word), pairable = false, syllables = run.takeIf { it.size == word.count { c -> isCjk(c) } })
             predictions = zhSuggestions(fallback = word)
             predictionLabel = ""
@@ -1688,24 +1780,42 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     private fun pickZh(index: Int) {
         if (!RimeEngine.ready) return
         zh.track(RimeBridge.preedit())
-        RimeBridge.selectCandidateGlobal(rimeIndex(index))
-        flushRime()
+        explicitChoice = index > 0
+        try {
+            val match = localMenu.corrected(index, RimeBridge.input())
+            if (match != null) {
+                RimeBridge.clearComposition()
+                flushRime(match)
+            } else {
+                val origin = rimeIndex(index)
+                if (origin >= 0) {
+                    RimeBridge.selectCandidateGlobal(origin)
+                    flushRime()
+                }
+            }
+        } finally { explicitChoice = false }
     }
 
     // ---- 俄语联想 ----------------------------------------------------------------------------
 
     /** The word predictor for the language in use, when it has one and it makes sense here. */
-    private fun words(): WordPredictor? {
+    private fun words(token: String): WordPredictor? {
         if (isZh || !prefs.wordPredict || !wordsHere || curLang !in WordPredictor.LANGS) return null
-        return wordTables.get(curLang)
+        val language = if (token.isEmpty()) curLang else WordPredictor.languageOf(token) ?: return null
+        if (language != curLang && language !in prefs.languages) return null
+        return wordTables.get(language).also { it.personal = learnHere && prefs.wordLearn && !prefs.incognito }
     }
 
     /** Completions of the word being typed, or after a space what may come next. */
     private fun suggestWords() {
-        val p = words() ?: return
-        if (panel != Panel.LETTERS || sink != null) return
+        if (panel != Panel.LETTERS || sink != null || isZh) return
+        predictions = emptyList()
+        revertChip = false
+        if (!prefs.wordPredict || !wordsHere) return
         val before = editor.textBefore(64)
         val (typed, ctx) = WordPredictor.split(before)
+        if (!WordPredictor.standalone(before, typed)) return
+        val p = words(typed.ifEmpty { ctx.lastOrNull().orEmpty() }) ?: return
         predictions = when {
             typed.isNotEmpty() -> p.complete(typed, ctx)
             // after any space in text (a word, a comma, a sentence end, Chinese before it): what may come next
@@ -1727,10 +1837,11 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
      */
     private fun autocorrect(): Pair<String, String>? {
         if (!prefs.wordAutocorrect || panel != Panel.LETTERS || sink != null || editor.secret) return null
-        val p = words() ?: return null
+        if (isZh || !wordsHere || !prefs.wordPredict) return null
         val before = editor.textBefore(64)
         val (typed, _) = WordPredictor.split(before)
-        if (typed.isEmpty()) return null
+        if (typed.isEmpty() || !WordPredictor.standalone(before, typed)) return null
+        val p = words(typed) ?: return null
         val fix = p.correction(typed, WordPredictor.sentenceStart(before.dropLast(typed.length))) ?: return null
         editor.replaceBefore(typed.length, fix)
         return fix to typed
@@ -1743,7 +1854,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         val tail = c.word + c.sep
         if (editor.textBefore(tail.length) != tail) return false
         editor.replaceBefore(tail.length, c.original)
-        if (c.isWord) words()?.keep(c.original, learn = learnHere && prefs.wordLearn)
+        if (c.isWord) words(c.original)?.keep(c.original, learn = learnHere && prefs.wordLearn)
         updateAutoCap(); suggestWords(); syncBar()
         return true
     }
@@ -1753,11 +1864,11 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         if (isZh || panel != Panel.LETTERS || !wordsHere) return
         val before = editor.textBefore(64)
         val (typed, ctx) = WordPredictor.split(before)
-        if (typed.isEmpty()) return
+        if (typed.isEmpty() || !WordPredictor.standalone(before, typed) || WordPredictor.languageOf(typed) == null) return
         // 打字数据's word cloud: the letters were counted one by one, the word is counted here
         editor.countWord(typed)
         if (!learnHere || !prefs.wordLearn) return
-        val p = words() ?: return
+        val p = words(typed) ?: return
         if (typed.length >= 2) p.learn(ctx, typed, sentenceStart = WordPredictor.sentenceStart(before.dropLast(typed.length)))
     }
 
@@ -1769,20 +1880,22 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             corrected = null; revertChip = false
             val tail = c.word + c.sep
             if (editor.textBefore(tail.length) == tail) editor.replaceBefore(tail.length, c.original + c.sep)
-            words()?.keep(c.original, learn = learnHere && prefs.wordLearn)
+            words(c.original)?.keep(c.original, learn = learnHere && prefs.wordLearn)
             suggestWords(); syncBar()
             return
         }
         val word = predictions.getOrNull(i) ?: return
-        val p = words()
+        val p = words(word) ?: return
         val before = editor.textBefore(64)
         val (typed, ctx) = WordPredictor.split(before)
+        if (!WordPredictor.standalone(before, typed) ||
+            (typed.isNotEmpty() && !word.startsWith(typed, ignoreCase = true))) return
         editor.replaceBefore(typed.length, "$word ")
         editor.countWord(word)
         autoSpaced = true
-        if (learnHere && prefs.wordLearn) p?.learn(ctx, word, sentenceStart = WordPredictor.sentenceStart(before.dropLast(typed.length)))
+        if (learnHere && prefs.wordLearn) p.learn(ctx, word, sentenceStart = WordPredictor.sentenceStart(before.dropLast(typed.length)))
         updateAutoCap()
-        predictions = p?.following(ctx + word, capital = false).orEmpty()
+        predictions = p.following(ctx + word, capital = false)
         predictionLabel = ""
         syncBar()
     }
@@ -1791,7 +1904,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
 
     private val toneFilter by lazy { ToneFilter(zh.tones) }
     private val toneFiltering get() = toneFilter.filtering
-    private fun rimeIndex(i: Int) = toneFilter.rimeIndex(i)
+    private fun rimeIndex(i: Int) = toneFilter.rimeIndex(localMenu.original(i))
 
     private fun onToneFilter(tone: Int) {
         if (!toneFilter.pick(tone)) return
@@ -1800,7 +1913,15 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     }
 
     /** Up to [n] candidates with their comments, narrowed by the tones picked. */
-    private fun zhCandidates(n: Int) = toneFilter.candidates(n, TONE_POOL)
+    private fun zhCandidates(n: Int): Pair<List<String>, List<String>> {
+        val page = toneFilter.candidates(n, TONE_POOL)
+        if (toneFiltering || pinyinEdit || sink != null || !wordsHere || prefs.zhTraditional || prefs.pinyinMode) {
+            localMenu.clear()
+            return page
+        }
+        return localMenu.arrange(RimeBridge.generation(), RimeBridge.input(), RimeBridge.preedit(), page,
+            recover = prefs.zhCorrection, allowPersonal = prefs.zhPredict && useMemory)
+    }
 
     /** A 云联想 continuation taken: typed after the text, then what may follow it. */
     private fun pickCloud(phrase: String) {
@@ -1856,17 +1977,34 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     /** An association held: see [CandidateMenus.prediction]. */
     private fun predictionOptions(i: Int): List<Output> {
         val word = shownPrediction(i) ?: return emptyList()
-        return CandidateMenus.prediction(word)
+        val menu = CandidateMenus.prediction(word)
+        if (!canPin(word)) return menu
+        val label = if (zhMemory.isPinned(predictionContext, word)) "取消置顶" else "置顶联想"
+        return menu + Output(label, "§pin")
+    }
+
+    private fun canPin(word: String): Boolean {
+        return isZh && useMemory && predictionLabel.isEmpty() && predictionContext.isNotEmpty() &&
+            word in predictions && word !in cloudShown && ZhMemory.valid(word)
     }
 
     private fun predictionOption(i: Int, option: Output) {
         val word = shownPrediction(i) ?: return
         when (option.text) {
             "§type" -> onCandidate(-1 - i)
+            "§pin" -> {
+                if (!canPin(word) || ZhMemory.key(editor.textBefore(ZhMemory.MAX_CTX)) != predictionContext) return
+                val pin = !zhMemory.isPinned(predictionContext, word)
+                if (zhMemory.pin(predictionContext, word, pin)) {
+                    predictions = zhSuggestions()
+                    syncBar()
+                    notice(if (pin) "已置顶这条联想" else "已取消置顶")
+                }
+            }
             "§mute" -> {
                 // Russian and English words are kept off in lowercase, whatever case they showed in
                 if (isZh) { Muted.add(this, word); zhMemory.forget(word) }
-                else { Muted.add(this, word.lowercase()); words()?.forget(word) }
+                else { Muted.add(this, word.lowercase()); words(word)?.forget(word) }
                 predictions = predictions.filter { it != word }
                 cloudShown = cloudShown.filter { it != word }
                 syncBar()
@@ -1876,11 +2014,30 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     }
 
     private fun zhOptions(index: Int): List<Output> {
-        val word = RimeBridge.menu(rimeIndex(index) + 1).texts.getOrNull(rimeIndex(index)) ?: return emptyList()
+        localMenu.corrected(index, RimeBridge.input())?.let {
+            return listOf(Output("取消", "§cancel"), Output("上屏「" + it.word + "」", "§type"), Output("不再出现", "§mute"))
+        }
+        val original = rimeIndex(index)
+        if (original < 0) return emptyList()
+        val word = RimeBridge.menu(original + 1).texts.getOrNull(original) ?: return emptyList()
         return CandidateMenus.zh(word)
     }
 
     private fun zhOption(index: Int, option: Output) {
+        localMenu.corrected(index, RimeBridge.input())?.let {
+            when (option.text) {
+                "§type" -> pickZh(index)
+                "§mute" -> {
+                    Muted.add(this, it.word)
+                    zhMemory.forget(it.word)
+                    localMenu.clear()
+                    restartRimeEngine()
+                    notice("已隐藏「" + it.word + "」")
+                }
+            }
+            return
+        }
+        if (rimeIndex(index) < 0) return
         if (option.text == "§first" || option.text == "§last") {
             // 雾凇's 以词定字 acts on the highlighted candidate with [ and ]
             // (false when it already is highlighted, as the first one is)

@@ -136,6 +136,95 @@ class TypingPathTest {
 
     // ---- 中文 ---------------------------------------------------------------------------------
 
+    private fun drainData() {
+        val done = java.util.concurrent.CountDownLatch(1)
+        com.kk.shurufa.ime.Background.run { done.countDown() }
+        assertTrue(done.await(15, java.util.concurrent.TimeUnit.SECONDS))
+        idle()
+    }
+
+    @Test fun correctedWordAndShiftedNativeChoiceBothCommitWhatWasShown() {
+        drainData()
+        type("wejian")
+        assertTrue(ime.candidateOptions(2).any { it.label.contains("文件") })
+        ime.onCandidate(2)
+        assertEquals("文件", text)
+        type("wejian")
+        ime.onCandidate(3)
+        assertEquals("文件未按", text)
+        type("wejian ")
+        assertEquals("文件未按为按", text)
+    }
+
+    @Test fun memoryOffPrivateAndClearDoNotOfferOldOrPendingAssociations() {
+        drainData()
+        val prefs = Prefs(ctx)
+        val mem = KkImeService::class.java.getDeclaredField("zhMemory")
+            .apply { isAccessible = true }.get(ime) as com.kk.shurufa.ime.ZhMemory
+        mem.clear()
+        mem.learn("你好", "实验甲乙")
+        fun sample() {
+            fieldHas("")
+            type("nihao ")
+            assertEquals("你好", text)
+        }
+        try {
+            sample()
+            assertEquals("实验甲乙", predictions().first())
+            val pin = ime.candidateOptions(-1).single { it.text == "§pin" }
+            ime.onCandidateOption(-1, pin)
+            assertTrue(mem.isPinned("你好", "实验甲乙"))
+            prefs.put(Prefs.ZH_PREDICT_LEARN, false)
+            idle()
+            assertTrue("实验甲乙" !in predictions())
+            sample()
+            assertTrue("实验甲乙" !in predictions())
+            assertTrue(ime.candidateOptions(-1).none { it.text == "§pin" })
+            prefs.put(Prefs.ZH_PREDICT_LEARN, true)
+            prefs.state.edit().putBoolean(Prefs.INCOGNITO, true).apply()
+            idle()
+            sample()
+            assertEquals(true, FakeRime.options["_kk_private"])
+            assertTrue("实验甲乙" !in predictions())
+            prefs.state.edit().putBoolean(Prefs.INCOGNITO, false).apply()
+            idle()
+            assertEquals(false, FakeRime.options["_kk_private"])
+            sample()
+            assertEquals("实验甲乙", predictions().first())
+            fieldHas("我说")
+            type("nihao ")
+            mem.clear()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(8100))
+            assertTrue(mem.suggest("我说").isEmpty())
+        } finally {
+            prefs.put(Prefs.ZH_PREDICT_LEARN, true)
+            prefs.state.edit().putBoolean(Prefs.INCOGNITO, false).apply()
+            mem.clear()
+        }
+    }
+
+    @Test fun mixedScriptWordAndAddressAreNotChangedOrCompleted() {
+        lang("en")
+        waitForWords("t")
+        for (prefix in listOf("acct7", "dev_", "abc@", "http://", "я", "host.")) {
+            fieldHas(prefix)
+            type("teh")
+            assertTrue(predictions().isEmpty())
+            type(" ")
+            assertEquals(prefix + "teh ", text)
+        }
+        // A new Russian word can be completed using Russian without switching the layout.
+        fieldHas("你好 ")
+        waitForWords("п")
+        fieldHas("ok ")
+        type("спас")
+        val pos = predictions().indexOf("спасибо")
+        assertTrue(pos >= 0)
+        ime.onCandidate(-1 - pos)
+        assertEquals("ok спасибо ", text)
+        assertEquals("en", ime.language)
+    }
+
     @Test fun zhLettersComposeAndSpaceCommitsTheFirst() {
         assertEquals("zh", ime.language)
         type("nihao")

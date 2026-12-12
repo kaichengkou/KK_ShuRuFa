@@ -25,6 +25,7 @@ object FakeRime {
         // KK's corrector: p is a key away from o, and the candidate says so in its comment
         Entry("nihap", "你好", "〔kk:hap>hao〕"),
         Entry("zhongwen", "中文"),
+        Entry("wejian", "为按"), Entry("wejian", "伟岸"), Entry("wejian", "未按"), Entry("wejian", "文件"),
         Entry("da'zi", "打字"),
         Entry("xian", "先"), Entry("xi'an", "西安"),
         Entry("qi'zi", "旗子"),
