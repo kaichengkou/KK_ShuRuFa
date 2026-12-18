@@ -22,7 +22,7 @@ object FrameRate {
     private val main = Handler(Looper.getMainLooper())
     /** The input method's window (Android 11–14). */
     var window: Window? = null
-        set(v) { release.run(); field = v }
+        set(v) { idle(); field = v }
     private var high = false
 
     private val release = Runnable {
@@ -34,19 +34,31 @@ object FrameRate {
 
     /** Something on [v] is moving this frame. */
     fun moving(v: View) {
+        if (SharkLife.saver || !v.isShown) return
         if (Build.VERSION.SDK_INT >= 35) return vote(v)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         val w = window ?: return
+        if (!high) {
+            val mode = bestMode(v) ?: return
+            high = runCatching { w.attributes = w.attributes.also { it.preferredDisplayModeId = mode } }.isSuccess
+            if (!high) return
+        }
         main.removeCallbacks(release)
         main.postDelayed(release, HOLD_MS)
-        if (high) return
-        val mode = bestMode(v) ?: return
-        high = true
-        runCatching { w.attributes = w.attributes.also { it.preferredDisplayModeId = mode } }
     }
 
     /** Lets go at once (the keyboard went away). */
-    fun idle() { main.removeCallbacks(release); release.run() }
+    fun idle() {
+        main.removeCallbacks(release)
+        release.run()
+        if (Build.VERSION.SDK_INT >= 35) resets.keys.toList().forEach(::detached)
+    }
+
+    fun detached(v: View) {
+        val reset = resets.remove(v) ?: return
+        main.removeCallbacks(reset)
+        reset.run()
+    }
 
     private fun bestMode(v: View): Int? {
         val d = v.display ?: return null

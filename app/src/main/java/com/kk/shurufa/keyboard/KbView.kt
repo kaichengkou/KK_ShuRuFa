@@ -55,6 +55,12 @@ abstract class KbView(context: Context, protected val prefs: Prefs) : View(conte
     protected fun postShortFrame() { super.postInvalidateOnAnimation() }
 
     private val redraw = Runnable { invalidate() }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(redraw)
+        FrameRate.detached(this)
+        super.onDetachedFromWindow()
+    }
     /** One redraw [ms] from now, replacing any planned before (timed redraws never pile up). */
     fun invalidateIn(ms: Long) { removeCallbacks(redraw); if (ms <= 0L) super.postInvalidateOnAnimation() else postDelayed(redraw, ms) }
 

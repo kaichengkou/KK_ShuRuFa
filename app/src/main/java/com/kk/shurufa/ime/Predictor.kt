@@ -42,13 +42,14 @@ class Predictor(private val context: Context, private val memory: ZhMemory? = nu
     fun suggest(before: String, personal: Boolean = true, scene: WritingScene = WritingScene.GENERAL): List<String> {
         val out = LinkedHashSet<String>()
         nextLine(before)?.let { out += it }
-        val han = before.takeLast(ZhMemory.MAX_CTX).takeLastWhile { Character.UnicodeScript.of(it.code) == Character.UnicodeScript.HAN }
+        val han = ZhMemory.key(before)
         if (han.isNotEmpty()) {
-            // what this person writes after this, before what the dictionary says
-            if (personal) memory?.suggest(han)?.forEach { out += it }
-            ContextRanker.rank(han, scene, words, out)
+            val local = memory.takeIf { personal }
+            val excluded = local?.rejected(han)
+            if (excluded != null) out.remove(excluded)
+            ContextRanker.rank(han, scene, words, out, local?.evidence(han).orEmpty(), excluded)
         }
-        return out.filter { !Muted.has(context, it) }.take(16)
+        return out.asSequence().filterNot { Muted.has(context, it) }.take(16).toList()
     }
 }
 
@@ -86,9 +87,7 @@ class TsvIndex(private val bytes: ByteArray) {
                 else -> {
                     val tab = s + kb.size
                     if (tab >= bytes.size || bytes[tab] != TAB) return ""
-                    var e = tab + 1
-                    while (e < bytes.size && bytes[e] != NL) e++
-                    return String(bytes, tab + 1, e - tab - 1, Charsets.UTF_8)
+                    return value(tab + 1)
                 }
             }
         }
@@ -114,12 +113,17 @@ class TsvIndex(private val bytes: ByteArray) {
             if (!matchesPrefix(s, pb)) break
             var tab = s + pb.size
             while (!keyEnd(tab)) tab++
-            var e = tab
-            while (e < bytes.size && bytes[e] != NL) e++
-            val v = if (tab < e) String(bytes, tab + 1, e - tab - 1, Charsets.UTF_8) else ""
+            val v = if (tab < bytes.size && bytes[tab] == TAB) value(tab + 1) else ""
             f(String(bytes, s, tab - s, Charsets.UTF_8), v)
             i++; n++
         }
+    }
+
+    /** A CRLF checkout must not turn a score such as "195" into "195\r". */
+    private fun value(start: Int): String {
+        var end = start
+        while (end < bytes.size && bytes[end] != NL && bytes[end] != CR) end++
+        return String(bytes, start, end - start, Charsets.UTF_8)
     }
 
     /** First line whose key is at least [key] in UTF-8 byte order. */
@@ -149,10 +153,11 @@ class TsvIndex(private val bytes: ByteArray) {
         return if (keyEnd(start + key.size)) 0 else 1
     }
 
-    private fun keyEnd(i: Int) = i >= bytes.size || bytes[i] == TAB || bytes[i] == NL
+    private fun keyEnd(i: Int) = i >= bytes.size || bytes[i] == TAB || bytes[i] == NL || bytes[i] == CR
 
     private companion object {
         const val NL = '\n'.code.toByte()
+        const val CR = '\r'.code.toByte()
         const val TAB = '\t'.code.toByte()
     }
 }

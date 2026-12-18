@@ -26,7 +26,7 @@ class AiCandidate(private val prefs: Prefs, private val onReady: () -> Unit) {
      * first (a hint for the service), [before] the text before the caret.
      */
     fun update(input: String, syllables: Int, first: String, before: () -> String, allowed: Boolean) {
-        if (!prefs.aiCandidate || !allowed || syllables < prefs.aiCandSyllables || input.length < 6) { ask.cancel(); return }
+        if (!prefs.aiCandidate || !allowed || syllables < prefs.aiCandSyllables || input.length < 6) { clear(); return }
         if (input == forInput) { ask.drop(); return }
         // already waiting for its pause or on its way: the pause is not started again
         if (ask.pending(input)) return

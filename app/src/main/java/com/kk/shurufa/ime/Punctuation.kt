@@ -34,11 +34,11 @@ class Punctuation(private val editor: Editor, private val prefs: Prefs, private 
      */
     fun ellipsis(t: String): Pair<String, String>? {
         val now = SystemClock.uptimeMillis()
-        val quick = now - lastPeriodAt < DOUBLE_PERIOD_MS
-        val third = now - ellipsisAt < DOUBLE_PERIOD_MS
-        lastPeriodAt = if (t == "。" || t == ".") now else 0L
+        val quick = lastPeriodAt != 0L && now - lastPeriodAt < DOUBLE_PERIOD_MS
+        val third = ellipsisAt != 0L && now - ellipsisAt < DOUBLE_PERIOD_MS
+        lastPeriodAt = if (wordsHere() && (t == "。" || t == ".")) now else 0L
         ellipsisAt = 0L
-        if (!prefs.doublePeriodEllipsis || (t != "。" && t != ".")) return null
+        if (lastPeriodAt == 0L || !prefs.doublePeriodEllipsis) return null
         val made = if (t == "。") "……" else "…"
         if (third && editor.textBefore(made.length) == made) {
             lastPeriodAt = 0L
@@ -57,13 +57,20 @@ class Punctuation(private val editor: Editor, private val prefs: Prefs, private 
     private var halfUndone: String? = null
     private var halfUndoneAt = 0L
 
+    fun reset() {
+        lastPeriodAt = 0L
+        ellipsisAt = 0L
+        halfAfterDigit = null
+        halfUndone = null
+    }
+
     /**
      * 数字后的标点保持半角: after a digit, Chinese punctuation that would break a number is typed
      * half-width. Deleted and typed again within a few seconds, it is the Chinese mark after all
      * (once: the next time after a digit it is half-width again).
      */
     fun smartPunct(t: String): String {
-        if (!prefs.smartPunct) return t
+        if (!wordsHere() || !prefs.smartPunct) return t
         val undone = halfUndone
         halfUndone = null
         if (undone == t && SystemClock.uptimeMillis() - halfUndoneAt < HALF_RETYPE_MS) return t

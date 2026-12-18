@@ -18,6 +18,10 @@ class ClipKindTest {
         assertEquals(CODE to "482913", kind("【某某银行】您的验证码是482913，5分钟内有效，请勿泄露。"))
         assertEquals(CODE to "7731", kind("7731"))
         assertEquals(CODE to "553201", kind("Your verification code is 553201"))
+        assertEquals(CODE to "854219", kind("Ваш код подтверждения: 854219."))
+        assertEquals(CODE to "892741", kind("登录 2026 年版，验证码 892741。"))
+        assertNull(kind("decode 2026"))
+        assertNull(kind("PIN: 1234.56"))
         // a year in a sentence is not a code
         assertNull(kind("我们 2024 年见过一次"))
     }

@@ -89,6 +89,7 @@ internal fun LanguagesPage(prefs: Prefs) {
     }
     Group("俄语和英语联想") {
         Toggle(prefs, Prefs.WORD_PREDICT, "补全和下一个词", "补全正在打的词，空格后推荐下一个词", true)
+        Toggle(prefs, Prefs.LAYOUT_RESCUE, "英俄键位打反时提示", "同时启用英俄语和补全后，误打 ghbdtn 时可点「привет 换」。只换这个词，空格保留原文", true)
         Toggle(prefs, Prefs.WORD_LEARN, "从我打的字里学习", "记住常用的词、搭配和写法（名字、缩写、大小写），每三个月减半，不常用的会慢慢淡忘。只存在本机", true)
         val ctx = androidx.compose.ui.platform.LocalContext.current
         var cleared by remember { mutableStateOf(false) }
@@ -185,7 +186,8 @@ private fun EmojiGroup(prefs: Prefs) {
 @Composable
 internal fun ClipboardPage(prefs: Prefs) {
     Group {
-        Toggle(prefs, Prefs.CLIP_SUGGEST, "复制后在候选栏提示粘贴", "一分半钟内点一下就能粘贴", true)
+        Toggle(prefs, Prefs.CLIP_SUGGEST, "复制后在候选栏提示粘贴", "复制后 5 秒内显示，最多出现两次", true)
+        Toggle(prefs, Prefs.CLIP_PRIVATE_CODES, "验证码不进历史", "只在候选栏短暂提示。也适用于单独复制的 4 至 8 位数字，不影响已有记录", true)
         IntSlider(prefs, Prefs.CLIP_KEEP, "保留的条数", 40, 10..200, "条", "收藏的条目不算在内")
     }
     Group("面板") {

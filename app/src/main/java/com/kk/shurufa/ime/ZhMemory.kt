@@ -11,7 +11,11 @@ class ZhMemory(context: Context, private val today: () -> Int = { (System.curren
     private val file get() = File(context.filesDir, FILE)
     private data class Entry(var count: Float, var day: Int, var habit: Boolean = false, var pinned: Boolean = false, var direct: Boolean = false)
     private val map = LinkedHashMap<String, HashMap<String, Entry>>(256, 0.75f, true)
-    private val session = LinkedHashMap<String, String>()
+    private data class Choice(val word: String, val rejected: String?)
+    private val session = LinkedHashMap<String, Choice>()
+    // User actions during the asynchronous initial read take precedence over disk.
+    private val forgotten = HashSet<String>()
+    private val changedPins = HashSet<String>()
     private var size = 0
     private var loaded = false
     private var loading = false
@@ -34,7 +38,8 @@ class ZhMemory(context: Context, private val today: () -> Int = { (System.curren
                 if (file.exists()) file.forEachLine { line ->
                     val p = line.split('\t')
                     if (p.size < 4 || p[0].length !in 1..MAX_CTX || !valid(p[1]) || rows.size >= MAX_PAIRS) return@forEachLine
-                    val count = p[2].toFloatOrNull()?.takeIf { it.isFinite() } ?: return@forEachLine
+                    if (key(p[0]) != p[0]) return@forEachLine
+                    val count = p[2].toFloatOrNull()?.takeIf { it.isFinite() && it >= 0f } ?: return@forEachLine
                     val day = p[3].toIntOrNull() ?: return@forEachLine
                     // Old four-column files already used a 90-day half life.
                     val flags = p.getOrNull(4)?.toIntOrNull() ?: 1
@@ -45,12 +50,15 @@ class ZhMemory(context: Context, private val today: () -> Int = { (System.curren
                 if (token != epoch) return@synchronized
                 val d = today()
                 for ((key, word, old) in rows) {
+                    if (word in forgotten) continue
                     val current = entry(key, word, d)
-                    current.count += decay(old, d)
+                    current.count = (current.count + decay(old, d)).coerceAtMost(60f)
                     current.habit = current.habit || old.habit
                     current.direct = current.direct || old.direct
-                    current.pinned = current.pinned || old.pinned
+                    if (key !in changedPins) current.pinned = old.pinned
                 }
+                forgotten.clear()
+                changedPins.clear()
                 loaded = true
                 loading = false
             }
@@ -92,7 +100,8 @@ class ZhMemory(context: Context, private val today: () -> Int = { (System.curren
         if (han.isEmpty() || !valid(word)) return
         val d = today()
         synchronized(map) {
-            session[han] = word
+            session.remove(han)
+            session[han] = Choice(word, rejected?.takeIf { it != word && valid(it) })
             if (session.size > 48) session.remove(session.keys.first())
             for (len in 1..han.length) {
                 if (len > 3 && len != han.length) continue
@@ -119,32 +128,48 @@ class ZhMemory(context: Context, private val today: () -> Int = { (System.curren
         }
     }
 
-    fun suggest(before: String, max: Int = 8): List<String> {
+    /** A public dictionary may suggest a just-rejected word too. Hide it in the
+     * exact same context for this session only, unless the user pinned it. */
+    internal fun rejected(han: String): String? = synchronized(map) {
+        session[han]?.rejected?.takeUnless { map[han]?.get(it)?.pinned == true }
+    }
+
+    fun suggest(before: String, max: Int = 8): List<String> =
+        evidence(before, max).map { it.word }
+
+    internal data class Evidence(val word: String, val count: Float, val length: Int,
+                                 val recent: Boolean, val pinned: Boolean) {
+        val priority get() = if (pinned) 1000f else count + if (recent) 1.5f else 0f
+    }
+
+    internal fun evidence(before: String, max: Int = 8): List<Evidence> {
         val han = key(before)
         if (han.isEmpty() || max <= 0) return emptyList()
         val d = today()
-        val out = LinkedHashSet<String>()
+        val out = LinkedHashMap<String, Evidence>()
         synchronized(map) {
             // An explicit rejection in a longer context must not come straight back
             // via its shorter suffix. Other contexts can still suggest that word.
             val exact = map[han]
+            val excluded = rejected(han)
             for (len in han.length downTo 1) {
                 val k = han.takeLast(len)
                 val row = map[k] ?: continue
-                val recent = if (len == han.length) session[k] else null
+                val recent = if (len == han.length) session[k]?.word else null
                 row.entries.mapNotNull { (word, entry) ->
+                    if (word == excluded) return@mapNotNull null
                     val threshold = if (len == 1 || !entry.direct && len <= 3) 1.6f else 0.6f
                     if (len < han.length && exact?.containsKey(word) == true) return@mapNotNull null
                     val pinned = entry.pinned && len == han.length
                     val score = decay(entry, d)
                     if (score < threshold && !pinned) null
-                    else word to (if (pinned) 1000f else score + if (word == recent) 1.5f else 0f)
-                }.sortedWith(compareByDescending<Pair<String, Float>> { it.second }.thenBy { it.first })
-                    .forEach { out += it.first }
+                    else Evidence(word, score, len, word == recent, pinned)
+                }.sortedWith(compareByDescending<Evidence> { it.priority }.thenBy { it.word })
+                    .forEach { out.putIfAbsent(it.word, it) }
                 if (out.size >= max) break
             }
         }
-        return out.take(max)
+        return out.values.take(max)
     }
 
     fun isPinned(before: String, word: String) = synchronized(map) { map[key(before)]?.get(word)?.pinned == true }
@@ -155,6 +180,7 @@ class ZhMemory(context: Context, private val today: () -> Int = { (System.curren
         synchronized(map) {
             val e = entry(k, word, today())
             if (map[k]?.get(word) !== e) return false
+            if (!loaded) changedPins += k
             if (enabled) map[k]?.values?.forEach { it.pinned = false }
             e.pinned = enabled
             dirty = true
@@ -167,6 +193,9 @@ class ZhMemory(context: Context, private val today: () -> Int = { (System.curren
     fun save() {
         val token = synchronized(map) {
             if (!dirty) return
+            // Forgetting a public suggestion while personal predictions are off
+            // must not replace the rest of the user's unopened history with an empty file.
+            if (!loaded) load()
             dirty = false
             epoch
         }
@@ -184,18 +213,20 @@ class ZhMemory(context: Context, private val today: () -> Int = { (System.curren
                     }
                 }
                 synchronized(io) {
-                    if (!synchronized(map) { token == epoch }) tmp.delete()
-                    else if (!tmp.renameTo(file)) synchronized(map) { dirty = true }
+                    if (synchronized(map) { token == epoch }) tmp.replaceSnapshot(file)
                 }
-            } catch (_: java.io.IOException) { synchronized(map) { if (token == epoch) dirty = true } }
+            } catch (_: java.io.IOException) {
+                synchronized(map) { if (token == epoch) dirty = true }
+            } finally { tmp.delete() }
         }
     }
 
     fun forget(word: String) {
         synchronized(map) {
+            if (!loaded) forgotten += word
             for (row in map.values) if (row.remove(word) != null) size--
             map.values.removeAll { it.isEmpty() }
-            session.values.removeAll { it == word }
+            session.values.removeAll { it.word == word || it.rejected == word }
             dirty = true
         }
     }
@@ -204,9 +235,11 @@ class ZhMemory(context: Context, private val today: () -> Int = { (System.curren
         synchronized(io) {
             synchronized(map) {
                 map.clear(); session.clear(); size = 0; dirty = false
+                forgotten.clear(); changedPins.clear()
                 epoch++; loaded = true; loading = false
             }
             file.delete()
+            File(file.path + ".tmp").delete()
         }
         onClear?.invoke()
     }
@@ -225,6 +258,10 @@ class ZhMemory(context: Context, private val today: () -> Int = { (System.curren
         fun valid(s: String) = s.length in 1..6 && s.all(::isHan)
         private fun isHan(c: Char) = Character.UnicodeScript.of(c.code) == Character.UnicodeScript.HAN
         @Volatile private var live: ZhMemory? = null
-        fun clearAll(context: Context) { live?.clear(); File(context.filesDir, FILE).delete() }
+        fun clearAll(context: Context) {
+            live?.clear()
+            File(context.filesDir, FILE).delete()
+            File(context.filesDir, "$FILE.tmp").delete()
+        }
     }
 }

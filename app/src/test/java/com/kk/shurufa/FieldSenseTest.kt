@@ -80,6 +80,28 @@ class FieldSenseTest {
         assertTrue("nothing typed in it is learned or recorded", ime.kayShy())
     }
 
+    @Test fun verificationPromptsStayPrivateAcrossAllThreeLanguages() {
+        for (hint in listOf("短信验证码", "One-time code", "Введите код подтверждения", "OTP")) {
+            for (type in listOf(InputType.TYPE_CLASS_TEXT, InputType.TYPE_CLASS_NUMBER)) {
+                val code = info(type).apply { hintText = hint }
+                assertEquals(hint, Guarded.PASSWORD, Fields.kind(code))
+                open(code)
+                assertFalse(ime.editor.recording)
+                assertTrue(ime.kayShy())
+            }
+        }
+        assertNull(Fields.kind(info(InputType.TYPE_CLASS_TEXT).apply { hintText = "Enter source code" }))
+    }
+
+    @Test fun literalPeriodsInPasswordsAndAddresses() {
+        for (variation in listOf(InputType.TYPE_TEXT_VARIATION_PASSWORD, InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)) {
+            open(info(InputType.TYPE_CLASS_TEXT or variation))
+            val key = Key(main = Output.of("."))
+            repeat(2) { ime.onOutput(key, key.main!!) }
+            assertTrue(field.text.toString().endsWith(".."))
+        }
+    }
+
     @Test fun aFieldThatAsksForAsciiGetsLatinLetters() {
         assertEquals("zh", ime.language)
         open(info(InputType.TYPE_CLASS_TEXT, EditorInfo.IME_FLAG_FORCE_ASCII))
@@ -88,6 +110,26 @@ class FieldSenseTest {
         open(info(InputType.TYPE_CLASS_TEXT))
         assertEquals("zh", ime.language)
         assertFalse(Fields.asciiOnly(info(InputType.TYPE_CLASS_TEXT)))
+    }
+
+    @Test fun aCodeCanBePastedWithoutWritingItToClipboardHistory() {
+        val clips = KkImeService::class.java.getDeclaredField("clipboard").apply { isAccessible = true }.get(ime) as ClipboardFeature
+        val manager = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val prefs = Prefs(ctx)
+        prefs.put(Prefs.CLIP_SUGGEST, true)
+        manager.setPrimaryClip(ClipData.newPlainText("", "Код подтверждения: 821497."))
+        idle()
+        assertEquals("821497", clips.chip()?.text)
+        assertFalse(clips.clips.entries().any { "821497" in it.text })
+        val privateCopy = ClipData.newPlainText("", "private")
+        privateCopy.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+        manager.setPrimaryClip(privateCopy)
+        idle()
+        assertNull(clips.chip())
+        prefs.put(Prefs.CLIP_PRIVATE_CODES, false)
+        manager.setPrimaryClip(ClipData.newPlainText("", "572418"))
+        idle()
+        assertTrue(clips.clips.entries().any { it.text == "572418" })
     }
 
     @Test fun aSensitiveCopyIsNotKept() {

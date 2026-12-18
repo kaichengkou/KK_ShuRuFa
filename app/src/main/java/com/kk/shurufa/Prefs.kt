@@ -169,6 +169,7 @@ class Prefs(context: Context) {
     val incognito get() = state.getBoolean(INCOGNITO, false)
     /** 俄语联想: completions and next words for languages written in words. */
     val wordPredict get() = b(WORD_PREDICT, true)
+    val layoutRescue get() = b(LAYOUT_RESCUE, true)
     /** …and whether it learns from what is typed. */
     val wordLearn get() = b(WORD_LEARN, true)
     /** 自动纠错 for Russian and English: an obvious slip is corrected when the word is finished. */
@@ -290,6 +291,7 @@ class Prefs(context: Context) {
     // Clipboard
     val clipKeep get() = i(CLIP_KEEP, 40)
     val clipSuggest get() = b(CLIP_SUGGEST, true)
+    val clipPrivateCodes get() = b(CLIP_PRIVATE_CODES, true)
     val clipMaxChars get() = i(CLIP_MAX_CHARS, 80)
     val clipFriction get() = f(CLIP_FRICTION, 0.8f)
     val clipColumns get() = i(CLIP_COLUMNS, 2)
@@ -458,6 +460,7 @@ class Prefs(context: Context) {
         const val ZH_PREDICT_LEARN = "zh_predict_learn"
         const val INCOGNITO = "incognito"
         const val WORD_PREDICT = "word_predict"
+        const val LAYOUT_RESCUE = "layout_rescue"
         const val WORD_LEARN = "word_learn"
         const val WORD_AUTOCORRECT = "word_autocorrect"
         const val ZH_CORRECTION = "zh_correction"
@@ -522,6 +525,7 @@ class Prefs(context: Context) {
         const val TYPING_STATS = "typing_stats"
         const val CLIP_KEEP = "clip_keep"
         const val CLIP_SUGGEST = "clip_suggest"
+        const val CLIP_PRIVATE_CODES = "clip_private_codes"
         const val CLIP_MAX_CHARS = "clip_max_chars"
         const val CLIP_FRICTION = "clip_friction"
         const val CLIP_COLUMNS = "clip_columns"

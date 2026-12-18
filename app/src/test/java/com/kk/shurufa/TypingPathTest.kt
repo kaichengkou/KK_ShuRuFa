@@ -134,6 +134,65 @@ class TypingPathTest {
         back(probe.length)
     }
 
+    @Test fun wrongLayoutIsAnExplicitReversibleChoice() {
+        lang("en")
+        waitForWords("he")
+        type("ghbdtn")
+        drainData()
+        assertEquals(listOf("Привет"), predictions())
+        ime.onCandidate(-1)
+        assertEquals("Привет ", text)
+        back()
+        assertEquals("Ghbdtn", text)
+        type(" ")
+        assertEquals("Ghbdtn ", text)
+        fieldHas("")
+        lang("ru")
+        type("руддщ")
+        assertEquals(listOf("Hello"), predictions())
+        ime.onCandidate(-1)
+        assertEquals("Hello ", text)
+        fieldHas("@руддщ")
+        type("а"); back()
+        assertTrue(predictions().isEmpty())
+    }
+
+    @Test fun layoutHintRespectsSettingsAndDoesNotReplaceNewText() {
+        lang("en")
+        waitForWords("he")
+        type("ghbdtn")
+        drainData()
+        assertEquals(listOf("Привет"), predictions())
+        // The app changes the same range before reporting the edit to the IME.
+        field.text.replace(0, 6, "GitHub")
+        ime.onCandidate(-1)
+        assertEquals("GitHub", text)
+        Prefs(ctx).put(Prefs.LAYOUT_RESCUE, false)
+        fieldHas("")
+        type("ghbdtn")
+        assertTrue(predictions().isEmpty())
+    }
+
+    @Test fun newFieldCannotUndoAnOldCorrectionOrCompleteADoubleTap() {
+        lang("en")
+        waitForWords("he")
+        type("teh ")
+        assertEquals("The ", text)
+        val info = EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            packageName = "another.app"
+            initialSelStart = 4
+            initialSelEnd = 4
+        }
+        ime.onStartInputView(info, false)
+        back()
+        assertEquals("The", text)
+        type(" ")
+        ime.onStartInputView(info, false)
+        type(" ")
+        assertEquals("The  ", text)
+    }
+
     // ---- 中文 ---------------------------------------------------------------------------------
 
     private fun drainData() {
@@ -141,6 +200,21 @@ class TypingPathTest {
         com.kk.shurufa.ime.Background.run { done.countDown() }
         assertTrue(done.await(15, java.util.concurrent.TimeUnit.SECONDS))
         idle()
+    }
+
+    @Test fun repairOnlyLeavesTheWholeCompositionOpen() {
+        drainData()
+        type("wejian")
+        val repair = ime.candidateOptions(2).single { it.label == "只改拼音" }
+        ime.onCandidateOption(2, repair)
+        assertEquals("wenjian", FakeRime.input)
+        assertEquals("", text)
+        assertTrue(FakeRime.learned.isEmpty())
+        type("jia")
+        ime.onCandidateOption(2, repair)
+        assertEquals("wenjianjia", FakeRime.input)
+        type(" ")
+        assertEquals("文件夹", text)
     }
 
     @Test fun correctedWordAndShiftedNativeChoiceBothCommitWhatWasShown() {
@@ -380,7 +454,7 @@ class TypingPathTest {
         assertEquals("你好，", text)
         // after a digit the mark goes in half-width
         fieldHas("3")
-        ime.onOutput(k, k.main!!); idle()
+        ime.onOutput(k, k.main); idle()
         assertEquals("3,", text)
     }
 

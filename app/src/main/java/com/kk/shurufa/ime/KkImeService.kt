@@ -170,7 +170,10 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     private var pinyinCaret: Int? = null
     private val pinyinEdit get() = pinyinCaret != null
     private var previewWindowActive = false
+    private var layoutOriginal: String? = null
+    private var waitingForTable: WordPredictor? = null
     private var predictions: List<String> = emptyList()
+        set(value) { field = value; layoutOriginal = null }
     /** 俄语联想's word tables. */
     private val wordTables = WordPredictors(this)
     /** Word suggestions make sense in this field (not passwords, addresses, numbers). */
@@ -266,6 +269,11 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     }
 
     override fun onDestroy() {
+        previewWindowActive = false
+        clearOnlineSuggestions()
+        learning.dropAll()
+        wordTables.saveAll()
+        zhMemory.save()
         zhMemory.onClear = null
         FrameRate.window = null
         if (sink != null) dropSink()
@@ -319,7 +327,11 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
                 if (prefs.zhPredictLearn) zhMemory.load()
                 resetPersonalSuggestions()
             }
-            Prefs.WORD_LEARN -> resetPersonalSuggestions()
+            Prefs.WORD_LEARN, Prefs.WORD_PREDICT, Prefs.LAYOUT_RESCUE -> resetPersonalSuggestions()
+            Prefs.AI_ASSIST, Prefs.QUICK_TARGET, Prefs.CLOUD_CONTEXT, Prefs.AI_CAND_CONTEXT -> {
+                clearOnlineSuggestions()
+                if (built) { bar.cancelCandidateTouch(); syncBar() }
+            }
             Prefs.ZH_CORRECTION, Prefs.GRAMMAR -> {
                 if (prefs.zhCorrection) localMenu.preload()
                 localMenu.clear()
@@ -366,10 +378,29 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         tapLearn = learnHere
         if (!learnHere) {
             learning.dropAll()
-            aiCand.clear()
-            cloud.clear()
+            clearOnlineSuggestions()
         }
         if (built) keyboard.learnTaps = tapLearn
+    }
+
+    private fun clearOnlineSuggestions() {
+        cloud.clear()
+        aiCand.clear()
+        cloudShown = emptyList()
+        floatCloud = emptyList()
+        floatCand = null
+        aiShown = false
+    }
+
+    /** A backspace or double tap belongs to one editor and one caret position. */
+    private fun resetAutoEdits() {
+        waitingForTable = null
+        corrected = null
+        revertChip = false
+        autoSpaced = false
+        lastSpaceAt = 0L
+        lastShiftTap = 0L
+        punct.reset()
     }
 
     private fun resetPersonalSuggestions() {
@@ -574,7 +605,10 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
-        if (built) bar.dismissUndo()
+        if (built) { bar.dismissUndo(); bar.cancelCandidateTouch() }
+        resetAutoEdits()
+        predictionLabel = ""
+        clearOnlineSuggestions()
         if (!restarting) {
             localMenu.clear()
             zhMemory.endSession()
@@ -612,7 +646,6 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
                 RimeBridge.setInput(raw)
             }
         }
-        autoSpaced = false
         // the field says what goes in it: numbers get the number pad, with the marks that field takes
         numbers.fieldOps = Fields.numberOps(info)
         panel = when {
@@ -628,9 +661,12 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             greeting = kay.line(); kay.markGreeted(line = greeting); greetingAt = SystemClock.uptimeMillis()
             SharkLife.greet(greetingAt)
         }
-        if (!prefs.incognito) kay.prefetch()
         SharkLife.saver = prefs.powerSave()
-        cloud.warm()
+        if (SharkLife.saver) FrameRate.idle()
+        if (learnHere && !restarting && !SharkLife.saver) {
+            kay.prefetch()
+            cloud.warm()
+        }
         // back after a long while: it wakes with a start
         if (!restarting && greeting == null) SharkLife.woke(SystemClock.uptimeMillis())
         if (built) { paintNavigationBar(); show(panel) }
@@ -684,6 +720,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         super.onFinishInputView(finishingInput)
         if (built) bar.dismissUndo()
         previewWindowActive = false
+        resetAutoEdits()
         // leaving the field: what stayed is learned now
         localMenu.clear()
         learning.flush(all = true)
@@ -723,6 +760,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
 
     /** Nothing keeps working once the keyboard is out of sight: the microphone stops, a streaming answer is dropped. */
     private fun stopBackgroundWork() {
+        waitingForTable = null
+        clearOnlineSuggestions()
         if (panel == Panel.VOICE) voice.onClosed()
         ai.discardDraft()
         ai.cancel()
@@ -737,12 +776,12 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         if (!own && !composing) {
             updateAutoCap()
             if (built && sink == null && (newSelStart != oldSelStart || newSelEnd != oldSelEnd)) {
-                if (predictions.isNotEmpty() || cloudShown.isNotEmpty() || corrected != null) {
+                val hadCorrection = corrected != null
+                resetAutoEdits()
+                if (predictions.isNotEmpty() || cloudShown.isNotEmpty() || hadCorrection) {
                     bar.cancelCandidateTouch()
                     predictions = emptyList()
                     cloudShown = emptyList()
-                    corrected = null
-                    revertChip = false
                     syncBar()
                 }
             }
@@ -992,8 +1031,10 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         val barKey = input + "\u0000" + pre
         if (barKey != barFor) { barFor = barKey; barCands = CANDIDATES_ON_BAR }
         val (cands, comments) = zhCandidates(barCands)
-        askAiCandidate(input, pre, cands.firstOrNull().orEmpty())
-        aheadCloud(pre, cands.firstOrNull().orEmpty())
+        if (previewWindowActive && learnHere && sink == null) {
+            if (prefs.aiCandidate) askAiCandidate(input, pre, cands.firstOrNull().orEmpty())
+            if (prefs.cloudPredict) aheadCloud(pre, cands.firstOrNull().orEmpty())
+        } else clearOnlineSuggestions()
         val aiAnswer = if (learnHere && sink == null && !toneFiltering) aiCand.answerFor(input) else null
         // in the 浮窗 it leaves the bar as Rime has it
         val floating = prefs.aiPlace == AiPlace.FLOAT
@@ -1016,14 +1057,18 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     /** The suggestions after a word, with 云联想's continuations first (or in the 浮窗) when they came. */
     private fun showSuggestions() {
         // read from the field only when it is going to be asked (each read is a call into the app)
-        val before = if (learnHere && prefs.cloudPredict) editor.textBefore(prefs.cloudContext) else ""
         val revert = revertChip && corrected != null
-        val cloudHere = learnHere && prefs.cloudPredict && predictionLabel.isEmpty() && !revert
+        val cloudHere = previewWindowActive && learnHere && sink == null && layoutOriginal == null &&
+            prefs.cloudPredict && predictionLabel.isEmpty() && !revert
+        val before = if (cloudHere) editor.textBefore(prefs.cloudContext) else ""
         if (cloudHere) askCloud(before)
-        cloudShown = if (cloudHere) cloud.answerFor(before) else emptyList()
+        cloudShown = if (cloudHere) cloud.answerFor(before).filterNot {
+            Muted.has(this, it) || (!isZh && Muted.has(this, it.lowercase()))
+        } else emptyList()
         if (prefs.aiPlace == AiPlace.FLOAT && cloudShown.isNotEmpty()) { floatCloud = cloudShown; cloudShown = emptyList() }
         when {
             revert -> bar.showPredictions(predictions, predictionLabel, listOf("原"))
+            layoutOriginal != null -> bar.showPredictions(predictions, marks = listOf("换"))
             cloudShown.isEmpty() -> bar.showPredictions(predictions, predictionLabel)
             else -> bar.showPredictions(cloudShown + predictions.filter { it !in cloudShown }, predictionLabel, cloudShown.map { "云" })
         }
@@ -1495,10 +1540,10 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
                 learnWordBefore()
                 autoSpaced = false
                 val now = SystemClock.uptimeMillis()
-                val before = editor.textBefore(2)
                 // 双击空格: a full stop after a word
-                if (prefs.doubleSpacePeriod && !isZh && panel == Panel.LETTERS && now - lastSpaceAt < 600 &&
-                    before.length == 2 && before[1] == ' ' && before[0].isLetterOrDigit()) {
+                if (wordsHere && prefs.doubleSpacePeriod && !isZh && panel == Panel.LETTERS &&
+                    lastSpaceAt != 0L && now - lastSpaceAt < 600 &&
+                    editor.textBefore(2).let { it.length == 2 && it[1] == ' ' && it[0].isLetterOrDigit() }) {
                     editor.replaceBefore(1, ". ")
                     corrected = Correction(". ", "  ", "", isWord = false)
                 } else {
@@ -1649,7 +1694,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         lang = id
         shift = Shift.OFF; autoShift = false
         predictions = emptyList()
-        currentInputEditorInfo?.packageName?.let { if (prefs.perAppLanguage) prefs.setAppLanguage(it, id) }
+        currentInputEditorInfo?.packageName?.let { if (learnHere && prefs.perAppLanguage) prefs.setAppLanguage(it, id) }
         // the whole keyboard moves with the finger, as the space label does: swiped left, the
         // old keys leave to the left and the new ones come in from the right
         if (panel != Panel.LETTERS) showPanel(Panel.LETTERS) else { keyboard.setRows(lettersRows(), slide = direction.coerceIn(-1, 1)); syncBar() }
@@ -1663,7 +1708,14 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             pinyinEdit && composing -> deletePinyinLetter()
             composing -> rimeKey(RimeBridge.XK_BackSpace)
             sink != null -> queryBack().also { if (it) syncBar() }
-            else -> editor.deleteBackward()
+            else -> {
+                if (predictions.isNotEmpty()) {
+                    predictions = emptyList()
+                    syncBar()
+                }
+                learning.deleting { editor.textBefore(it) }
+                editor.deleteBackward()
+            }
         }
         if (deleted) haptics.play(HapticEvent.REPEAT)
     }
@@ -1806,6 +1858,22 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         return wordTables.get(language).also { it.personal = learnHere && prefs.wordLearn && !prefs.incognito }
     }
 
+    /** One callback after a cold table load, even if several keys arrived
+     * while it was loading. Never capture the editor's text on the worker. */
+    private fun afterTableLoad(table: WordPredictor) {
+        if (table === waitingForTable) return
+        waitingForTable = table
+        Background.load({ table.ready }) { ready ->
+            if (waitingForTable !== table) return@load
+            waitingForTable = null
+            if (!ready || !previewWindowActive || !wordsHere || panel != Panel.LETTERS ||
+                sink != null || isZh || editor.hasSelection || predictions.isNotEmpty()) return@load
+            editor.nextKey()
+            suggestWords()
+            if (predictions.isNotEmpty()) syncBar()
+        }
+    }
+
     /** Completions of the word being typed, or after a space what may come next. */
     private fun suggestWords() {
         if (panel != Panel.LETTERS || sink != null || isZh) return
@@ -1816,6 +1884,10 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         val (typed, ctx) = WordPredictor.split(before)
         if (!WordPredictor.standalone(before, typed)) return
         val p = words(typed.ifEmpty { ctx.lastOrNull().orEmpty() }) ?: return
+        if (!p.ready && typed.isNotEmpty()) {
+            afterTableLoad(p)
+            return
+        }
         predictions = when {
             typed.isNotEmpty() -> p.complete(typed, ctx)
             // after any space in text (a word, a comma, a sentence end, Chinese before it): what may come next
@@ -1828,6 +1900,18 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             predictions = listOf(c.original) + predictions.filter { it != c.original }
             true
         } ?: false
+        if (predictions.isEmpty() && typed.length >= 4 && p.ready && prefs.layoutRescue &&
+            !editor.hasSelection && p.lang == curLang && curLang in prefs.languages) {
+            val mapped = LayoutRescue.map(typed) ?: return
+            val other = words(mapped) ?: return
+            if (!other.ready) {
+                afterTableLoad(other)
+                return
+            }
+            val replacement = other.layoutWord(mapped) ?: return
+            predictions = listOf(replacement)
+            layoutOriginal = typed
+        }
     }
     private var revertChip = false
 
@@ -1843,7 +1927,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         if (typed.isEmpty() || !WordPredictor.standalone(before, typed)) return null
         val p = words(typed) ?: return null
         val fix = p.correction(typed, WordPredictor.sentenceStart(before.dropLast(typed.length))) ?: return null
-        editor.replaceBefore(typed.length, fix)
+        if (!editor.replaceBefore(typed.length, fix, expected = typed)) return null
         return fix to typed
     }
 
@@ -1852,8 +1936,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         val c = corrected ?: return false
         corrected = null
         val tail = c.word + c.sep
-        if (editor.textBefore(tail.length) != tail) return false
-        editor.replaceBefore(tail.length, c.original)
+        if (!editor.replaceBefore(tail.length, c.original, expected = tail)) return false
         if (c.isWord) words(c.original)?.keep(c.original, learn = learnHere && prefs.wordLearn)
         updateAutoCap(); suggestWords(); syncBar()
         return true
@@ -1879,8 +1962,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             val c = corrected ?: return
             corrected = null; revertChip = false
             val tail = c.word + c.sep
-            if (editor.textBefore(tail.length) == tail) editor.replaceBefore(tail.length, c.original + c.sep)
-            words(c.original)?.keep(c.original, learn = learnHere && prefs.wordLearn)
+            if (editor.replaceBefore(tail.length, c.original + c.sep, expected = tail))
+                words(c.original)?.keep(c.original, learn = learnHere && prefs.wordLearn)
             suggestWords(); syncBar()
             return
         }
@@ -1888,9 +1971,15 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         val p = words(word) ?: return
         val before = editor.textBefore(64)
         val (typed, ctx) = WordPredictor.split(before)
-        if (!WordPredictor.standalone(before, typed) ||
-            (typed.isNotEmpty() && !word.startsWith(typed, ignoreCase = true))) return
-        editor.replaceBefore(typed.length, "$word ")
+        val swap = layoutOriginal
+        if (!WordPredictor.standalone(before, typed) || editor.hasSelection) return
+        if (swap != null) {
+            if (typed != swap || !prefs.layoutRescue || editor.textAfter(1).firstOrNull()?.let {
+                    it.isLetterOrDigit() || it in "_@/"
+                } == true) return
+        } else if (typed.isNotEmpty() && !word.startsWith(typed, ignoreCase = true)) return
+        if (!editor.replaceBefore(typed.length, "$word ", expected = typed)) return
+        corrected = swap?.let { Correction(word, it, " ", isWord = false) }
         editor.countWord(word)
         autoSpaced = true
         if (learnHere && prefs.wordLearn) p.learn(ctx, word, sentenceStart = WordPredictor.sentenceStart(before.dropLast(typed.length)))
@@ -2015,7 +2104,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
 
     private fun zhOptions(index: Int): List<Output> {
         localMenu.corrected(index, RimeBridge.input())?.let {
-            return listOf(Output("取消", "§cancel"), Output("上屏「" + it.word + "」", "§type"), Output("不再出现", "§mute"))
+            return listOf(Output("取消", "§cancel"), Output("上屏「" + it.word + "」", "§type"),
+                Output("只改拼音", "§repair:" + RimeBridge.input() + ":" + it.spelling), Output("不再出现", "§mute"))
         }
         val original = rimeIndex(index)
         if (original < 0) return emptyList()
@@ -2027,6 +2117,16 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         localMenu.corrected(index, RimeBridge.input())?.let {
             when (option.text) {
                 "§type" -> pickZh(index)
+                // Check both sides in case a stale long-press action arrives
+                // after another edit. Leave the word uncommitted for more input.
+                "§repair:" + RimeBridge.input() + ":" + it.spelling -> {
+                    if (!RimeBridge.setInput(it.spelling)) return
+                    pinyinCaret = null
+                    localMenu.clear()
+                    aiCand.clear()
+                    if (panel == Panel.CANDIDATES) showPanel(Panel.LETTERS)
+                    flushRime()
+                }
                 "§mute" -> {
                     Muted.add(this, it.word)
                     zhMemory.forget(it.word)

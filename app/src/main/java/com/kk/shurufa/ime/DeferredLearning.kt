@@ -40,8 +40,9 @@ class DeferredLearning(private val delayMs: Long = DELAY_MS) {
         deleted = null
         items.addLast(Item(input, text, now, before, selected, replaced?.text))
         while (items.size > 30) teach(listOf(items.removeFirst()))
-        main.removeCallbacks(due)
-        main.postDelayed(due, delayMs)
+        // The oldest commit owns the timer. Restarting it on every key lets a
+        // continuous paragraph defer even the very first word indefinitely.
+        if (items.size == 1) main.postDelayed(due, delayMs)
     }
 
     /**
@@ -53,11 +54,16 @@ class DeferredLearning(private val delayMs: Long = DELAY_MS) {
         if (before(last.text.length) == last.text) {
             deleted = items.removeLast()
             deletedAt = SystemClock.uptimeMillis()
+            if (items.isEmpty()) main.removeCallbacks(due)
         }
     }
 
     /** 撤销 took the latest input back. */
-    fun undone() { items.removeLastOrNull() }
+    fun undone() {
+        deleted = null
+        items.removeLastOrNull()
+        if (items.isEmpty()) main.removeCallbacks(due)
+    }
 
     /** The whole field was cleared by the person (上滑清空): nothing pending was meant. */
     fun clearedAll() { deleted = null; items.clear(); main.removeCallbacks(due) }
@@ -68,6 +74,7 @@ class DeferredLearning(private val delayMs: Long = DELAY_MS) {
         val plain = items.filter { it.input.isNotEmpty() }.map { Item(it.input, it.text, it.at) }
         items.clear()
         items.addAll(plain)
+        if (items.isEmpty()) main.removeCallbacks(due)
     }
 
     /** 临时模式, or a field that is not to be learned from: what is pending is forgotten. */

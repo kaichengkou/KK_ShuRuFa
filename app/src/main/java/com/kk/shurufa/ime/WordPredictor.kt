@@ -19,15 +19,17 @@ class WordPredictor(private val context: Context, val lang: String) {
     @Volatile private var words: TsvIndex? = null
     @Volatile private var next: TsvIndex? = null
 
-    /** Learned: word → times used; "prev word" → (next word → times). */
-    private val used = HashMap<String, Int>()
-    private val after = HashMap<String, HashMap<String, Int>>()
-    /** How this person writes a word when it is not all lowercase: names (Андрей), abbreviations (МГУ). */
-    private val forms = HashMap<String, String>()
+    private var history = WordHistory()
+    private val used get() = history.used
+    private val forms get() = history.forms
     /** The most common words of the table, for when nothing else fits. */
     @Volatile private var common: List<String> = emptyList()
     private val file get() = File(context.filesDir, "learned_$lang.tsv")
     private var dirty = false
+    private var epoch = 0
+    private var loading = false
+    private var historyRead = false
+    private val forgotten = HashSet<String>()
 
     // A public dictionary remains useful in a non-personalized field.
     internal var personal = true
@@ -35,16 +37,26 @@ class WordPredictor(private val context: Context, val lang: String) {
 
     init { synchronized(live) { live += this } }
 
-    fun load() {
-        if (words != null) return
+    @Synchronized fun load() {
+        if (words != null || loading) return
+        loading = true
         Background.run {
-            if (words != null) return@run
-            next = TsvIndex(context.assets.open("data/${lang}_next.txt").use { it.readBytes() })
-            readLearned()
-            val bytes = context.assets.open("data/${lang}_words.txt").use { it.readBytes() }
-            common = mostCommon(bytes, 10)
-            words = TsvIndex(bytes)
+            try {
+                next = TsvIndex(context.assets.open("data/${lang}_next.txt").use { it.readBytes() })
+                readLearned()
+                val bytes = context.assets.open("data/${lang}_words.txt").use { it.readBytes() }
+                common = mostCommon(bytes, 10)
+                words = TsvIndex(bytes)
+            } finally { synchronized(this) { loading = false } }
         }
+    }
+
+    /** A voluntary layout switch requires a common public word, even for
+     * someone whose personal vocabulary contains an unusual transliteration. */
+    internal fun layoutWord(typed: String): String? {
+        val low = typed.lowercase()
+        if ((score(low) ?: 0) < 110 || muted(low)) return null
+        return show(low, typed)
     }
 
     // ---- what to offer ----
@@ -132,8 +144,15 @@ class WordPredictor(private val context: Context, val lang: String) {
     private var frequent: List<String>? = null
 
     private fun recordUse(word: String, count: Int) {
-        used[word] = count
-        usedIndex?.put(word, count)
+        val n = count.coerceAtMost(WordHistory.MAX_COUNT)
+        used[word] = n
+        usedIndex?.put(word, n)
+        if (used.size > MAX_WORDS) {
+            history.trim()
+            usedIndex = null
+            frequent = null
+            return
+        }
         // Counts only increase between rebuilds, so at most one new word can enter the six.
         frequent = frequent?.let { top ->
             val candidates = if (word in top) top else top + word
@@ -149,7 +168,8 @@ class WordPredictor(private val context: Context, val lang: String) {
     fun forget(word: String) {
         val low = word.lowercase()
         synchronized(this) {
-            used.remove(low); forms.remove(low); after.values.forEach { it.remove(low) }; after.remove(low)
+            if (!historyRead) forgotten += low
+            history.forget(low)
             usedIndex?.remove(low); frequent = null; kept.remove(low); dirty = true
         }
     }
@@ -185,7 +205,7 @@ class WordPredictor(private val context: Context, val lang: String) {
     // ---- 自动纠错 ----
 
     /** Words put back after a correction (backspace or the 原 chip): never corrected again. */
-    private val kept = HashSet<String>()
+    private val kept = LinkedHashSet<String>()
 
     private fun score(word: String): Int? = words?.get(word)?.substringBefore('\t')?.toIntOrNull()
 
@@ -244,6 +264,7 @@ class WordPredictor(private val context: Context, val lang: String) {
         val w = word.lowercase()
         synchronized(this) {
             kept += w
+            if (kept.size > 128) kept.remove(kept.first())
             if (learn) { recordUse(w, maxOf(2, (used[w] ?: 0) + 1)); dirty = true }
         }
     }
@@ -279,7 +300,8 @@ class WordPredictor(private val context: Context, val lang: String) {
         var start = 0
         for (i in bytes.indices) {
             if (bytes[i] != '\n'.code.toByte()) continue
-            val line = String(bytes, start, i - start, Charsets.UTF_8)
+            val end = if (i > start && bytes[i - 1] == '\r'.code.toByte()) i - 1 else i
+            val line = String(bytes, start, end - start, Charsets.UTF_8)
             start = i + 1
             val tab = line.indexOf('\t')
             if (tab <= 0) continue
@@ -296,7 +318,9 @@ class WordPredictor(private val context: Context, val lang: String) {
         val ctx = context.map { it.lowercase() }
         val out = ArrayList<Pair<String, Double>>()
         val last = ctx.lastOrNull() ?: "^"
-        if (personal) after[last]?.entries?.sortedByDescending { it.value }?.take(6)?.forEach { (w, c) -> out += w to 120.0 + 30 * ln(1.0 + c) }
+        if (personal) history.after[last]?.entries?.sortedByDescending { it.value }?.take(6)?.forEach { (w, c) ->
+            out += w to 120.0 + 30 * ln(1.0 + c)
+        }
         if (ctx.size >= 2) n[ctx.takeLast(2).joinToString(" ")]?.split(' ')?.forEachIndexed { i, w -> out += w to 100.0 - i * 6 }
         n[last]?.split(' ')?.forEachIndexed { i, w -> out += w to 80.0 - i * 5 }
         return out
@@ -310,9 +334,10 @@ class WordPredictor(private val context: Context, val lang: String) {
      */
     fun learn(context: List<String>, word: String, sentenceStart: Boolean = false) {
         val w = word.lowercase()
-        if (!personal || w.length < 2 || w.length > 30 || languageOf(w) != lang) return
+        if (!personal || w.length !in 2..WordHistory.MAX_LENGTH || languageOf(w) != lang) return
         synchronized(this) {
             recordUse(w, (used[w] ?: 0) + 1)
+            if (w !in used) return
             // the written form: a capital inside a sentence (Леонидович) or capitals throughout (МГУ)
             // is how the word is written; a capital opening a sentence only for a word the table lacks
             if (word != w) {
@@ -321,87 +346,78 @@ class WordPredictor(private val context: Context, val lang: String) {
                     if (word != tableForm(w)) forms[w] = word else forms.remove(w)
                 }
             } else if (!sentenceStart) forms.remove(w)
-            val prev = context.lastOrNull()?.takeIf { languageOf(it) == lang }?.lowercase() ?: "^"
-            after.getOrPut(prev) { HashMap() }.let { it[w] = (it[w] ?: 0) + 1 }
-            if (used.size > MAX_WORDS) trim()
+            val prev = context.lastOrNull()?.takeIf { it.length <= WordHistory.MAX_LENGTH && languageOf(it) == lang }?.lowercase() ?: "^"
+            history.pair(prev, w)
             dirty = true
         }
     }
 
-    /** Forgets everything learned. */
-    fun clearLearned() {
-        synchronized(this) { used.clear(); after.clear(); forms.clear(); kept.clear(); usedIndex = null; frequent = null; dirty = false }
-        Background.run { file.delete() }
+    /** Clearing wins over outstanding reads and writes. File operations run on
+     * the same serial worker, so a later save of genuinely new words survives. */
+    @Synchronized fun clearLearned() {
+        epoch++
+        history = WordHistory()
+        historyRead = true
+        forgotten.clear()
+        kept.clear()
+        usedIndex = null
+        frequent = null
+        dirty = false
+        Background.run {
+            file.delete()
+            File(file.path + ".tmp").delete()
+        }
     }
 
-    /** Writes what was learned, if anything changed (called when the keyboard hides). */
+    /** The keyboard can hide before a dictionary finishes loading. Defer the
+     * snapshot too, so both existing history and the first few words survive. */
     fun save() {
-        val text = synchronized(this) {
+        val token = synchronized(this) {
             if (!dirty) return
             dirty = false
-            buildString {
-                append("t\t").append(agedAt).append('\n')
-                for ((w, n) in used) append("w\t").append(w).append('\t').append(n).append('\n')
-                for ((w, f) in forms) append("f\t").append(w).append('\t').append(f).append('\n')
-                for ((p, m) in after) for ((w, n) in m) append("b\t").append(p).append('\t').append(w).append('\t').append(n).append('\n')
-            }
+            epoch
         }
         Background.run {
+            if (!readLearned()) {
+                synchronized(this) { if (epoch == token) dirty = true }
+                return@run
+            }
+            val snapshot = synchronized(this) {
+                if (token != epoch) return@run
+                history.snapshot()
+            }
             val tmp = File(file.path + ".tmp")
-            tmp.writeText(text)
-            tmp.renameTo(file)
-        }
-    }
-
-    /** The month (yyyy-MM) the memory was last aged. */
-    private var agedAt = java.time.YearMonth.now().toString()
-
-    private fun readLearned() {
-        if (!file.exists()) return
-        synchronized(this) {
-            var stamp: String? = null
-            file.forEachLine { line ->
-                val p = line.split('\t')
-                when {
-                    p.size == 2 && p[0] == "t" -> stamp = p[1]
-                    p.size == 3 && p[0] == "w" -> used[p[1]] = p[2].toIntOrNull() ?: 1
-                    p.size == 3 && p[0] == "f" -> forms[p[1]] = p[2]
-                    p.size == 4 && p[0] == "b" -> after.getOrPut(p[1]) { HashMap() }[p[2]] = p[3].toIntOrNull() ?: 1
+            try {
+                snapshot.write(tmp)
+                synchronized(this) {
+                    if (token == epoch) tmp.replaceSnapshot(file)
                 }
-            }
-            // 慢慢忘记: every three months what was learned counts half, so a name typed once last
-            // year fades while the words in daily use stay
-            val then = stamp?.let { runCatching { java.time.YearMonth.parse(it) }.getOrNull() }
-            val now = java.time.YearMonth.now()
-            if (then == null) { agedAt = now.toString(); dirty = true }
-            else {
-                val quarters = (java.time.temporal.ChronoUnit.MONTHS.between(then, now) / AGE_MONTHS).toInt()
-                if (quarters > 0) { age(quarters); agedAt = then.plusMonths(quarters.toLong() * AGE_MONTHS).toString(); dirty = true }
-                else agedAt = then.toString()
-            }
-            usedIndex = null; frequent = null
+            } catch (_: java.io.IOException) {
+                synchronized(this) { if (token == epoch) dirty = true }
+            } finally { tmp.delete() }
         }
     }
 
-    /** Halves every count [times] times; what reaches nothing is forgotten (with its written form). */
-    private fun age(times: Int) {
-        val shift = times.coerceAtMost(30)
-        used.replaceAll { _, n -> n shr shift }
-        used.values.removeAll { it == 0 }
-        forms.keys.retainAll(used.keys)
-        for (m in after.values) { m.replaceAll { _, n -> n shr shift }; m.values.removeAll { it == 0 } }
-        after.values.removeAll { it.isEmpty() }
-        usedIndex = null; frequent = null
-    }
-
-    /** Keeps the most used words (and the pairs that lead to them) when the memory grows big. */
-    private fun trim() {
-        val keep = used.entries.sortedByDescending { it.value }.take(MAX_WORDS * 3 / 4).map { it.key }.toHashSet()
-        used.keys.retainAll(keep)
-        usedIndex = null; frequent = null
-        forms.keys.retainAll(keep)
-        after.keys.retainAll(keep + "^")
-        for (m in after.values) m.keys.retainAll(keep)
+    /** Never hold up a key while opening the history. On a read error leave
+     * the user's file untouched, but keep the public tables available. */
+    private fun readLearned(): Boolean {
+        val token = synchronized(this) {
+            if (historyRead) return true
+            epoch
+        }
+        val disk = try { WordHistory.read(file, lang) } catch (_: java.io.IOException) { return false }
+        synchronized(this) {
+            if (token != epoch) return true
+            forgotten.forEach { disk.forget(it) }
+            forgotten.clear()
+            disk.merge(history)
+            history = disk
+            historyRead = true
+            dirty = dirty || disk.changed
+            usedIndex = null
+            frequent = null
+        }
+        return true
     }
 
     companion object {
@@ -415,7 +431,10 @@ class WordPredictor(private val context: Context, val lang: String) {
         /** Forgets everything learned in every language (the settings' button). */
         fun clearAll(context: Context) {
             synchronized(live) { live.toList() }.forEach { it.clearLearned() }
-            for (l in LANGS) File(context.filesDir, "learned_$l.tsv").delete()
+            for (l in LANGS) {
+                File(context.filesDir, "learned_$l.tsv").delete()
+                File(context.filesDir, "learned_$l.tsv.tmp").delete()
+            }
         }
         /** Keys next to each key on the layouts (ЙЦУКЕН, QWERTY), rows offset half a key. */
         private val ROWS = mapOf(
@@ -457,9 +476,13 @@ class WordPredictor(private val context: Context, val lang: String) {
          * URL, handle, or email as an ordinary word to replace, complete or remember. */
         internal fun standalone(before: String, typed: String): Boolean {
             val end = before.length - typed.length
+            return standaloneAt(before, end)
+        }
+
+        private fun standaloneAt(before: String, end: Int): Boolean {
             if (end <= 0) return true
             val ch = before[end - 1]
-            if (ch.isDigit() || ch in "_@#/\\+=%&") return false
+            if (ch.isDigit() || ch in "_@#/\\+=%&" || Character.getType(ch) == Character.NON_SPACING_MARK.toInt()) return false
             if (ch == '.' && end >= 2 && before[end - 2].isLetterOrDigit()) return false
             return true
         }
@@ -500,8 +523,12 @@ class WordPredictor(private val context: Context, val lang: String) {
                 if (k == j && n == 0 && j > 0) break           // not a space before the word: no context
                 val end = k
                 while (k > 0 && isWordChar(rest[k - 1])) k--
-                if (k == end) break
-                ctx.add(0, rest.substring(k, end).trim('-'))
+                // A handle, address or ID is not a word even when it is the PREVIOUS
+                // token. Otherwise its tail is saved as a context on the next space.
+                if (k == end || !standaloneAt(rest, k)) break
+                val token = rest.substring(k, end).trim('-', '\'', '’')
+                if (token.isEmpty()) break
+                ctx.add(0, token)
                 j = k
             }
             return typed to ctx

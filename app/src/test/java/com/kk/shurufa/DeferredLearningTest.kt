@@ -14,6 +14,22 @@ import java.time.Duration
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class DeferredLearningTest {
+    @Test fun continuousInputDoesNotPostponeTheFirstWord() {
+        val learned = mutableListOf<String>()
+        val l = DeferredLearning().apply { onTaught = { learned += it.text } }
+        val loop = shadowOf(Looper.getMainLooper())
+        l.committed("", "图书馆", before = "我们去")
+        loop.idleFor(Duration.ofSeconds(5))
+        l.committed("", "自习", before = "去图书馆")
+        loop.idleFor(Duration.ofSeconds(3))
+        assertEquals(listOf("图书馆"), learned)
+        assertEquals(1, l.pending)
+        l.deleting { "自习" }
+        loop.idleFor(Duration.ofSeconds(8))
+        assertEquals(listOf("图书馆"), learned)
+        assertEquals(0, l.pending)
+    }
+
     @Test fun deletedSlipsAreDropped() {
         val l = DeferredLearning()
         var field = ""

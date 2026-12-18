@@ -102,7 +102,12 @@ class FastAnswersTest {
         val cloud = CloudPredict(p) { ready++ }
         // "nihao" waits on the bar with 你好 first; the text before is 我说
         cloud.prefetch("你好", { "我说" }, allowed = true)
-        until(CloudPredict.AHEAD_PAUSE_MS + 100) { asked.isNotEmpty() }
+        // Check the actual timer on the main looper independently of how long
+        // this machine needs to start the HTTP worker and read a loopback request.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(CloudPredict.AHEAD_PAUSE_MS - 1))
+        assertTrue(asked.isEmpty())
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1))
+        until(1_500) { asked.isNotEmpty() }
         assertEquals(listOf("gemini-3.5-flash-lite 我说你好"), asked.toList())
         // space takes 你好: the continuations are on their way, nothing is asked again
         val waited = until(3_000) { cloud.answerFor("我说你好").isNotEmpty() }
@@ -113,6 +118,11 @@ class FastAnswersTest {
         // typing 世界 next: 和平 at once, without asking
         cloud.update("我说你好世界", allowed = true)
         assertEquals(listOf("和平"), cloud.answerFor("我说你好世界"))
+        cloud.clear()
+        assertTrue(cloud.answerFor("我说你好世界").isEmpty())
+        cloud.update("我说你好", allowed = true)
+        assertTrue("cannot reuse the old editor's answer", cloud.answerFor("我说你好").isEmpty())
+        cloud.clear()
         until(600) { false }
         assertEquals(1, asked.size)
     }

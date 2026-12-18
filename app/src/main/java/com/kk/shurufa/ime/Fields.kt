@@ -20,6 +20,10 @@ internal object Fields {
 
     private val PASSWORDS = setOf(InputType.TYPE_TEXT_VARIATION_PASSWORD, InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD, InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD)
     private val PASSWORD_WORDS = listOf("密码", "password", "passcode", "пароль", "口令")
+    private val ONE_TIME_CODE = Regex(
+        """验证码|驗證碼|校验码|动态码|短信码|(?<!\p{L})(?:otp|one[ -]time (?:code|pin)|verification code|security code|код (?:из смс|подтверждения)|одноразовый код)(?!\p{L})""",
+        RegexOption.IGNORE_CASE,
+    )
     private val ACCOUNT_WORDS = listOf("邮箱", "电子邮件", "email", "e-mail", "账号", "帐号", "用户名", "username", "user name", "login", "登录名",
         "почта", "логин", "网址", "url", "域名")
     /** Apps whose text fields are account names and the like (Google's sign-in). */
@@ -47,6 +51,9 @@ internal object Fields {
         val variation = info.inputType and InputType.TYPE_MASK_VARIATION
         // a PIN is a password too (HeliBoard's InputTypeUtils.isPasswordInputType counts it)
         if (cls == InputType.TYPE_CLASS_NUMBER && variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD) return Guarded.PASSWORD
+        if ((cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_TEXT) &&
+            (info.hintText?.let(ONE_TIME_CODE::containsMatchIn) == true ||
+                info.label?.let(ONE_TIME_CODE::containsMatchIn) == true)) return Guarded.PASSWORD
         if (cls != InputType.TYPE_CLASS_TEXT) return null
         if (variation in PASSWORDS) return Guarded.PASSWORD
         if (variation in ADDRESSES) return Guarded.ADDRESS

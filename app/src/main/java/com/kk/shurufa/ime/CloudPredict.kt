@@ -46,7 +46,15 @@ class CloudPredict(private val prefs: Prefs, private val onReady: () -> Unit) {
      */
     private fun keyOf(before: String) = before.takeLast(prefs.cloudContext).substringAfterLast('\n')
 
-    fun clear() { ask.cancel(); ahead?.let(main::removeCallbacks) }
+    /** A field boundary also ends reuse of the previous field's private context. */
+    fun clear() {
+        ask.cancel()
+        ahead?.let(main::removeCallbacks)
+        ahead = null
+        forText = ""
+        answer = emptyList()
+        cache.clear()
+    }
 
     /** Called when suggestions show for [before]; asks after a short pause if this text is new. */
     fun update(before: String, allowed: Boolean) {
@@ -54,8 +62,8 @@ class CloudPredict(private val prefs: Prefs, private val onReady: () -> Unit) {
         val key = keyOf(before)
         if (!prefs.cloudPredict || !allowed || key.isBlank() || key.trim().length < 2) { ask.cancel(); return }
         if (key == forText) { ask.drop(); return }
-        // asked ahead for this very text (or already waiting): sent now if it still waits
-        if (ask.pending(key)) { ask.hurry(key); return }
+        // An unrelated repaint must not shorten the pause before sending text.
+        if (ask.pending(key)) return
         cache[key]?.let { forText = key; answer = it; ask.drop(); return }
         // the text went on the way a continuation said: the rest of it, without asking
         continued(key)?.let { forText = key; answer = it; ask.drop(); return }
@@ -71,6 +79,8 @@ class CloudPredict(private val prefs: Prefs, private val onReady: () -> Unit) {
         ahead?.let(main::removeCallbacks)
         if (!prefs.cloudPredict || !allowed || first.isEmpty()) return
         val r = Runnable {
+            ahead = null
+            if (!prefs.cloudPredict || prefs.incognito) return@Runnable
             if (prefs.metered() || prefs.powerSave() || AiBudget.room() < AHEAD_ROOM) return@Runnable
             val key = keyOf(before() + first)
             if (key.isBlank() || key.trim().length < 2 || key == forText || ask.pending(key) || cache.containsKey(key)) return@Runnable

@@ -17,7 +17,7 @@ class QuickAsk(private val prefs: Prefs) {
     private val waiting = Handler(Looper.getMainLooper())
     /** Answers come on a handler of their own, so dropping what waits never drops an answer. */
     private val answers = Handler(Looper.getMainLooper())
-    private var token = 0
+    @Volatile private var token = 0
     /** The key waiting for its pause, and the one on its way. */
     private var scheduled: String? = null
     var asking: String? = null
@@ -27,19 +27,10 @@ class QuickAsk(private val prefs: Prefs) {
     fun pending(key: String) = key == scheduled || key == asking
 
     /** What waits for its pause is not sent; a request on its way still answers. */
-    fun drop() { waiting.removeCallbacksAndMessages(null); scheduled = null; send = null }
+    fun drop() { waiting.removeCallbacksAndMessages(null); scheduled = null }
 
     /** Nothing waits and nothing on its way is taken any more. */
     fun cancel() { drop(); token++; asking = null }
-
-    /** What waits for [key]'s pause is sent now (the text it was asked ahead for is there). */
-    fun hurry(key: String) {
-        val r = send ?: return
-        if (key != scheduled) return
-        waiting.removeCallbacksAndMessages(null)
-        r.run()
-    }
-    private var send: Runnable? = null
 
     /**
      * Asks for [key] after [pauseMs]: [request] runs off the main thread (blocking, polling its
@@ -49,11 +40,13 @@ class QuickAsk(private val prefs: Prefs) {
     fun ask(key: String, pauseMs: Long, request: (cancelled: () -> Boolean) -> String, onAnswer: (String?) -> Unit) {
         if (key == scheduled || key == asking) return
         drop()
+        asking = null
         val t = ++token
         scheduled = key
         val r = Runnable {
-            scheduled = null; send = null; asking = key
-            Background.ask {
+            scheduled = null; asking = key
+            Background.ask task@{
+                if (t != token) return@task
                 AiBudget.asked(prefs)
                 val r = runCatching { request { t != token } }
                 val e = r.exceptionOrNull()
@@ -65,7 +58,6 @@ class QuickAsk(private val prefs: Prefs) {
                 }
             }
         }
-        send = r
         if (pauseMs <= 0) r.run() else waiting.postDelayed(r, pauseMs)
     }
 }

@@ -99,25 +99,59 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private var preedit = ""
     private var caret = -1          // caret position in the preedit, -1 when at the end
     private var candidates: List<String> = emptyList()
-    /** The widths of [candidates] and their notes, measured once for each list (not on every frame of a scroll). */
-    private var candTw = FloatArray(0)
-    private var candNw = FloatArray(0)
-    private var measuredFor: List<String>? = null
-    private var measuredNotes: List<String>? = null
+    // Positions live in the row's coordinates. Drawing, touch and TalkBack share the same cells.
+    // Retain only geometry between lists, never the text of the previous composition.
+    private class Cell {
+        val bounds = RectF()
+        var noteWidth = 0f
+        var badge = false
+    }
+    private val cells = ArrayList<Cell>()
+    private var candCount = 0
     private var measuredSize = 0f
+    private var measuredNoteSize = 0f
     private var measuredFace: android.graphics.Typeface? = null
 
-    private fun measureCandidates(size: Float, noteSize: Float, face: android.graphics.Typeface) {
-        if (measuredFor === candidates && measuredNotes === notes && measuredSize == size && measuredFace === face && candTw.size == candidates.size) return
-        val n = candidates.size
-        candTw = FloatArray(n); candNw = FloatArray(n)
-        tp.typeface = face
-        for (i in 0 until n) {
-            tp.textSize = size; candTw[i] = tp.measureText(candidates[i])
-            val note = notes.getOrNull(i).orEmpty()
-            if (note.isNotEmpty()) { tp.textSize = noteSize; candNw[i] = tp.measureText(note) }
+    /** A new page only needs measurements for the words appended to the strip. */
+    private fun measureCandidates(size: Float, noteSize: Float) {
+        if (measuredSize != size || measuredNoteSize != noteSize || measuredFace !== Ui.regular) {
+            candCount = 0
+            measuredSize = size; measuredNoteSize = noteSize; measuredFace = Ui.regular
         }
-        measuredFor = candidates; measuredNotes = notes; measuredSize = size; measuredFace = face
+        if (candCount == candidates.size) return
+        val top = dp(if (mode == Mode.CANDIDATES) 18f else 16f)
+        var x = if (candCount == 0) dp(4f) else cells[candCount - 1].bounds.right
+        tp.typeface = Ui.regular
+        tp.textSize = size
+        for (i in candCount until candidates.size) {
+            if (cells.size == i) cells.add(Cell())
+            val cell = cells[i]
+            var w = tp.measureText(candidates[i]) + dp(24f)
+            val note = notes.getOrNull(i).orEmpty()
+            cell.badge = note.isNotEmpty() && isBadge(note)
+            if (note.isNotEmpty()) {
+                tp.textSize = noteSize
+                cell.noteWidth = tp.measureText(note)
+                tp.textSize = size
+                w += cell.noteWidth + dp(if (cell.badge) 12f else 5f)
+            }
+            val right = x + max(w, dp(44f))
+            cell.bounds.set(x, top, right, height - dp(3f))
+            x = right
+        }
+        candCount = candidates.size
+        contentW = x + dp(4f)
+    }
+
+    /** Index of the first cell whose right edge is beyond [x], or candCount. */
+    private fun firstAfter(x: Float): Int {
+        var low = 0
+        var high = candCount
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (cells[mid].bounds.right > x) high = mid else low = mid + 1
+        }
+        return low
     }
     private var notes: List<String> = emptyList()
     private var predictionLabel = ""
@@ -150,10 +184,11 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private var scrollX0 = 0f
     private val scroller = OverScroller(context)
     private val hits = Hits()
-    private val candRects = mutableListOf<RectF>()
-    private var candCount = 0
     private val preeditRect = RectF()
     private var preeditLeft = 0f
+    private var preeditCursor = 0f
+    private var headerSize = 0f
+    private var clippedLabel: String? = null
     /** The toolbar button last tapped, and how far its motion has run. */
     private var tappedTool: Tool? = null
     private val tapT = Tween(1f)
@@ -164,15 +199,33 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), dp(HEIGHT_DP).toInt())
     }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (mode != Mode.CANDIDATES && mode != Mode.PREDICTIONS) return
+        cancelCandidateTouch()
+        scroller.forceFinished(true)
+        scrollX0 = scrollX0.coerceIn(0f, scrollMax)
+        if (h != oldh) candCount = 0
+        preeditRect.setEmpty()
+        clippedLabel = null
+        hits.clear()
+        rowReaderDirty = true
+    }
+
     private fun switchTo(m: Mode) {
         if (m != Mode.TOOLBAR) dismissUndo()
         if (m != mode) {
             cancelCandidateTouch()
+            hits.clear()
+            if (m != Mode.PREDICTIONS && (mode == Mode.CANDIDATES || mode == Mode.PREDICTIONS)) {
+                resetRow()
+                candidates = emptyList(); notes = emptyList(); preedit = ""; predictionLabel = ""
+            }
             fade.set(0f); fade.animateTo(1f, dur(Motion.SWAP), Motion.ENTER)
         }
         mode = m
         invalidate()
-        readerChanged()
+        if (m == Mode.PREDICTIONS) rowReaderDirty = true else readerChanged()
     }
 
     // ---- 读屏 ----
@@ -182,7 +235,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private fun readables(): List<Readable> {
         val out = ArrayList<Readable>()
         val list = mode == Mode.CANDIDATES || mode == Mode.PREDICTIONS
-        if (mode == Mode.CANDIDATES && preedit.isNotEmpty()) out += Readable("拼音 $preedit", RectF(preeditRect)) {
+        if (mode == Mode.CANDIDATES && !preeditRect.isEmpty) out += Readable("拼音 $preedit", RectF(preeditRect)) {
             listener?.onPreeditTap(if (caret < 0) preedit.length else caret)
         }
         if (mode == Mode.EDIT) {
@@ -191,10 +244,20 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         }
         if (list) {
             val next = mode == Mode.PREDICTIONS
-            for (i in 0 until minOf(candCount, candidates.size)) {
-                val r = RectF(candRects[i]).apply { offset(-scrollX0, 0f) }
-                if (r.right <= 0f || r.left >= width) continue
-                out += Readable(candidates[i], r) { listener?.onCandidate(if (next) -1 - i else i) }
+            for (i in firstAfter(scrollX0) until candCount) {
+                val r = RectF(cells[i].bounds).apply { offset(-scrollX0, 0f) }
+                if (r.left >= rowRight) break
+                r.left = max(0f, r.left)
+                r.right = minOf(r.right, rowRight)
+                val note = when (val mark = notes.getOrNull(i).orEmpty()) {
+                    "云" -> "云联想"
+                    "AI" -> "AI 候选"
+                    "原" -> "恢复原词"
+                    "换" -> "切换英俄键位"
+                    else -> mark.replace("→", "改为").replace("⇄", "调换为")
+                }
+                val name = if (note.isEmpty()) candidates[i] else "${candidates[i]}，$note"
+                out += Readable(name, r) { listener?.onCandidate(if (next) -1 - i else i) }
             }
         }
         for ((id, r) in hits.all()) said(id)?.let { out += Readable(it, r) { tap(id) } }
@@ -301,25 +364,45 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
     private var pressedGreet: String? = null
 
+    private fun resetRow() {
+        handler.removeCallbacks(requestPage)
+        moreAskedAt = -1
+        scroller.forceFinished(true)
+        scrollX0 = 0f
+        candCount = 0
+        contentW = 0f
+        preeditRect.setEmpty()
+        clippedLabel = null
+        hits.clear()
+        rowReaderDirty = true
+    }
+
     /** Updates the candidates. Only the first switch into this mode fades; later updates are instant. */
     fun showCandidates(pre: String, cands: List<String>, annotations: List<String> = emptyList(), caretIndex: Int = -1) {
         dismissUndo()
         val entering = mode != Mode.CANDIDATES
-        // more of the same menu (fetched as the row was scrolled): the row stays where it is
-        val more = !entering && pre == preedit && cands.size > candidates.size && cands.subList(0, candidates.size) == candidates
-        if (!more && (entering || pre != preedit || cands != candidates)) cancelCandidateTouch()
-        preedit = pre; candidates = cands; notes = annotations; caret = caretIndex
+        // A service refresh, including an exhausted next page, must not rewind the strip or
+        // ask for the same page again. A changed annotation can move a word under the finger.
+        val sameRow = !entering && pre == preedit && cands.size >= candidates.size &&
+            candidates.indices.all { cands[it] == candidates[it] && annotations.getOrNull(it).orEmpty() == notes.getOrNull(it).orEmpty() }
+        if (!sameRow) {
+            cancelCandidateTouch()
+            resetRow()
+        }
+        if (caretIndex != caret) preeditRect.setEmpty()
+        preedit = pre; candidates = cands; notes = annotations; caret = caretIndex; predictionLabel = ""
         if (entering) { fade.set(0f); fade.animateTo(1f, dur(120), Motion.ENTER) }
-        if (!more) { scrollX0 = 0f; scroller.forceFinished(true); moreAskedAt = -1 }
         mode = Mode.CANDIDATES
         invalidate()
-        readerChanged()
+        rowReaderDirty = true
     }
 
     fun showPredictions(words: List<String>, label: String = "", marks: List<String> = emptyList()) {
-        if (words != candidates) cancelCandidateTouch()
+        if (mode != Mode.PREDICTIONS || words != candidates || marks != notes || label != predictionLabel) {
+            cancelCandidateTouch()
+            resetRow()
+        }
         preedit = ""; candidates = words; notes = marks; predictionLabel = label
-        scrollX0 = 0f; scroller.forceFinished(true)
         switchTo(Mode.PREDICTIONS)
     }
 
@@ -396,6 +479,10 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     override fun onDetachedFromWindow() {
+        cancelCandidateTouch()
+        moreAskedAt = -1
+        scroller.forceFinished(true)
+        vt?.recycle(); vt = null
         super.onDetachedFromWindow()
         dismissUndo()
         handler.removeCallbacksAndMessages(null)
@@ -425,14 +512,19 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 drawText(c, android.text.TextUtils.ellipsize(message, ellipsizer, width - dp(32f), android.text.TextUtils.TruncateAt.END), width / 2f, lineCy, tp)
                 tp.typeface = Ui.regular
                 if (messageTap) hits.add("message", 0f, 0f, width.toFloat(), height.toFloat())
-                if (messageBusy) { drawBusy(c, a); again = true }
+                if (messageBusy) {
+                    val animate = Motion.on(prefs)
+                    drawBusy(c, a, animate)
+                    // This slow status cue should not hold an adaptive display at peak refresh.
+                    if (animate && !again) invalidateIn(32)
+                }
             }
         }
         if (again) postInvalidateOnAnimation()
     }
 
     /** An indeterminate line under a status that is still in progress: a short segment gliding across. */
-    private fun drawBusy(c: Canvas, a: Float) {
+    private fun drawBusy(c: Canvas, a: Float, animate: Boolean) {
         val track = dp(120f)
         val y = lineCy + dp(13f)
         val left = (width - track) / 2
@@ -440,7 +532,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         c.drawRoundRect(left, y - dp(1f), left + track, y + dp(1f), dp(1f), dp(1f), bg)
         // one sweep every 1.4 s, eased at both ends
         val t = ((Motion.now() - busySince) % 1400L) / 1400f
-        val p = Motion.MOVE.getInterpolation(if (t < 0.5f) t * 2 else 2 - t * 2)
+        val p = if (animate) Motion.MOVE.getInterpolation(if (t < 0.5f) t * 2 else 2 - t * 2) else 0.5f
         val seg = track * 0.32f
         val x = left + (track - seg) * p
         bg.color = Colors.fade(theme.accent, a)
@@ -521,89 +613,108 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private var pressedTool: Tool? = null
 
     /** A mark on a word (AI, 云, a correction), as against a rare character's reading. */
-    private fun isBadge(note: String) = note == "AI" || note == "云" || note.contains('→') || note.contains('⇄') ||
+    private fun isBadge(note: String) = note == "AI" || note == "云" || note == "原" || note == "换" ||
+        note.contains('→') || note.contains('⇄') ||
         note.startsWith("多") || note.startsWith("漏")
+
+    // At very large system font scales keep both lines inside the fixed-height bar.
+    private val preeditSize get() = minOf(sp(Ui.SMALL), dp(14f))
+
+    /** The header stays still during a fling. Shape and clip it only when its layout changes. */
+    private fun drawHeader(c: Canvas, a: Float, composing: Boolean) {
+        if (preedit.isEmpty() && predictionLabel.isEmpty()) return
+        val size = preeditSize
+        if (headerSize != size || measuredFace !== Ui.regular) {
+            preeditRect.setEmpty()
+            clippedLabel = null
+            headerSize = size
+        }
+        tp.textAlign = Paint.Align.LEFT; tp.textSize = size; tp.typeface = Ui.regular
+        tp.color = Colors.fade(if (composing) theme.inkSoft else theme.accent, a)
+        val x0 = dp(12f)
+        val room = (rowRight - 2 * x0).coerceAtLeast(0f)
+        if (!composing) {
+            val label = clippedLabel ?: run {
+                ellipsizer.set(tp)
+                android.text.TextUtils.ellipsize(predictionLabel, ellipsizer, room, android.text.TextUtils.TruncateAt.END)
+                    .toString().also { clippedLabel = it }
+            }
+            c.drawText(label, x0, dp(14f), tp)
+            return
+        }
+        if (preeditRect.isEmpty) {
+            val full = tp.measureText(preedit)
+            val cursor = if (caret >= 0) preeditAdvance(caret) else full
+            // While editing a long line leave context on both sides of the caret.
+            preeditLeft = x0 - (cursor - room / 2f).coerceIn(0f, (full - room).coerceAtLeast(0f))
+            preeditCursor = preeditLeft + cursor
+            preeditRect.set(0f, 0f, minOf(rowRight, full + x0 * 2), dp(18f))
+        }
+        c.save(); c.clipRect(0f, 0f, rowRight, dp(18f))
+        c.drawText(preedit, preeditLeft, dp(14f), tp)
+        if (caret in 0 until preedit.length) {
+            bg.color = Colors.fade(theme.accent, a)
+            c.drawRect(preeditCursor - dp(0.8f), dp(3.5f), preeditCursor + dp(0.8f), dp(16f), bg)
+        }
+        c.restore()
+    }
 
     private fun drawCandidates(c: Canvas, a: Float) {
         val endW = dp(END_DP)
         val composing = mode == Mode.CANDIDATES
-        preeditRect.setEmpty()
-        if (composing && preedit.isNotEmpty()) {
-            tp.textAlign = Paint.Align.LEFT
-            tp.textSize = sp(Ui.SMALL); tp.typeface = Ui.regular
-            // what is being typed is read while typing: inkSoft, not the faint hint grey
-            tp.color = theme.inkSoft
-            tp.alpha = (255 * a).toInt()
-            val x0 = dp(12f)
-            val right = width - endW
-            val room = (right - 2 * x0).coerceAtLeast(0f)
-            val full = tp.measureText(preedit)
-            val cursorX = if (caret >= 0) preeditAdvance(caret) else full
-            preeditLeft = x0 - (cursorX - room).coerceIn(0f, (full - room).coerceAtLeast(0f))
-            c.save(); c.clipRect(0f, 0f, right, dp(18f))
-            c.drawText(preedit, preeditLeft, dp(14f), tp)
-            preeditRect.set(0f, 0f, minOf(right, full + x0 * 2), dp(18f))
-            if (caret in 0 until preedit.length) {
-                // the pinyin is being edited: show where letters will go
-                val cx = preeditLeft + cursorX
-                bg.color = theme.accent
-                c.drawRect(cx - dp(0.8f), dp(3.5f), cx + dp(0.8f), dp(16f), bg)
-            }
-            c.restore()
-        }
-        if (!composing && predictionLabel.isNotEmpty()) {
-            // 按原拼音 / 查找: on the pinyin line, where what was typed always shows
-            tp.textAlign = Paint.Align.LEFT; tp.textSize = sp(Ui.SMALL); tp.color = theme.accent; tp.alpha = (255 * a).toInt()
-            ellipsizer.set(tp)
-            c.drawText(android.text.TextUtils.ellipsize(predictionLabel, ellipsizer, width - endW - dp(24f), android.text.TextUtils.TruncateAt.END).toString(), dp(12f), dp(14f), tp)
-        }
-        c.save()
-        c.clipRect(0f, 0f, width - endW, height.toFloat())
-        candCount = 0
-        var x = dp(4f) - scrollX0
+        drawHeader(c, a, composing)
         // one line for the pinyin is always kept, so the words sit at the same height whether they
         // are candidates, predictions, or follow a deletion
         val top = dp(if (composing) 18f else 16f)
-        val bottom = height - dp(3f)
-        tp.textAlign = Paint.Align.LEFT
-        val size = sp(Ui.CANDIDATE * prefs.candidateScale)
-        val noteSize = sp(Ui.HINT)
+        val size = minOf(sp(Ui.CANDIDATE * prefs.candidateScale), dp(27f))
+        val noteSize = minOf(sp(Ui.HINT), dp(14f))
         val r = dp(prefs.keyRadiusDp)
-        val face = Ui.regular
-        measureCandidates(size, noteSize, face)
-        for (i in candidates.indices) {
-            val s = candidates[i]
-            val note = notes.getOrNull(i).orEmpty()
-            val tw = candTw[i]
-            val nw = candNw[i]
-            // marks (AI, 云, a correction like i→u or 多i) sit small at the word's upper right, clear of
-            // the pinyin line; a rare character's reading sits above it and adds width only if longer
-            val badge = note.isNotEmpty() && isBadge(note)
-            val cw = (if (badge) tw + dp(2.5f) + nw else max(tw, nw)) + dp(24f)
-            val rect = candRect(candCount++).apply { set(x + scrollX0, top, x + scrollX0 + cw, bottom) }
-            if (x + cw > 0 && x < width) {
-                val cr = tmp.apply { set(rect); offset(-scrollX0, 0f) }
-                if (i == pressedCand) { bg.color = theme.soft; c.drawRoundRect(cr, r, r, bg) }
-                tp.textSize = size; tp.typeface = face
-                tp.color = if (i == 0 && composing) theme.accent else theme.ink
-                tp.alpha = (255 * a).toInt()
-                val wx = x + dp(12f) + if (badge) 0f else (cw - dp(24f) - tw) / 2
-                drawText(c, s, wx, lineCy, tp)
-                if (note.isNotEmpty()) {
-                    tp.textSize = noteSize; tp.typeface = Ui.regular
-                    tp.color = if (badge) theme.accent else theme.hint
-                    tp.alpha = (255 * a).toInt()
-                    if (badge) c.drawText(note, wx + tw + dp(2.5f), lineCy - size * 0.18f, tp)
-                    else c.drawText(note, x + dp(12f) + (cw - dp(24f) - nw) / 2, lineCy - size * 0.5f - dp(1.5f), tp)
-                }
+        measureCandidates(size, noteSize)
+        c.save()
+        c.clipRect(0f, top, rowRight, height.toFloat())
+        c.translate(-scrollX0, 0f)
+        val stop = scrollX0 + rowRight
+        for (i in firstAfter(scrollX0) until candCount) {
+            val cell = cells[i]
+            val rect = cell.bounds
+            if (rect.left >= stop) break
+            // Space commits this word. Keep the accent visible even with a custom low-contrast font.
+            val first = i == 0 && composing
+            if (first || i == pressedCand) {
+                bg.color = Colors.fade(if (i == pressedCand) theme.softPressed else theme.accentSoft, a)
+                c.drawRoundRect(rect.left + dp(2f), rect.top, rect.right - dp(2f), rect.bottom, r, r, bg)
             }
-            x += cw
+            val note = notes.getOrNull(i).orEmpty()
+            // Put a long phrase's source at the leading edge, not a screenful away.
+            val leading = cell.badge && rect.width() + dp(8f) > rowRight
+            val wordX = when {
+                note.isEmpty() -> rect.centerX()
+                leading -> rect.left + dp(24f) + cell.noteWidth
+                else -> rect.left + dp(12f)
+            }
+            tp.textSize = size
+            tp.textAlign = if (note.isEmpty()) Paint.Align.CENTER else Paint.Align.LEFT
+            tp.color = Colors.fade(if (first) theme.accent else theme.ink, a)
+            drawText(c, candidates[i], wordX, lineCy, tp)
+            if (note.isNotEmpty()) {
+                // Readings sit beside the word, never on top of the pinyin. Source/correction
+                // marks have a tinted label so a correction cannot be mistaken for more input.
+                val right = if (leading) wordX - dp(4f) else rect.right - dp(12f)
+                val x = right - cell.noteWidth - if (cell.badge) dp(4f) else 0f
+                if (cell.badge && !first) {
+                    val h = noteSize / 2 + dp(3f)
+                    bg.color = Colors.fade(theme.accentSoft, a)
+                    c.drawRoundRect(x - dp(4f), lineCy - h, right, lineCy + h, dp(4f), dp(4f), bg)
+                }
+                tp.textSize = noteSize
+                tp.color = Colors.fade(if (cell.badge) theme.accent else theme.inkSoft, a)
+                drawText(c, note, x, lineCy, tp)
+            }
         }
-        contentW = x + scrollX0
         // within a screen of the end: ask for more, once for each length of the list
-        if (composing && candidates.size != moreAskedAt && scrollX0 > contentW - 2 * width) {
+        if (composing && candCount > 0 && candCount != moreAskedAt && scrollX0 > contentW - 2 * rowRight) {
             moreAskedAt = candidates.size
-            post { listener?.onMoreCandidates() }
+            handler.post(requestPage)
         }
         tp.typeface = Ui.regular
         c.restore()
@@ -620,12 +731,23 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
             drawFade(c, sh, clipR - fw, top, clipR, height.toFloat())
         }
         val ex = width - endW / 2
+        val action = if (composing) "expand" else "dismiss"
+        if (pressedTarget == action) {
+            bg.color = Colors.fade(theme.softPressed, a)
+            c.drawCircle(ex, lineCy, dp(16f), bg)
+        }
         ip.color = Colors.fade(theme.inkSoft, a)
         if (composing) Icons.draw(c, if (expanded) "expand" else "collapse", ex, lineCy, dp(20f), ip)
         else Icons.draw(c, "close", ex, lineCy, dp(18f), ip)
         bg.color = Colors.fade(theme.divider, a)
         c.drawRect(width - endW, lineCy - dp(11f), width - endW + dp(1f), lineCy + dp(11f), bg)
-        hits.add(if (composing) "expand" else "dismiss", width - endW, 0f, width.toFloat(), height.toFloat())
+        hits.add(action, rowRight, 0f, width.toFloat(), height.toFloat())
+        // Publish the new targets after layout. During a fling wait for the words to settle.
+        if (!dragging && scroller.isFinished && (rowReaderDirty || spokenScroll != scrollX0)) {
+            rowReaderDirty = false
+            spokenScroll = scrollX0
+            readerChanged()
+        }
     }
 
     private fun drawQuery(c: Canvas, a: Float) {
@@ -672,19 +794,19 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     private var pressedQuery = false
+    private var rowReaderDirty = false
+    private var spokenScroll = 0f
     /** How many candidates there were when more were last asked for. */
     private var moreAskedAt = -1
+    private val requestPage = Runnable {
+        if (mode == Mode.CANDIDATES && moreAskedAt == candidates.size) listener?.onMoreCandidates()
+    }
 
     private var edgeL: LinearGradient? = null
     private var edgeR: LinearGradient? = null
     private var edgeAt = 0f
 
     override fun onThemeChanged() { edgeL = null; edgeR = null }
-
-    private fun candRect(i: Int): RectF {
-        while (candRects.size <= i) candRects += RectF()
-        return candRects[i]
-    }
 
     private val tmp = RectF()
 
@@ -897,6 +1019,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private var downY = 0f
     private var vDrag = false
     private var lastX = 0f
+    private var rowGesture = false
     private var dragging = false
     private var pressedCand = -1
     private var menuOpen = false
@@ -922,14 +1045,19 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val opts = listener?.candidateOptions(if (mode == Mode.PREDICTIONS) -1 - i else i).orEmpty()
         if (opts.isEmpty()) return@Runnable
         locateIn(overlay)
-        val r = RectF(candRects[i]).apply { offset(-scrollX0 + layerOffset[0], layerOffset[1]) }
+        val r = RectF(cells[i].bounds).apply {
+            offset(-scrollX0, 0f)
+            intersect(0f, 0f, rowRight, height.toFloat())
+            offset(layerOffset[0], layerOffset[1])
+        }
         overlay?.showOptions(RectF(r.left, r.bottom + r.height(), r.right, r.bottom + r.height() * 2), r.height(), opts,
             downX + layerOffset[0], fingerY = downY + layerOffset[1], selectFirst = false)
         menuOpen = true
         listener?.onFeedback(Feel.POPUP)
     }
 
-    private val scrollMax get() = max(0f, contentW - width + dp(48f))
+    private val rowRight get() = (width - dp(END_DP)).coerceAtLeast(0f)
+    private val scrollMax get() = max(0f, contentW - rowRight)
 
     /** Rubber band: past either end the row follows the finger with growing resistance. */
     private fun rubber(over: Float): Float {
@@ -945,6 +1073,8 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         pressedCand = -1
         pressedTarget = null
         pressedPreedit = false
+        rowGesture = false
+        dragging = false
         handler.removeCallbacks(longRunnable)
         if (menuOpen) overlay?.hideOptions()
         menuOpen = false
@@ -952,8 +1082,9 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     private fun candidateAt(x: Float, y: Float): Int {
-        for (i in 0 until candCount) if (candRects[i].contains(x + scrollX0, y)) return i
-        return -1
+        if (x < 0f || x >= rowRight) return -1
+        val i = firstAfter(x + scrollX0)
+        return if (i < candCount && cells[i].bounds.contains(x + scrollX0, y)) i else -1
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -963,7 +1094,11 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val list = mode == Mode.CANDIDATES || mode == Mode.PREDICTIONS
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                rowGesture = list && e.x >= 0f && e.x < rowRight && e.y >= dp(if (mode == Mode.CANDIDATES) 18f else 16f)
+                // A tap on moving words stops them. Committing needs a deliberate second tap.
+                val braking = rowGesture && !scroller.isFinished
                 scroller.forceFinished(true)
+                if (list) scrollX0 = scrollX0.coerceIn(0f, scrollMax)
                 pressedTarget = null
                 pressedPreedit = false
                 downY = e.y; vDrag = false
@@ -975,8 +1110,8 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 }
                 downX = e.x; lastX = e.x; dragging = false; menuOpen = false
                 rawScroll = scrollX0
-                pressedCand = if (list && e.x < width - dp(END_DP) && !preeditRect.contains(e.x, e.y)) candidateAt(e.x, e.y) else -1
-                if (pressedCand >= 0 && (mode == Mode.CANDIDATES || mode == Mode.PREDICTIONS)) handler.postDelayed(longRunnable, LongPress.delay(450))
+                pressedCand = if (rowGesture && !braking) candidateAt(e.x, e.y) else -1
+                if (pressedCand >= 0) handler.postDelayed(longRunnable, LongPress.delay(450))
                 val hit = hits.at(e.x, e.y)
                 pressedTarget = hit
                 pressedPreedit = mode == Mode.CANDIDATES && preeditRect.contains(e.x, e.y)
@@ -987,7 +1122,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 pressedClip = hit == "clip"
                 pressedDone = hit == "done"
                 pressedQuery = hit == "query"
-                if (pressedCand >= 0 || hit != null || preeditRect.contains(e.x, e.y)) listener?.onFeedback(Feel.PRESS)
+                if (pressedCand >= 0 || hit != null || pressedPreedit) listener?.onFeedback(Feel.PRESS)
                 invalidate()
             }
             MotionEvent.ACTION_MOVE -> {
@@ -1000,8 +1135,8 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 // the toolbar, or the candidates over the opened grid, drag a resizable panel taller
                 val grabs = mode == Mode.TOOLBAR || (mode == Mode.CANDIDATES && expanded && !dragging && !menuOpen)
                 if (onVerticalDrag != null && grabs && !vDrag && abs(e.y - downY) > slop && abs(e.y - downY) > abs(e.x - downX)) {
-                    vDrag = true; pressedTool = null; pressedCand = -1; handler.removeCallbacks(longRunnable); invalidate()
-                    onVerticalDrag?.invoke(0, e.rawY, 0f)
+                    vDrag = true; pressedTool = null; cancelCandidateTouch(); invalidate()
+                    onVerticalDrag?.invoke(0, e.rawY - (e.y - downY), 0f)
                 }
                 if (vDrag) { onVerticalDrag?.invoke(1, e.rawY, 0f); return true }
                 if (menuOpen) {
@@ -1009,8 +1144,14 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                     overlay?.moveSelection(e.x + layerOffset[0], e.y + layerOffset[1])
                     return true
                 }
-                if (!dragging && abs(e.x - downX) > slop && list) {
-                    dragging = true; pressedCand = -1; handler.removeCallbacks(longRunnable)
+                if (list && !dragging && (abs(e.x - downX) > slop || abs(e.y - downY) > slop)) {
+                    // A slide on the fixed pinyin line or expand button must not scroll the
+                    // words. A vertical escape cancels a tap and its pending long press.
+                    dragging = rowGesture && scrollMax > 0f && abs(e.x - downX) > abs(e.y - downY)
+                    rowGesture = false
+                    pressedTarget = null; pressedPreedit = false; pressedCand = -1
+                    handler.removeCallbacks(longRunnable)
+                    invalidate()
                 }
                 if (dragging) {
                     rawScroll -= e.x - lastX
@@ -1053,7 +1194,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                         postInvalidateOnAnimation()
                     }
                     pressedPreedit && preeditRect.contains(e.x, e.y) && mode == Mode.CANDIDATES && abs(e.x - downX) < slop -> {
-                        tp.textSize = sp(Ui.SMALL); tp.typeface = Ui.regular
+                        tp.textSize = preeditSize; tp.typeface = Ui.regular
                         val x = e.x - preeditLeft
                         listener?.onPreeditTap(preeditIndexAt(x))
                     }
@@ -1065,6 +1206,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                     }
                     else -> pressedTarget?.takeIf { it == hits.at(e.x, e.y) }?.let { tap(it) }
                 }
+                dragging = false; rowGesture = false
                 pressedCand = -1; pressedTarget = null; pressedPreedit = false
                 pressedTool = null; pressedClip = false; pressedDone = false; pressedQuery = false
                 vt?.recycle(); vt = null
@@ -1072,10 +1214,11 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
             }
             MotionEvent.ACTION_CANCEL -> {
                 editSelecting = false
+                if (vDrag) { onVerticalDrag?.invoke(2, e.rawY, 0f); vDrag = false }
                 handler.removeCallbacks(longRunnable)
                 handler.removeCallbacks(patRunnable); patted = false
-                cancelCandidateTouch()
                 if (dragging) { scroller.springBack(scrollX0.toInt(), 0, 0, scrollMax.toInt(), 0, 0); postInvalidateOnAnimation() }
+                cancelCandidateTouch()
                 pressedCand = -1; pressedTool = null; pressedClip = false; pressedDone = false; pressedQuery = false
                 vt?.recycle(); vt = null; invalidate()
             }

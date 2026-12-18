@@ -9,8 +9,48 @@ internal class RescueIndex(bytes: ByteBuffer) {
     private val data = bytes.asReadOnlyBuffer().order(ByteOrder.LITTLE_ENDIAN)
     private val pool = RECORDS + data.getInt(RECORDS - 4) * STRIDE
 
+    // Three 4 KiB tables built during background preload. A letter in a dictionary key
+    // must fit all three windows: ab_, _cd and b_c. Zero pads either end of a word.
+    // Learn the masks from the actual index so custom syllables survive the filter.
+    private val afterPair = IntArray(1024)
+    private val beforePair = IntArray(1024)
+    private val between = IntArray(1024)
+
     init {
         require(data.getInt(0) == 0x32524b4b && pool in RECORDS..data.limit())
+        // Only expand distinct triples into the masks. The 32 KiB scratch table is
+        // discarded after preload, and long common suffixes just repeat cheap stores.
+        val seen = BooleanArray(1 shl 15)
+        for (at in RECORDS until pool step STRIDE) {
+            var code = data.getLong(at)
+            // Pad the last two positions with zero. Leading zeros are implicit.
+            seen[(code.toInt() and 31) shl 10] = true
+            seen[(code.toInt() and 1023) shl 5] = true
+            while (code != 0L) {
+                seen[code.toInt() and 32767] = true
+                code = code ushr 5
+            }
+        }
+        for (triple in seen.indices) {
+            if (!seen[triple]) continue
+            val x = triple ushr 10
+            val y = (triple ushr 5) and 31
+            val z = triple and 31
+            val xy = triple ushr 5
+            val yz = triple and 1023
+            val xz = (x shl 5) or z
+            if (z != 0) afterPair[xy] = afterPair[xy] or (1 shl z)
+            if (x != 0) beforePair[yz] = beforePair[yz] or (1 shl x)
+            if (y != 0) between[xz] = between[xz] or (1 shl y)
+        }
+    }
+
+    private fun possible(hi: Long, lo: Long, shift: Int): Int {
+        val left = hi.toInt() and 1023
+        // lo contains exactly 'shift' low bits. Align its first two letters, padding on the right.
+        val right = ((lo shl 10) ushr shift).toInt()
+        val middle = ((left and 31) shl 5) or (right ushr 5)
+        return afterPair[left] and beforePair[right] and between[middle]
     }
 
     data class Match(val word: String, val syllables: List<String>) {
@@ -53,8 +93,12 @@ internal class RescueIndex(bytes: ByteBuffer) {
             val base = (hi shl (shift + 5)) or lo
             val current = (input[i] - 'a' + 1).toLong()
             val alternate = edges?.getOrNull(i)
+            val allowed = possible(hi, lo, shift)
             for (c in NEXT[input[i] - 'a']) {
-                consider(base or ((c - 'a' + 1).toLong() shl shift), c == alternate)
+                val letter = c - 'a' + 1
+                if (allowed and (1 shl letter) != 0) {
+                    consider(base or (letter.toLong() shl shift), c == alternate)
+                }
             }
             if (i > 0) {
                 val previous = hi and 31L
@@ -70,7 +114,26 @@ internal class RescueIndex(bytes: ByteBuffer) {
                 val shift = 5 * i
                 val lo = key and ((1L shl shift) - 1)
                 val base = ((key xor lo) shl 5) or lo
-                for (letter in 1L..26L) consider(base or (letter shl shift))
+                var allowed = possible(key ushr shift, lo, shift)
+                // Inserting the same letter on either side of it gives the same key.
+                if (i > 0) allowed = allowed and (1 shl (input[input.length - i] - 'a' + 1)).inv()
+                while (allowed != 0) {
+                    val letter = allowed.countTrailingZeroBits()
+                    consider(base or (letter.toLong() shl shift))
+                    allowed = allowed and (allowed - 1)
+                }
+            }
+        }
+        // A stray neighbouring tap can land between intended letters. Only try this if
+        // the usual repairs failed. Keep the first and last initials of mixed input intact.
+        if (best < 0 && input.length >= 5) {
+            for (i in 1 until input.lastIndex) {
+                val c = input[i]
+                if (c == input[i - 1] || c == input[i + 1]) continue
+                if (!neighbours(c, input[i - 1]) && !neighbours(c, input[i + 1])) continue
+                val shift = 5 * (input.lastIndex - i)
+                val lo = key and ((1L shl shift) - 1)
+                consider(((key ushr (shift + 5)) shl shift) or lo)
             }
         }
         if (best < 0) return null

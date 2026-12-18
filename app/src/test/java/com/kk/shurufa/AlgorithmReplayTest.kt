@@ -54,15 +54,23 @@ class AlgorithmReplayTest {
             var old = 0
             var hits = 0
             var losses = 0
+            var extraTaps = 0
             for ((_, _, raw, word, original) in samples) {
                 val words = if (original == "-") emptyList() else original.split('|')
                 val shown = menu.arrange(gen++, raw, raw, words to emptyList(), true, false).first
                 assertEquals(raw, words.take(2), shown.take(words.take(2).size))
+                for (i in 0 until minOf(3, shown.size)) {
+                    val added = menu.corrected(i, raw) ?: continue
+                    if (removedExtra(raw, added.spelling)) extraTaps++
+                }
                 if (word in words) old++
                 if (word in shown.take(3)) hits++ else if (word in words) losses++
             }
-            println("$group n=" + samples.size + " top3 $old -> $hits lost $losses")
+            println("$group n=" + samples.size + " top3 $old -> $hits lost $losses extraTaps=$extraTaps")
             assertEquals(group, 0, losses)
+            // None of these rows are extra taps. Guard against spurious insertions even
+            // when the expected word would still have been in the first two positions.
+            assertEquals(group, 0, extraTaps)
             if (group == "slip") {
                 assertEquals(2240, samples.size)
                 assertTrue(hits >= 1750)

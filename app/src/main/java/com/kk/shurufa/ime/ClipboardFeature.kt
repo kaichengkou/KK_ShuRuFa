@@ -50,22 +50,33 @@ class ClipboardFeature(private val host: Host) {
     fun unregister() { manager.removePrimaryClipChangedListener(listener); dismissChip() }
 
     private fun onCopied() {
+        val currentCopy = ++copy
+        // A cleared or sensitive clipboard must not leave the previous paste
+        // action on screen. In private mode do not even read the clipboard.
+        if (pending != null) { dismissChip(); host.syncBar() }
+        if (prefs.incognito) return
         val clip = manager.primaryClip ?: return
         val copiedAt = SystemClock.elapsedRealtime()
         // a password manager marks what it copies as sensitive on any Android version, not only 13+
         // where the mark got its constant (fcitx5 reads it the same way)
         if (clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true) return
+        if (clip.itemCount == 0) return
         val item = clip.getItemAt(0) ?: return
-        val currentCopy = ++copy
         val uri = item.uri
         if (uri != null && clip.description.hasMimeType("image/*")) {
             // our own picture put back on the clipboard for the app's paste: already in the list
             if (uri.authority == images.authority) return
             val mime = (0 until clip.description.mimeTypeCount).map { clip.description.getMimeType(it) }.firstOrNull { it.startsWith("image/") } ?: "image/png"
-            Background.load({ images.save(uri, mime) }) { entry -> if (entry != null) added(entry, copiedAt, currentCopy) }
+            Background.load({ if (prefs.incognito) null else images.save(uri, mime, pending = true) }) { entry ->
+                if (entry != null) {
+                    if (!prefs.incognito) added(entry, copiedAt, currentCopy)
+                    images.finished(entry)
+                    if (prefs.incognito) pruneImages()
+                }
+            }
             return
         }
-        val text = item.coerceToText(ctx)?.toString() ?: return
+        val text = (item.text ?: uri?.toString())?.toString() ?: return
         if (text.isBlank()) return
         added(text, copiedAt, currentCopy)
     }
@@ -73,11 +84,13 @@ class ClipboardFeature(private val host: Host) {
     private fun added(text: String, copiedAt: Long, currentCopy: Int) {
         // 临时模式: what is copied is not kept
         if (prefs.incognito) return
-        clips.add(text)
-        images.prune(clips.entries().map { it.text })
+        val match = ClipHistory.classify(text)
+        if (match?.kind != ClipKind.CODE || !prefs.clipPrivateCodes) {
+            if (clips.add(text)) pruneImages()
+            if (built && host.panel == Panel.CLIPBOARD) refresh()
+        }
         val left = copiedAt + PREVIEW_MS - SystemClock.elapsedRealtime()
         if (prefs.clipSuggest && copy == currentCopy && left > 0) {
-            val match = ClipHistory.classify(text)
             val paste = if (match?.kind == ClipKind.CODE) match.value else text
             pending = Preview(paste, match?.kind?.title.orEmpty(), match?.kind == ClipKind.IMAGE, copiedAt + PREVIEW_MS, currentCopy)
             appearances = 0
@@ -85,12 +98,17 @@ class ClipboardFeature(private val host: Host) {
             handler.removeCallbacks(expire)
             handler.postDelayed(expire, left)
         }
-        if (built && host.panel == Panel.CLIPBOARD) refresh()
         host.syncBar()
     }
 
     /** Copied pictures, kept as files beside the history, with small thumbnails for the panel. */
     private val images = ClipImages(ctx)
+
+    private fun pruneImages() {
+        val keep = clips.entries().map { it.text }
+        thumbs.keys.retainAll(keep.toSet())
+        images.prune(keep)
+    }
 
     /** A repaint does not spend an appearance; leaving and coming back to the chip does. */
     fun hasPreview(): Boolean = prefs.clipSuggest && pending?.let {
@@ -161,7 +179,7 @@ class ClipboardFeature(private val host: Host) {
                 listOf(Output("取消", "§cancel"), Output(if (e.pinned) "取消收藏" else "收藏", "§pin"), Output("删除", "§del"))
             }.orEmpty() }
             onLongOption = { i, o -> recent.getOrNull(i)?.let { option(it, o.text) } }
-            onClear = { clips.clearUnpinned(); images.prune(clips.entries().map { it.text }); host.haptics.play(HapticEvent.GESTURE); refresh() }
+            onClear = { clips.clearUnpinned(); pruneImages(); host.haptics.play(HapticEvent.GESTURE); refresh() }
         }
         favs = GridPanel(ctx, prefs).apply {
             theme = host.kbTheme; overlay = host.overlay
@@ -252,6 +270,7 @@ class ClipboardFeature(private val host: Host) {
         thumbs[text] = null
         val (file, _) = ClipImages.parse(text) ?: return null
         Background.load({ images.thumbnail(file, (120 * ctx.resources.displayMetrics.density).toInt()) }) { b ->
+            if (text !in thumbs) return@load
             thumbs[text] = b
             if (b != null && built) refresh(keep = true)
         }
@@ -261,8 +280,8 @@ class ClipboardFeature(private val host: Host) {
     private fun option(e: ClipHistory.Entry, op: String) {
         when (op) {
             "§pin" -> clips.togglePin(e.text)
-            "§del" -> { clips.remove(e.text); images.prune(clips.entries().map { it.text }) }
-            "§clear" -> { clips.clearUnpinned(); images.prune(clips.entries().map { it.text }) }
+            "§del" -> { clips.remove(e.text); pruneImages() }
+            "§clear" -> { clips.clearUnpinned(); pruneImages() }
             "§top" -> clips.moveToFront(e.text)
             else -> return
         }
@@ -308,19 +327,30 @@ class ClipHistory(private val file: File, private val keep: () -> Int) {
                     out.append(if (entry.pinned) '1' else '0').append(entry.text)
                 }
             }
-            if (!tmp.renameTo(file)) { file.delete(); tmp.renameTo(file) }
+            tmp.replaceSnapshot(file)
         }
     }
 
-    fun add(text0: String) {
-        if (text0.isBlank()) return
+    /** True when eviction may have orphaned a picture. */
+    fun add(text0: String): Boolean {
+        if (text0.isBlank()) return false
         // a whole article copied is kept to its first part: the history is written out on every copy
-        val text = if (text0.length > MAX_CHARS) text0.substring(0, text0.offsetByCodePoints(0, text0.codePointCount(0, MAX_CHARS))) else text0
+        val text = text0.take(if (text0.length > MAX_CHARS && text0[MAX_CHARS - 1].isHighSurrogate()) MAX_CHARS - 1 else MAX_CHARS)
+            .replace('\u0002', ' ')
+        val limit = keep().coerceAtLeast(0)
+        if (list.firstOrNull()?.text == text && list.count { !it.pinned } <= limit) return false
         val pinned = list.firstOrNull { it.text == text }?.pinned ?: false
         list.removeAll { it.text == text }
         list.add(0, Entry(text, pinned))
-        while (list.count { !it.pinned } > keep()) list.remove(list.last { !it.pinned })
+        var imageRemoved = false
+        var recent = 0
+        list.removeAll {
+            val remove = !it.pinned && ++recent > limit
+            if (remove && ClipImages.isImage(it.text)) imageRemoved = true
+            remove
+        }
         save()
+        return imageRemoved
     }
 
     fun togglePin(text: String) {
@@ -347,8 +377,9 @@ class ClipHistory(private val file: File, private val keep: () -> Int) {
 
         private val LINK = Regex("(https?://|www\\.)[^\\s，。、；！？）)】」”\"'<>]+")
         private val MAIL = Regex("(?<![\\w.+-])[\\w.+-]+@[\\w-]+(\\.[\\w-]+)+")
-        private val DIGITS = Regex("(?<![\\d.])\\d{4,8}(?![\\d.])")
-        private val CODE_WORDS = Regex("验证码|校验码|动态码|确认码|驗證碼|激活码|code|otp|pin", RegexOption.IGNORE_CASE)
+        private val DIGITS = Regex("""(?<!\d)(?<!\d\.)\d{4,8}(?!\d|\.\d)""")
+        private val CODE_WORDS = Regex(
+            """验证码|校验码|动态码|确认码|驗證碼|激活码|(?<!\p{L})(?:code|otp|pin|код|пароль)(?!\p{L})""", RegexOption.IGNORE_CASE)
         private val MOBILE = Regex("(?<!\\d)(\\+?86[-\\s]?)?1[3-9]\\d[-\\s]?\\d{4}[-\\s]?\\d{4}(?!\\d)")
         private val PHONE = Regex("^\\+?[\\d\\s()-]{7,18}$")
         private val LATEX = Regex("\\\\(frac|sqrt|sum|int|prod|lim|alpha|beta|gamma|theta|pi|cdot|times|leq|geq|neq|infty|left|right|mathbb|vec)\\b|[\\^_]\\{")
@@ -363,7 +394,13 @@ class ClipHistory(private val file: File, private val keep: () -> Int) {
             if (s.isEmpty()) return null
             // a code: the whole clip, or a 4–8 digit run in a message that says it is one
             if (s.length <= 8 && DIGITS.matches(s)) return Match(ClipKind.CODE, s)
-            if (s.length <= 300 && CODE_WORDS.containsMatchIn(s)) DIGITS.find(s)?.let { return Match(ClipKind.CODE, it.value) }
+            if (s.length <= 300) CODE_WORDS.find(s)?.let { marker ->
+                val code = DIGITS.findAll(s).minByOrNull {
+                    if (it.range.first > marker.range.last) it.range.first - marker.range.last
+                    else marker.range.first - it.range.last
+                }
+                if (code != null) return Match(ClipKind.CODE, code.value)
+            }
             LINK.find(s)?.let { return Match(ClipKind.LINK, it.value.trimEnd('.', ',')) }
             if ('@' in s) MAIL.find(s)?.let { return Match(ClipKind.MAIL, it.value) }
             MOBILE.find(s)?.let { return Match(ClipKind.NUMBER, it.value.filter { c -> c.isDigit() || c == '+' }) }
@@ -383,18 +420,45 @@ class ClipHistory(private val file: File, private val keep: () -> Int) {
 class ClipImages(private val ctx: Context) {
     private val dir = File(ctx.filesDir, "clips")
     val authority = ctx.packageName + ".clips"
+    // Imports and pruning run on Background's serial queue. Keep a file alive
+    // until the main thread has had a chance to attach it to the history.
+    private val importing = mutableMapOf<String, Int>()
+    fun finished(entry: String) {
+        val name = parse(entry)?.first ?: return
+        Background.run {
+            val n = importing[name] ?: return@run
+            if (n == 1) importing.remove(name) else importing[name] = n - 1
+        }
+    }
 
     /** Copies the picture at [uri] in; the history line for it, or null if it could not be read. */
-    fun save(uri: android.net.Uri, mime: String): String? = runCatching {
+    fun save(uri: android.net.Uri, mime: String, pending: Boolean = false): String? = runCatching {
         dir.mkdirs()
-        val ext = mime.substringAfter('/').substringBefore('+').ifEmpty { "png" }
-        val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
-        if (bytes.isEmpty() || bytes.size > MAX_BYTES) return null
-        // the same picture copied twice is one file
-        val name = java.security.MessageDigest.getInstance("SHA-1").digest(bytes).joinToString("") { "%02x".format(it) }.take(20) + "." + ext
-        val f = File(dir, name)
-        if (!f.exists()) f.writeBytes(bytes)
-        MARK + name + "|" + mime
+        val ext = mime.substringAfter('/').substringBefore('+').takeIf { EXT.matches(it) } ?: "png"
+        val tmp = File.createTempFile("clip-", ".part", dir)
+        try {
+            val hash = java.security.MessageDigest.getInstance("SHA-1")
+            ctx.contentResolver.openInputStream(uri)?.use { input ->
+                tmp.outputStream().use { out ->
+                    val buffer = ByteArray(32 * 1024)
+                    var total = 0
+                    while (true) {
+                        val n = input.read(buffer, 0, minOf(buffer.size, MAX_BYTES - total + 1))
+                        if (n < 0) break
+                        total += n
+                        if (total > MAX_BYTES || n == 0) return null
+                        hash.update(buffer, 0, n)
+                        out.write(buffer, 0, n)
+                    }
+                    if (total == 0) return null
+                }
+            } ?: return null
+            val name = hash.digest().joinToString("") { "%02x".format(it) }.take(20) + "." + ext
+            val f = File(dir, name)
+            if (!f.exists()) tmp.replaceSnapshot(f)
+            if (pending) importing[name] = (importing[name] ?: 0) + 1
+            MARK + name + "|" + mime
+        } finally { tmp.delete() }
     }.getOrNull()
 
     fun uri(name: String): android.net.Uri? {
@@ -409,19 +473,23 @@ class ClipImages(private val ctx: Context) {
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(f.path, o)
         var sample = 1
-        while (minOf(o.outWidth, o.outHeight) / (sample * 2) >= size) sample *= 2
+        if (o.outWidth <= 0 || o.outHeight <= 0 || size <= 0) return null
+        while (minOf(o.outWidth, o.outHeight) / (sample * 2) >= size ||
+            maxOf(o.outWidth, o.outHeight) / sample > MAX_SIDE) sample *= 2
         BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = sample })
     }.getOrNull()
 
     /** Deletes the files of pictures no longer in [entries]. */
     fun prune(entries: List<String>) {
         val keep = entries.mapNotNull { parse(it)?.first }.toSet()
-        Background.run { dir.listFiles()?.forEach { if (it.name !in keep) it.delete() } }
+        Background.run { dir.listFiles()?.forEach { if (it.name !in keep && it.name !in importing) it.delete() } }
     }
 
     companion object {
         private const val MARK = "\u0001img:"
         private const val MAX_BYTES = 20 * 1024 * 1024
+        private const val MAX_SIDE = 768
+        private val EXT = Regex("[a-zA-Z0-9_-]{1,16}")
 
         fun isImage(t: String) = t.startsWith(MARK)
 

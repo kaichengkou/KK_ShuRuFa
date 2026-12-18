@@ -1,0 +1,7 @@
+# Keep table lookups and generated asset hashes independent of core.autocrlf.
+app/src/main/assets/data/*.txt text eol=lf
+app/src/main/assets/**/*.json text eol=lf
+app/src/main/assets/layouts/*.yaml text eol=lf
+app/src/test/resources/typing/*.tsv text eol=lf
+gradlew text eol=lf
+*.sh text eol=lf

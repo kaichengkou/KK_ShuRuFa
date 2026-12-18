@@ -9,7 +9,9 @@ import android.view.View
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import androidx.test.core.app.ApplicationProvider
+import com.kk.shurufa.ime.Background
 import com.kk.shurufa.ime.KkImeService
+import com.kk.shurufa.ime.Muted
 import com.kk.shurufa.ime.WordPredictor
 import com.kk.shurufa.keyboard.Fn
 import com.kk.shurufa.keyboard.Key
@@ -25,6 +27,10 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.time.Duration
+import java.io.File
+import java.time.YearMonth
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** 俄语联想: the tables, the word splitting, and typing Russian into a field through the service. */
 @RunWith(RobolectricTestRunner::class)
@@ -32,6 +38,73 @@ import java.time.Duration
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class WordPredictTest {
     private val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+
+    private fun drain() {
+        val done = CountDownLatch(1)
+        Background.run { done.countDown() }
+        assertTrue(done.await(10, TimeUnit.SECONDS))
+    }
+
+    @Test fun changingLayoutsRequiresAnUnmutedPublicWord() {
+        val p = loaded()
+        assertEquals("Привет", p.layoutWord("Привет"))
+        assertEquals("ПРИВЕТ", p.layoutWord("ПРИВЕТ"))
+        p.learn(emptyList(), "Шмыгалово")
+        assertEquals(null, p.layoutWord("шмыгалово"))
+        assertEquals(null, p.layoutWord("привет-привет")) // score 85
+        Muted.add(ctx, "привет")
+        try {
+            assertEquals(null, p.layoutWord("Привет"))
+        } finally { Muted.remove(ctx, "привет") }
+    }
+
+    @Test fun aFastFirstWordAndSaveMergeWithTheOldFileAfterAging() {
+        val f = File(ctx.filesDir, "learned_en.tsv")
+        f.writeText("t\t${YearMonth.now().minusMonths(3)}\nw\tzzold\t4\nw\tzzforget\t3\nb\thello\tzzold\t2\n")
+        val p = WordPredictor(ctx, "en")
+        val gate = CountDownLatch(1)
+        Background.run { gate.await(10, TimeUnit.SECONDS) }
+        try {
+            repeat(10) { p.load() }
+            p.learn(listOf("hello"), "zzold")
+            p.learn(listOf("hello"), "ZzNew")
+            p.forget("zzforget")
+            p.save()
+        } finally { gate.countDown() }
+        drain()
+        assertTrue(p.ready)
+        val rows = f.readLines()
+        assertTrue("w\tzzold\t3" in rows && "b\thello\tzzold\t2" in rows)
+        assertTrue("w\tzznew\t1" in rows && "f\tzznew\tZzNew" in rows)
+        assertTrue(rows.none { it.contains("zzforget") })
+        p.clearLearned()
+        drain()
+    }
+
+    @Test fun clearingWhileLoadingInvalidatesBothReadAndWrite() {
+        val f = File(ctx.filesDir, "learned_en.tsv")
+        f.writeText("w\tzzprivate\t7\n")
+        val tmp = File(f.path + ".tmp").apply { writeText("old") }
+        val p = WordPredictor(ctx, "en")
+        val gate = CountDownLatch(1)
+        Background.run { gate.await(10, TimeUnit.SECONDS) }
+        try {
+            p.load()
+            p.learn(listOf("hi"), "zzstale")
+            p.save()
+            p.clearLearned()
+            p.learn(listOf("hi"), "zznew")
+            p.save()
+        } finally { gate.countDown() }
+        drain()
+        assertTrue(p.ready)
+        val rows = f.readText()
+        assertTrue(rows.contains("zznew") && !rows.contains("zzprivate") && !rows.contains("zzstale"))
+        assertTrue(p.complete("zzpriv", emptyList()).isEmpty())
+        assertTrue(!tmp.exists())
+        p.clearLearned()
+        drain()
+    }
 
     private fun loaded(lang: String = "ru"): WordPredictor {
         val p = WordPredictor(ctx, lang)
@@ -77,6 +150,15 @@ class WordPredictTest {
         assertTrue(WordPredictor.sentenceStart("Hello\n"))
         assertTrue(WordPredictor.sentenceStart("Привет\r\n  "))
         assertFalse(WordPredictor.sentenceStart("Hello  "))
+    }
+
+    @Test fun addressAndIdTailsDoNotBecomeLearnedContexts() {
+        for (prefix in listOf("@handle", "id42alice", "login_name", "https://a.org/path", "x@example.com", "12-abc")) {
+            assertEquals(prefix, "hello" to emptyList<String>(), WordPredictor.split("$prefix hello"))
+            assertEquals(prefix, "again" to listOf("hello"), WordPredictor.split("$prefix hello again"))
+        }
+        assertEquals("тут" to listOf("кто-то"), WordPredictor.split("— кто-то тут"))
+        assertFalse(WordPredictor.standalone("приве́т", "т"))
     }
 
     @Test fun completesAndPredicts() {

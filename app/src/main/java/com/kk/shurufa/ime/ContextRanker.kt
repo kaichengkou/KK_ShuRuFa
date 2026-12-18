@@ -7,7 +7,8 @@ enum class WritingScene { GENERAL, CHAT, SEARCH, DOCUMENT }
  * Small interpolated backoff model over the existing local grammar and dictionary tables.
  * A row carries rank, not absolute frequency. Give longer contexts a head start, a smaller
  * bonus for agreement across rows, and defer near-duplicate prefixes until the fourth slot.
- * Personal choices and poetry are supplied separately and keep their order.
+ * Pins and the latest explicit context stay ahead. Other personal evidence
+ * competes with public rows, rather than taking up the first eight slots.
  */
 internal object ContextRanker {
     private val conversational = buildMap {
@@ -44,7 +45,8 @@ internal object ContextRanker {
     )
     private val web = setOf("楼主", "部落", "网易", "博客", "播放列表", "载入", "点击", "登录", "大盘", "最新版", "下载")
 
-    fun rank(han: String, scene: WritingScene, table: TsvIndex?, out: LinkedHashSet<String>) {
+    fun rank(han: String, scene: WritingScene, table: TsvIndex?, out: LinkedHashSet<String>,
+             personal: List<ZhMemory.Evidence> = emptyList(), excluded: String? = null) {
         val scores = LinkedHashMap<String, Int>(32)
         var hinted = scene == WritingScene.SEARCH
         for (len in minOf(4, han.length) downTo 1) {
@@ -69,6 +71,21 @@ internal object ContextRanker {
             }
             if (scores.size >= 18) break
         }
+        for (e in personal) {
+            val known = scores[e.word]
+            val exact = e.length == han.length
+            // Same units as the ranked public rows. Evidence saturates after
+            // five observations. A shared suffix alone cannot dominate.
+            val strength = (e.count.coerceAtMost(5f) * 11).toInt()
+            val learned = when {
+                e.pinned -> 1000
+                e.recent -> 200
+                exact -> 76 + strength
+                else -> 45 + minOf(3, e.length) * 5 + strength / 2
+            }
+            scores[e.word] = if (known == null) learned else maxOf(learned, known) + minOf(15, strength / 3)
+        }
+        if (excluded != null) scores.remove(excluded)
         val ordered = scores.entries.sortedByDescending { it.value }
         for ((word, _) in ordered) {
             if (out.size >= 3) break
