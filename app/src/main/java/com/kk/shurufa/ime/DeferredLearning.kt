@@ -4,6 +4,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import com.kk.shurufa.rime.RimeBridge
+import java.util.Collections
+import java.util.WeakHashMap
 
 /**
  * 学习延后: Rime does not learn at the moment of a commit (the keyboard's session has
@@ -16,9 +18,10 @@ import com.kk.shurufa.rime.RimeBridge
  * learned at the time.
  */
 class DeferredLearning(private val delayMs: Long = DELAY_MS) {
-    /** [before]: the text just before it in the field, for 联想记忆; [input] empty for an association picked (nothing for Rime). */
+    /** A blank [before] can mean sentence start. Keep [allowPersonal] separate:
+     * a privacy change must also block sequence learning inside the commit. */
     class Item(val input: String, val text: String, val at: Long, val before: String = "",
-        val selected: Boolean = false, val rejected: String? = null)
+        val selected: Boolean = false, val rejected: String? = null, val allowPersonal: Boolean = true)
     private var deleted: Item? = null
     private var deletedAt = 0L
 
@@ -26,19 +29,24 @@ class DeferredLearning(private val delayMs: Long = DELAY_MS) {
     var onTaught: ((Item) -> Unit)? = null
 
     private val items = ArrayDeque<Item>()
+    // RimeEngine may drop a job if the engine never becomes ready. Only the
+    // job should keep the text alive, not this cancellation registry.
+    private val queued = Collections.newSetFromMap(WeakHashMap<Item, Boolean>())
+    private val nativeTeach = Any()
     private val main = Handler(Looper.getMainLooper())
     private val due = Runnable { flush(all = false) }
 
     /** [text] was committed from [input] (the pinyin syllables behind it, joined). */
-    fun committed(input: String, text: String, before: String = "", selected: Boolean = false) {
-        if (text.isEmpty() || (input.isEmpty() && before.isEmpty())) return
+    fun committed(input: String, text: String, before: String = "", selected: Boolean = false, allowPersonal: Boolean = true) {
+        if (text.isEmpty() || (input.isEmpty() && (!allowPersonal || before.isEmpty()))) return
         val now = SystemClock.uptimeMillis()
         val replaced = deleted?.takeIf {
-            before.isNotEmpty() && before == it.before && now - deletedAt <= DELAY_MS && text != it.text &&
+            allowPersonal && it.allowPersonal && before.isNotEmpty() && before == it.before &&
+                now - deletedAt <= DELAY_MS && text != it.text &&
                 (selected || (input.isNotEmpty() && input == it.input))
         }
         deleted = null
-        items.addLast(Item(input, text, now, before, selected, replaced?.text))
+        items.addLast(Item(input, text, now, if (allowPersonal) before else "", selected, replaced?.text, allowPersonal))
         while (items.size > 30) teach(listOf(items.removeFirst()))
         // The oldest commit owns the timer. Restarting it on every key lets a
         // continuous paragraph defer even the very first word indefinitely.
@@ -71,7 +79,7 @@ class DeferredLearning(private val delayMs: Long = DELAY_MS) {
     /** Closing or clearing association memory must also invalidate delayed context pairs. */
     fun discardContext() {
         deleted = null
-        val plain = items.filter { it.input.isNotEmpty() }.map { Item(it.input, it.text, it.at) }
+        val plain = items.filter { it.input.isNotEmpty() }.map { Item(it.input, it.text, it.at, allowPersonal = false) }
         items.clear()
         items.addAll(plain)
         if (items.isEmpty()) main.removeCallbacks(due)
@@ -79,6 +87,26 @@ class DeferredLearning(private val delayMs: Long = DELAY_MS) {
 
     /** 临时模式, or a field that is not to be learned from: what is pending is forgotten. */
     fun dropAll() = clearedAll()
+
+    /** A long-press deletion wins over an older pending commit and any
+     * queued Rime teach job. Match a phrase across a commit boundary too,
+     * without throwing away every word containing one common character. */
+    fun forget(word: String): Boolean {
+        if (word.isEmpty()) return false
+        fun matches(item: Item): Boolean {
+            if (word.length == 1) return item.text == word
+            return word in (item.before.takeLast(word.length - 1) + item.text)
+        }
+        var removed = items.removeAll(::matches)
+        if (deleted?.let(::matches) == true) { deleted = null; removed = true }
+        if (items.isEmpty()) main.removeCallbacks(due)
+        // Only the explicit forget action can wait for an in-flight learn().
+        // Ordinary typing and queueing never hold this lock.
+        synchronized(nativeTeach) {
+            synchronized(queued) { if (queued.removeAll(::matches)) removed = true }
+        }
+        return removed
+    }
 
     /** Teaches what is old enough, or everything (the keyboard is going away). */
     fun flush(all: Boolean) {
@@ -97,7 +125,14 @@ class DeferredLearning(private val delayMs: Long = DELAY_MS) {
         val rime = list.filter { it.input.isNotEmpty() }
         // one job each: the engine's lock is let go between them, so keys typed meanwhile (in the
         // next field, right after leaving this one) do not wait for the whole list
-        for (i in rime) com.kk.shurufa.rime.RimeEngine.whenReady { runCatching { RimeBridge.learn(i.input, i.text) } }
+        for (i in rime) {
+            synchronized(queued) { queued.add(i) }
+            com.kk.shurufa.rime.RimeEngine.whenReady {
+                synchronized(nativeTeach) {
+                    if (synchronized(queued) { queued.remove(i) }) runCatching { RimeBridge.learn(i.input, i.text) }
+                }
+            }
+        }
     }
 
     val pending get() = items.size

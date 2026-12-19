@@ -221,14 +221,21 @@ class ZhMemory(context: Context, private val today: () -> Int = { (System.curren
         }
     }
 
-    fun forget(word: String) {
-        synchronized(map) {
-            if (!loaded) forgotten += word
-            for (row in map.values) if (row.remove(word) != null) size--
+    fun forget(word: String): Boolean {
+        if (!valid(word)) return false
+        val changed = synchronized(map) {
+            var removed = !loaded && forgotten.add(word)
+            for (row in map.values) if (row.remove(word) != null) {
+                size--
+                removed = true
+            }
             map.values.removeAll { it.isEmpty() }
-            session.values.removeAll { it.word == word || it.rejected == word }
-            dirty = true
+            if (session.values.removeAll { it.word == word || it.rejected == word }) removed = true
+            if (removed) dirty = true
+            removed
         }
+        if (changed) save()
+        return changed
     }
 
     fun clear() {
@@ -259,6 +266,7 @@ class ZhMemory(context: Context, private val today: () -> Int = { (System.curren
         private fun isHan(c: Char) = Character.UnicodeScript.of(c.code) == Character.UnicodeScript.HAN
         @Volatile private var live: ZhMemory? = null
         fun clearAll(context: Context) {
+            PersonalLanguageModel.clearAll(context)
             live?.clear()
             File(context.filesDir, FILE).delete()
             File(context.filesDir, "$FILE.tmp").delete()

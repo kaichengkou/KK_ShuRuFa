@@ -24,6 +24,26 @@ class ZhMemoryTest {
         assertTrue(done.await(10, TimeUnit.SECONDS))
     }
 
+    @Test fun forgetImmediatelyPersistsWithoutWaitingForTheKeyboardToHide() {
+        val m = ZhMemory(ctx)
+        m.clear()
+        repeat(3) {
+            m.learn("下班", "吃饭")
+            m.learn("下班", "回家")
+        }
+        m.pin("下班", "吃饭", true)
+        drain()
+        assertTrue(m.forget("吃饭"))
+        assertTrue(!m.forget("吃饭"))
+        drain()
+        val after = ZhMemory(ctx)
+        after.load()
+        drain()
+        assertEquals(listOf("回家"), after.suggest("下班"))
+        assertTrue(!after.isPinned("下班", "吃饭"))
+        after.clear()
+    }
+
     @Test fun weakHistoryLeavesRoomForPublicWordsAndConfirmedHabitsLead() {
         val m = ZhMemory(ctx)
         val p = Predictor(ctx, m)

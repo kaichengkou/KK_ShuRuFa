@@ -33,6 +33,18 @@ class PinyinTones(private val context: Context) {
     // Only dictionary syllables are cached here, on the menu thread.
     private val spellings = HashMap<String, String>()
 
+    /** Strict full reading, with the syllable boundaries Rime actually displayed.
+     * A partial match, abbreviation, correction or cold table never authorises promotion. */
+    internal fun fullReading(word: String, syllables: List<String>): Boolean {
+        val readings = table ?: return false
+        if (word.length != syllables.size) return false
+        return word.indices.all { i ->
+            readings[word[i]]?.any { spelling ->
+                spellings.getOrPut(spelling) { plain(spelling) } == syllables[i]
+            } == true
+        }
+    }
+
     /** Can each character account for one full syllable or initial? Never wait for
      * the reading table on the input thread. A cold table keeps the original third choice. */
     internal fun canExplain(word: String?, input: String, recoveredLength: Int): Boolean {

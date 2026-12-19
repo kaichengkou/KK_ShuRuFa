@@ -106,14 +106,17 @@ internal fun ChinesePage(prefs: Prefs, openDict: () -> Unit) {
         Toggle(prefs, Prefs.ZH_TRAD, "输出繁体", null, false)
         Toggle(prefs, Prefs.ZH_EMOJI, "候选里带 emoji", "黄脸表情排在原位，其他 emoji 排在前五个词之后", true)
         Toggle(prefs, Prefs.ZH_PREDICT, "联想", "根据上文和输入框用途推荐下一个词，聊天、搜索、写文档时各有侧重", true)
-        Toggle(prefs, Prefs.ZH_PREDICT_LEARN, "联想记住我的习惯", "长按联想词可以置顶。临时用词约一周权重减半，常用搭配约三个月减半。关闭后暂停使用和学习联想记录，已有记录保留在本机", true)
+        Toggle(prefs, Prefs.ZH_SENTENCE, "离线整句重排", "打全拼时，结合前后文把更合适的同音句提到第二位，标上「整句」。只在本机计算，省电模式暂停神经评分", true)
+        Toggle(prefs, Prefs.ZH_SENTENCE_FIRST, "允许整句成为首选", "开启整句重排后，把握较大时可排第一，空格直接上屏。原首选留在旁边", false)
+        Toggle(prefs, Prefs.ZH_PREDICT_LEARN, "联想记住我的习惯", "在本机记住保留的选词和短字串搭配，参与联想和整句重排。常用搭配标上「习惯」。关闭后暂停学习和使用，已有记录保留。长按联想词可置顶", true)
         run {
             var cleared by remember { mutableStateOf(false) }
             TextButton(enabled = !cleared, onClick = { com.kk.shurufa.ime.ZhMemory.clearAll(ctx); cleared = true }) {
-                Text(if (cleared) "已清除" else "清除联想记住的词")
+                Text(if (cleared) "已清除" else "清除联想和整句记忆")
             }
         }
         Toggle(prefs, Prefs.ZH_CORRECTION, "按键纠错", "错按邻键、颠倒、漏按或重复按键时补充整词候选。保留原始拼音，按空格仍选首项。切换后重新部署", true)
+        Toggle(prefs, Prefs.ZH_MIXED, "中文键盘混输英俄语", "按启用的语言提示完整单词。输入 latex 可点选 LaTeX，输入 ghbdtn 可点选 привет，空格照常选中文首项", true)
         Toggle(prefs, Prefs.PANGU, "中英文之间自动加空格", "盘古之白：汉字和英文字母、数字相邻时自动隔开，如「用 iPhone 拍了 3 张」", false)
         Toggle(prefs, Prefs.TONE_FILTER, "声调筛选", "展开候选后按声调筛选，多个字时可以逐字挑声调", true)
         Toggle(prefs, Prefs.TYPO_MARK, "纠错批注", "纠错得到的候选后面用小字标出改了哪里，比如 p→o、no⇄on", true)

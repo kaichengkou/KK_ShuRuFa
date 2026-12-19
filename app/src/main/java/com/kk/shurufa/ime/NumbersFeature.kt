@@ -104,9 +104,23 @@ class NumbersFeature(private val host: Host, private val bar: () -> CandidateBar
 
     /** A key of the academic keyboard typed [o], as Unicode or as TeX. */
     fun mathOut(o: Output) {
-        val text = if (prefs.mathFormat == "tex") o.tex else o.text
-        host.editor.type(text, pairable = false)
+        val tex = prefs.mathFormat == "tex"
+        val editor = host.editor
+        val text = if (tex) o.tex else o.text
+        // The fixed number block shares the tab. Only the unit keys need spacing.
+        val unit = mathTab == "units" && (o.text.firstOrNull()?.isLetter() == true || o.text == "°C")
+        val previous = if (tex && !editor.hasSelection && MathInput.isScriptDigit(text)) {
+            MathInput.previousScript(editor.textBefore(MathInput.LOOKBACK), text)
+        } else null
+        // Check the field again before replacing, in case the selection moved.
+        val merged = previous != null && editor.replaceBefore(
+            previous.length, previous.dropLast(1) + text[2] + "}", expected = previous
+        )
+        if (!merged) {
+            val prefix = if (unit) MathInput.unitPrefix(editor.textBefore(MathInput.LOOKBACK), tex) else ""
+            editor.type(prefix + text, pairable = false)
+        }
         bar().showResult(null)
-        if (o.label == "=" && prefs.mathFormat == "uni") showCalcResult()
+        if (o.label == "=" && !tex) showCalcResult()
     }
 }

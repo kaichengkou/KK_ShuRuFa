@@ -318,6 +318,158 @@ class TypingPathTest {
         assertEquals("", FakeRime.input)
     }
 
+    @Test fun sentenceDefaultsToSecondAndFirstModeAgreesOnSpacePunctuationAndTap() {
+        drainData()
+        val raw = "jintiantianqibucuo"
+        type(raw)
+        assertTrue(ime.candidateOptions(1).any { it.label.contains("今天天气不错") })
+        type(" ")
+        assertEquals("今天田气不错", text)
+        fieldHas("")
+        val prefs = Prefs(ctx)
+        prefs.put(Prefs.ZH_SENTENCE_FIRST, true)
+        idle()
+        type(raw + " ")
+        assertEquals("今天天气不错", text)
+        fieldHas("")
+        type(raw + "。")
+        assertEquals("今天天气不错。", text)
+        fieldHas("")
+        type(raw)
+        ime.onCandidate(1)
+        assertEquals("今天田气不错", text)
+        fieldHas("")
+        type(raw)
+        prefs.put(Prefs.ZH_SENTENCE, false)
+        idle()
+        type(" ")
+        assertEquals("今天田气不错", text)
+    }
+
+    @Test fun longPressCanJumpToTheDisputedSyllableWithoutCommittingAnything() {
+        drainData()
+        val raw = "jintiantianqibucuo"
+        type(raw)
+        val jump = ime.candidateOptions(1).single { it.label == "改第3字「天」" }
+        ime.onCandidateOption(1, jump)
+        assertEquals("", text)
+        assertEquals(raw, FakeRime.input)
+        back()
+        assertEquals("jintiantiaqibucuo", FakeRime.input)
+        ime.onEditDone()
+        ime.onCandidateOption(1, jump)
+        back()
+        assertEquals("jintiantiaqibucu", FakeRime.input)
+    }
+
+    @Test fun acceptedChoicesMoveANameAndForgettingRestoresTheNativeOrder() {
+        drainData()
+        val prefs = Prefs(ctx)
+        prefs.put(Prefs.ZH_SENTENCE_FIRST, true)
+        com.kk.shurufa.ime.ZhMemory.clearAll(ctx)
+        idle()
+        fun compose() { fieldHas("名字叫"); type("lixiang") }
+        fun position() = (0..2).first { i -> ime.candidateOptions(i).any { it.label.contains("李想") } }
+        repeat(3) {
+            compose()
+            ime.onCandidate(position())
+            assertEquals("名字叫李想", text)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10))
+        }
+        compose()
+        assertEquals(0, position())
+        prefs.put(Prefs.ZH_PREDICT_LEARN, false)
+        idle()
+        assertEquals(2, position())
+        prefs.put(Prefs.ZH_PREDICT_LEARN, true)
+        idle()
+        back(7)
+        compose()
+        assertEquals(0, position())
+        ime.onCandidateOption(0, ime.candidateOptions(0).single { it.text == "§forget" })
+        assertEquals(2, position())
+        type(" ")
+        assertEquals("名字叫理想", text)
+        com.kk.shurufa.ime.ZhMemory.clearAll(ctx)
+    }
+
+    @Test fun incognitoNoLearningAndPinyinOutputDoNotTeachThePersonalModel() {
+        drainData()
+        val prefs = Prefs(ctx)
+        val personal = KkImeService::class.java.getDeclaredField("personalLm")
+            .apply { isAccessible = true }.get(ime) as com.kk.shurufa.ime.PersonalLanguageModel
+        val info = EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT }
+        fun teach() {
+            repeat(2) {
+                fieldHas("名字叫")
+                type("lixiang")
+                // The existing next-word predictor can already move the name
+                // from third to second after the very first explicit choice.
+                val slot = (0..2).first { i -> ime.candidateOptions(i).any { it.label.contains("李想") } }
+                ime.onCandidate(slot)
+                assertEquals(if (prefs.pinyinMode) "名字叫lǐ xiǎng" else "名字叫李想", text)
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10))
+            }
+        }
+        try {
+            personal.clear()
+            info.imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            ime.onStartInputView(info, false)
+            teach()
+            assertEquals(0f, personal.score("名字叫", "李想"))
+            info.imeOptions = 0
+            ime.onStartInputView(info, false)
+            prefs.state.edit().putBoolean(Prefs.INCOGNITO, true).apply()
+            idle()
+            teach()
+            assertEquals(0f, personal.score("名字叫", "李想"))
+            prefs.state.edit().putBoolean(Prefs.INCOGNITO, false).apply()
+            prefs.put(Prefs.PINYIN_MODE, true)
+            idle()
+            teach()
+            assertEquals(0f, personal.score("名字叫", "李想"))
+            prefs.put(Prefs.PINYIN_MODE, false)
+            idle()
+            teach()
+            assertTrue(personal.score("名字叫", "李想") > 0f)
+            com.kk.shurufa.ime.ZhMemory.clearAll(ctx)
+            assertEquals(0f, personal.score("名字叫", "李想"))
+        } finally {
+            prefs.state.edit().putBoolean(Prefs.INCOGNITO, false).apply()
+            prefs.put(Prefs.PINYIN_MODE, false)
+            com.kk.shurufa.ime.ZhMemory.clearAll(ctx)
+        }
+    }
+
+    @Test fun explicitMixedWordReplacesInlinePreeditOnceAndProtectsTheNativeFirst() {
+        val prefs = Prefs(ctx)
+        prefs.put(Prefs.ZH_PREEDIT_INLINE, true)
+        drainData()
+        fieldHas("使用")
+        type("latex")
+        assertTrue(ime.candidateOptions(1).any { it.label.contains("LaTeX") })
+        ime.onCandidate(1)
+        assertEquals("使用LaTeX", text)
+        assertEquals("", FakeRime.input)
+        fieldHas("")
+        type("ghbdtn")
+        ime.onCandidate(1)
+        assertEquals("привет", text)
+        fieldHas("")
+        type("ghbdtn ")
+        assertEquals("ghbdtn", text)
+        fieldHas("")
+        type("openai")
+        val action = ime.candidateOptions(1).single { it.label.contains("OpenAI") }
+        back()
+        ime.onCandidateOption(1, action)
+        assertEquals("opena", FakeRime.input)
+        prefs.put(Prefs.ZH_MIXED, false)
+        idle()
+        type("i")
+        assertTrue(ime.candidateOptions(1).none { it.label.contains("OpenAI") })
+    }
+
     @Test fun tappingPinyinEditsTheRawLettersAndEnterReturnsToCandidates() {
         type("nihap")
         ime.onPreeditTap(4)

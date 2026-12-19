@@ -26,15 +26,15 @@ tabs:
       - - {k: ["x"], u: ["n"], d: ["t"]}
         - {k: ["y"], u: ["z"], d: ["k"]}
         - {k: ["( )", "(‸)"], u: ["[ ]", "[‸]"], d: ["{ }", "{‸}", "\\{‸\\}"]}
-        - {k: ["xⁿ", "^(‸)", "^{‸}"], u: ["x²", "²", "^{2}"], d: ["xₙ", "_(‸)", "_{‸}"]}
+        - {k: ["xⁿ", "^(‸)", "^{‸}"], u: ["x²", "²", "^{2}"], d: ["xₙ", "_(‸)", "_{‸}"], l: ["x₀", "₀", "_{0}"], r: ["x⁻¹", "⁻¹", "^{-1}"]}
       - - {k: ["□⁄□", "(‸)/()", "\\frac{‸}{}"], u: ["/"]}
         - {k: ["√", "√(‸)", "\\sqrt{‸}"], u: ["∛", "∛(‸)", "\\sqrt[3]{‸}"], d: ["ⁿ√", "^(‸)√()", "\\sqrt[‸]{}"]}
         - {k: ["|x|", "|‸|", "\\left|‸\\right|"]}
-        - {k: ["%"], u: ["‰"]}
+        - {k: ["%", "%", "\\%"], u: ["‰", "‰", "\\text{‰}"]}
       - - {k: ["π", "π", "\\pi "], u: ["τ", "τ", "\\tau "]}
         - {k: ["e"], u: ["eˣ", "e^(‸)", "e^{‸}"]}
         - {k: ["i"], u: ["j"]}
-        - {k: ["∞", "∞", "\\infty "]}
+        - {k: ["∞", "∞", "\\infty "], u: ["×10ⁿ", "×10^(‸)", "\\times 10^{‸}"], d: ["10⁻ⁿ", "10^(−‸)", "10^{-‸}"]}
       - - {k: ["<"], u: ["≤", "≤", "\\leq "]}
         - {k: [">"], u: ["≥", "≥", "\\geq "]}
         - {k: ["°", "°", "^\\circ "], u: ["′"], d: ["″"]}
@@ -137,19 +137,39 @@ tabs:
   - id: phys
     name: "物理"
     keys:
-      - - {k: ["ℏ", "ℏ", "\\hbar "], u: ["h"]}
-        - {k: ["Ω", "Ω", "\\Omega "]}
+      - - {k: ["ℏ", "ℏ", "\\hbar "], u: ["h"], d: ["ℏω", "ℏω", "\\hbar\\omega "]}
+        - {k: ["Ω", "Ω", "\\Omega "], u: ["ω", "ω", "\\omega "], d: ["ω₀", "ω₀", "\\omega_{0}"]}
         - {k: ["Å", "Å", "\\text{Å}"], u: ["μ", "μ", "\\mu "]}
-        - {k: ["k_B", "k_B", "k_\\mathrm{B}"], u: ["℃", "℃", "^\\circ\\mathrm{C}"]}
+        - {k: ["k_B", "k_B", "k_{\\mathrm{B}}"], u: ["℃", "℃", "^\\circ\\mathrm{C}"], d: ["k_BT", "k_BT", "k_{\\mathrm{B}}T"]}
       - - {k: ["⟨ψ|", "⟨‸|", "\\langle ‸ |"]}
         - {k: ["|ψ⟩", "|‸⟩", "| ‸ \\rangle"]}
         - {k: ["⟨φ|ψ⟩", "⟨‸|⟩", "\\langle ‸ | \\rangle"]}
         - {k: ["†", "†", "^\\dagger "], u: ["⊗", "⊗", "\\otimes "]}
       - - {k: ["ẋ", "̇", "\\dot{‸}"], u: ["ẍ", "̈", "\\ddot{‸}"]}
-        - {k: ["∂ₜ", "∂ₜ", "\\partial_t "]}
-        - {k: ["d/dt", "d/dt ", "\\frac{d}{dt} "]}
-        - {k: ["∇²", "∇²", "\\nabla^2 "]}
+        - {k: ["∂ₜ", "∂ₜ", "\\partial_t "], u: ["∂²ₜ", "∂²/∂t² ", "\\frac{\\partial^2}{\\partial t^2} "]}
+        - {k: ["d/dt", "d/dt ", "\\frac{d}{dt} "], u: ["d²/dt²", "d²/dt² ", "\\frac{d^2}{dt^2} "]}
+        - {k: ["∇²", "∇²", "\\nabla^2 "], u: ["∇", "∇", "\\nabla "], d: ["∇·", "∇·", "\\nabla\\cdot "], r: ["∇×", "∇×", "\\nabla\\times "]}
       - - {k: ["⇌", "⇌", "\\rightleftharpoons "]}
         - {k: ["→", "→", "\\to "], u: ["↑", "↑", "\\uparrow "], d: ["↓", "↓", "\\downarrow "]}
         - {k: ["⊥", "⊥", "\\perp "], u: ["∥", "∥", "\\parallel "]}
-        - {k: ["Δ", "Δ", "\\Delta "], u: ["δ", "δ", "\\delta "]}
+        - {k: ["Δ", "Δ", "\\Delta "], u: ["δ", "δ", "\\delta "], d: ["ΔE", "ΔE", "\\Delta E"], l: ["Δt", "Δt", "\\Delta t"], r: ["Δx", "Δx", "\\Delta x"]}
+  # 数值和单位之间的间隔由 NumbersFeature 按光标前的内容添加。
+  - id: units
+    name: "单位"
+    keys:
+      - - {k: ["m", "m", "\\mathrm{m}"], u: ["cm", "cm", "\\mathrm{cm}"], d: ["mm", "mm", "\\mathrm{mm}"], l: ["μm", "μm", "\\mu\\mathrm{m}"], r: ["nm", "nm", "\\mathrm{nm}"]}
+        - {k: ["kg", "kg", "\\mathrm{kg}"], u: ["g", "g", "\\mathrm{g}"], d: ["mg", "mg", "\\mathrm{mg}"], l: ["μg", "μg", "\\mu\\mathrm{g}"]}
+        - {k: ["s", "s", "\\mathrm{s}"], u: ["ms", "ms", "\\mathrm{ms}"], d: ["μs", "μs", "\\mu\\mathrm{s}"], l: ["ns", "ns", "\\mathrm{ns}"], r: ["ps", "ps", "\\mathrm{ps}"]}
+        - {k: ["K", "K", "\\mathrm{K}"], u: ["°C", "°C", "{}^\\circ\\mathrm{C}"], d: ["mK", "mK", "\\mathrm{mK}"]}
+      - - {k: ["A", "A", "\\mathrm{A}"], u: ["mA", "mA", "\\mathrm{mA}"], d: ["μA", "μA", "\\mu\\mathrm{A}"], r: ["nA", "nA", "\\mathrm{nA}"]}
+        - {k: ["V", "V", "\\mathrm{V}"], u: ["mV", "mV", "\\mathrm{mV}"], d: ["kV", "kV", "\\mathrm{kV}"], l: ["μV", "μV", "\\mu\\mathrm{V}"]}
+        - {k: ["Ω", "Ω", "\\Omega "], u: ["kΩ", "kΩ", "\\mathrm{k}\\Omega "], d: ["MΩ", "MΩ", "\\mathrm{M}\\Omega "], l: ["mΩ", "mΩ", "\\mathrm{m}\\Omega "]}
+        - {k: ["W", "W", "\\mathrm{W}"], u: ["mW", "mW", "\\mathrm{mW}"], d: ["kW", "kW", "\\mathrm{kW}"], r: ["MW", "MW", "\\mathrm{MW}"]}
+      - - {k: ["N", "N", "\\mathrm{N}"], u: ["mN", "mN", "\\mathrm{mN}"], d: ["kN", "kN", "\\mathrm{kN}"]}
+        - {k: ["Pa", "Pa", "\\mathrm{Pa}"], u: ["kPa", "kPa", "\\mathrm{kPa}"], d: ["MPa", "MPa", "\\mathrm{MPa}"], r: ["GPa", "GPa", "\\mathrm{GPa}"]}
+        - {k: ["J", "J", "\\mathrm{J}"], u: ["kJ", "kJ", "\\mathrm{kJ}"], d: ["mJ", "mJ", "\\mathrm{mJ}"]}
+        - {k: ["eV", "eV", "\\mathrm{eV}"], u: ["meV", "meV", "\\mathrm{meV}"], d: ["keV", "keV", "\\mathrm{keV}"], l: ["MeV", "MeV", "\\mathrm{MeV}"], r: ["GeV", "GeV", "\\mathrm{GeV}"]}
+      - - {k: ["Hz", "Hz", "\\mathrm{Hz}"], u: ["kHz", "kHz", "\\mathrm{kHz}"], d: ["MHz", "MHz", "\\mathrm{MHz}"], l: ["GHz", "GHz", "\\mathrm{GHz}"], r: ["THz", "THz", "\\mathrm{THz}"]}
+        - {k: ["mol", "mol", "\\mathrm{mol}"], u: ["mmol", "mmol", "\\mathrm{mmol}"], d: ["μmol", "μmol", "\\mu\\mathrm{mol}"]}
+        - {k: ["cd", "cd", "\\mathrm{cd}"], u: ["lm", "lm", "\\mathrm{lm}"], d: ["lx", "lx", "\\mathrm{lx}"]}
+        - {k: ["m/s", "m/s", "\\mathrm{m/s}"], u: ["m/s²", "m/s²", "\\mathrm{m/s^{2}}"], d: ["km/h", "km/h", "\\mathrm{km/h}"], l: ["km", "km", "\\mathrm{km}"], r: ["m²", "m²", "\\mathrm{m}^{2}"]}

@@ -86,13 +86,23 @@ class TabStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val r = at(p) { edge(it + 1) } - dp(3f)
         bg.color = theme.accentSoft
         c.drawRoundRect(l, top, r, bottom, (bottom - top) / 2, (bottom - top) / 2, bg)
-        tp.textSize = sp(if (compact) Ui.LABEL else Ui.BODY)
+        val labelSize = sp(if (compact) Ui.LABEL else Ui.BODY)
+        mp.typeface = Ui.medium
+        mp.textSize = labelSize
         tabs.forEachIndexed { i, (_, name) ->
             // the label takes the accent as the highlight arrives under it
             val near = (1f - abs(p - i)).coerceIn(0f, 1f)
             tp.typeface = if (near > 0.5f) Ui.medium else Ui.regular
             tp.color = Colors.blend(theme.inkSoft, theme.accent, near)
             val a = edge(i); val b = edge(i + 1)
+            // Eight academic tabs can get crowded, especially with larger system fonts.
+            // Fit only the long names, without changing the tap or TalkBack bounds.
+            tp.textSize = labelSize
+            if (!compact) {
+                val available = (b - a - dp(8f)).coerceAtLeast(1f)
+                val measured = mp.measureText(name)
+                if (measured > available) tp.textSize *= available / measured
+            }
             drawText(c, name, (a + b) / 2, height / 2f, tp)
         }
     }

@@ -1,6 +1,7 @@
 package com.kk.shurufa
 
 import com.kk.shurufa.ime.Calc
+import com.kk.shurufa.ime.MathInput
 import com.kk.shurufa.keyboard.Dir
 import com.kk.shurufa.keyboard.Fn
 import com.kk.shurufa.keyboard.LayoutRepo
@@ -49,7 +50,7 @@ class LayoutTest {
 
     @Test fun mathLayout() {
         val m = repo.math()
-        assertEquals(listOf("basic", "func", "calc", "rel", "lin", "greek", "phys"), m.tabs.map { it.id })
+        assertEquals(listOf("basic", "func", "calc", "rel", "lin", "greek", "phys", "units"), m.tabs.map { it.id })
         m.tabs.forEach { t -> assertEquals(4, t.rows.size); t.rows.forEach { r -> assertEquals(t.id, 4, r.size) } }
         assertEquals(4, m.pad.size); m.pad.forEach { assertEquals(4, it.size) }
         assertEquals(listOf("7", "8", "9", "÷"), m.pad[0].map { it.main!!.label })
@@ -70,6 +71,41 @@ class LayoutTest {
         assertTrue(cats.none { it.id == "common" || it.id == "kao" })
         assertTrue(cats.first { it.id == "ru" }.items.any { it.text == "\u00A0" })
         assertTrue(cats.first { it.id == "en" }.items.any { it.text == "\\" })
+    }
+
+    @Test fun scientificUnitsAndPhysicsTemplates() {
+        val tabs = repo.math().tabs.associateBy { it.id }
+        val units = tabs.getValue("units").rows.flatten().flatMap { listOf(it.main!!) + it.flicks.values }
+        val byLabel = units.associateBy { it.label }
+        assertEquals(units.size, byLabel.size)
+        assertTrue(byLabel.keys.containsAll(listOf("m", "kg", "s", "K", "A", "mol", "cd")))
+        assertEquals("\\mathrm{eV}", byLabel.getValue("eV").tex)
+        assertEquals("\\mu\\mathrm{m}", byLabel.getValue("μm").tex)
+        assertEquals("m/s²", byLabel.getValue("m/s²").text)
+        assertEquals("\\mathrm{m/s^{2}}", byLabel.getValue("m/s²").tex)
+        val physics = tabs.getValue("phys").rows
+        assertEquals("\\hbar\\omega ", physics[0][0].flicks.getValue(Dir.DOWN).tex)
+        assertEquals("\\nabla\\cdot ", physics[2][3].flicks.getValue(Dir.DOWN).tex)
+        assertEquals("\\%", tabs.getValue("basic").rows[1][3].main!!.tex)
+    }
+
+    @Test fun unitSpacingAndMultiDigitScripts() {
+        for (value in listOf("0", "9.81", "2,5", "10⁻⁶", "(1 ± 0.1)")) {
+            assertEquals("\u202F", MathInput.unitPrefix(value, tex = false))
+        }
+        assertEquals("\\,", MathInput.unitPrefix("2\\times 10^{-12}", tex = true))
+        for (s in listOf("", "m/", "t=", "3 ", "3\u202F", "3\\,", "\\mathrm{m}", "x_{2}")) {
+            assertEquals(s, "", MathInput.unitPrefix(s, tex = true))
+        }
+        assertTrue(MathInput.isScriptDigit("^{0}"))
+        assertTrue(MathInput.isScriptDigit("_{1}"))
+        assertTrue(!MathInput.isScriptDigit("^{‸}"))
+        assertEquals("^{-}", MathInput.previousScript("10^{-}", "^{3}"))
+        assertEquals("^{-1}", MathInput.previousScript("10^{-1}", "^{2}"))
+        assertEquals("_{1}", MathInput.previousScript("x_{1}", "_{0}"))
+        for (s in listOf("x_{2}", "a^{n}", "a^{2} ", "a^{2}\n", "\\^{2}", "x^{1+2}")) {
+            assertNull(s, MathInput.previousScript(s, "^{3}"))
+        }
     }
 
     @Test fun calculator() {

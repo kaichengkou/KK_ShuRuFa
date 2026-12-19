@@ -2,18 +2,88 @@ package com.kk.shurufa
 
 import android.os.Looper
 import com.kk.shurufa.ime.DeferredLearning
+import com.kk.shurufa.rime.RimeEngine
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** 学习延后: a word deleted right after it was committed is not learned. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class DeferredLearningTest {
+    @Test
+    @Config(shadows = [ShadowRimeBridge::class], instrumentedPackages = ["com.kk.shurufa.rime"])
+    fun forgetWinsOverQueuedRimeJobEvenAfterDeadline() {
+        FakeRime.ready()
+        val gate = CountDownLatch(1)
+        val done = CountDownLatch(1)
+        try {
+            RimeEngine.whenReady { gate.await(10, TimeUnit.SECONDS) }
+            val l = DeferredLearning()
+            l.committed("wenjian", "文件")
+            l.committed("shiyan", "实验")
+            l.flush(all = true)
+            assertEquals(0, l.pending)
+            assertTrue(l.forget("文件"))
+            gate.countDown()
+            RimeEngine.whenReady { done.countDown() }
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            assertEquals(listOf("shiyan" to "实验"), FakeRime.learned)
+        } finally {
+            gate.countDown()
+            FakeRime.reset()
+        }
+    }
+
+    @Test fun forgettingPendingWordAlsoCancelsAnOverlappingCommitButKeepsOthers() {
+        val learned = mutableListOf<String>()
+        val l = DeferredLearning().apply { onTaught = { learned += it.text } }
+        l.committed("wenjian", "文件", "打开")
+        l.committed("", "文件夹", "我的")
+        l.committed("jian", "件", "查看文")
+        l.committed("wenxue", "文学", "学习")
+        l.committed("ming", "明", "说明")
+        assertEquals(true, l.forget("文件"))
+        assertEquals(true, l.forget("明"))
+        assertEquals(false, l.forget("学"))
+        assertEquals(1, l.pending)
+        l.flush(true)
+        assertEquals(listOf("文学"), learned)
+    }
+
+    @Test fun forgottenCorrectionCannotBeAppliedToTheNextChoice() {
+        val learned = mutableListOf<DeferredLearning.Item>()
+        val l = DeferredLearning().apply { onTaught = { learned += it } }
+        l.committed("lixiang", "李想", "名字叫")
+        l.deleting { "李想" }
+        assertEquals(true, l.forget("李想"))
+        l.committed("lixiang", "理想", "名字叫", selected = true)
+        l.flush(true)
+        assertEquals(null, learned.single().rejected)
+    }
+
+    @Test fun sentenceStartAndPersonalLearningDisabledRemainDistinctThroughFlush() {
+        val learned = mutableListOf<DeferredLearning.Item>()
+        val l = DeferredLearning().apply { onTaught = { learned += it } }
+        l.committed("yinhang", "银行", before = "我到")
+        l.committed("", "取钱", before = "银行", selected = true)
+        l.discardContext()
+        l.committed("hangzhou", "杭州", before = "来到", allowPersonal = false)
+        l.committed("", "西湖", before = "杭州", selected = true, allowPersonal = false)
+        l.committed("chongqing", "重庆")
+        l.flush(true)
+        assertEquals(listOf("银行", "杭州", "重庆"), learned.map { it.text })
+        assertEquals(listOf("", "", ""), learned.map { it.before })
+        assertEquals(listOf(false, false, true), learned.map { it.allowPersonal })
+    }
+
     @Test fun continuousInputDoesNotPostponeTheFirstWord() {
         val learned = mutableListOf<String>()
         val l = DeferredLearning().apply { onTaught = { learned += it.text } }

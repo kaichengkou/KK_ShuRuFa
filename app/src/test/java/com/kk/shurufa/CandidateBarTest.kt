@@ -203,6 +203,21 @@ class CandidateBarTest {
         assertEquals(listOf(-1), picked)
     }
 
+    @Test fun rankedAndMixedSourceLabelsHandleLongPhrasesAndDoNotChangeOutput() {
+        val long = "我们明天晚上一起去吃饭吧".repeat(4)
+        bar.showCandidates("wo men", listOf(long, "文"), listOf("整句"))
+        draw()
+        assertEquals("$long，整句候选", label(1))
+        tap(24f)
+        bar.showCandidates("ni", listOf("妮", "nice", "ни"), listOf("习惯", "英", "俄"))
+        draw()
+        assertEquals("妮，个人习惯", label(1))
+        assertEquals("nice，英语候选", label(2))
+        assertEquals("ни，俄语候选", label(3))
+        assertTrue(bar.accessibilityNodeProvider!!.performAction(3, AccessibilityNodeInfo.ACTION_CLICK, null))
+        assertEquals(listOf(0, 2), picked)
+    }
+
     @Test fun readingsAndCorrectionLabelsNeverPaintOverThePinyin() {
         prefs.put(Prefs.CAND_SCALE, 1.4f)
         val words = listOf("龘", "你好")
@@ -222,7 +237,7 @@ class CandidateBarTest {
         val w = context.resources.displayMetrics.widthPixels
         bar.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), 0)
         bar.layout(0, 0, w, bar.measuredHeight)
-        val sheet = Bitmap.createBitmap(w, bar.height * 4, Bitmap.Config.ARGB_8888)
+        val sheet = Bitmap.createBitmap(w, bar.height * 7, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(sheet)
         fun row(index: Int, expected: String, slot: Int) {
             canvas.drawBitmap(draw(), 0f, index * bar.height.toFloat(), null)
@@ -232,13 +247,24 @@ class CandidateBarTest {
         row(0, "你好，p改为o", 1)
         bar.showPredictions(listOf("привет", "hello", "hey"), marks = listOf("换"))
         row(1, "привет，切换英俄键位", 0)
+        bar.showCandidates("ni", listOf("你", "妮", "nice", "ни"), listOf("", "习惯", "英", "俄"))
+        draw()
+        touch(MotionEvent.ACTION_DOWN, 200f, 100f)
+        row(2, "ни，俄语候选", 4)
+        touch(MotionEvent.ACTION_CANCEL, 200f, 100f)
         prefs.put(Prefs.THEME, Brightness.DARK)
         bar.theme = KbTheme.resolve(context, prefs)
         prefs.put(Prefs.CAND_SCALE, 1.4f)
         bar.showCandidates("da", listOf("大", "达", "龘", "答", "打"), listOf("", "", "dá"))
-        row(2, "龘，dá", 3)
+        row(3, "龘，dá", 3)
         bar.showCandidates("jin tian", listOf("今天", "今天下午", "津田"), listOf("", "AI"))
-        row(3, "今天下午，AI 候选", 2)
+        row(4, "今天下午，AI 候选", 2)
+        val long = "明天上午十点我们在学校图书馆门口见"
+        bar.showCandidates("ming tian shang wu shi dian wo men zai xue xiao tu shu guan men kou jian", listOf(long), listOf("整句"))
+        row(5, "$long，整句候选", 1)
+        prefs.put(Prefs.CAND_SCALE, 1f)
+        bar.showCandidates("wo jue de", listOf("我觉得", "我觉的"), listOf("整句"))
+        row(6, "我觉得，整句候选，第3字为得", 1)
         val dir = File("build/screens").apply { mkdirs() }
         File(dir, "candidate_bar.png").outputStream().use { sheet.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }

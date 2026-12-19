@@ -22,6 +22,8 @@ import kotlin.math.roundToInt
 interface KeyboardListener {
     /** A character key was tapped or flicked. [output] is what to type. */
     fun onOutput(key: Key, output: Output)
+    /** What the flick will type with the current language and Shift state. */
+    fun flickLabel(key: Key, output: Output): String = output.label
     /** A function key (shift, backspace, enter …) was tapped. */
     fun onFunction(key: Key)
     /** Options for the long-press popup. */
@@ -78,6 +80,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
     var spaceSwipeOverride: SpaceSwipe? = null
 
     private var rows: List<List<Key>> = emptyList()
+    private var preparedRows = false
     /** Where the spacer keys are (space left for another view, like the number pad's operator strip). */
     val spacerRects = mutableListOf<RectF>()
     var onLaidOut: (() -> Unit)? = null
@@ -131,13 +134,15 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
     // ---- layout -------------------------------------------------------------------------
 
     /**
-     * 换语言: the keyboard that leaves slides out [slide] (−1 left, 1 right) and fades, the new one
-     * slides in from the other side. The old one is a snapshot taken just before; it goes when the
-     * slide ends.
+     * 换语言: the new keyboard enters from the side [slide] (−1 left, 1 right). Keep the
+     * alphabets on adjacent surfaces, so two sets of letters never overlap.
      */
     private var ghost: android.graphics.Bitmap? = null
-    /** The last snapshot's bitmap, for the next one. */
+    private var takingSnapshot = false
+    private var paintedSpaceLabel: String? = null
+    /** Reuse the bitmap during a burst of switches, never throughout an idle session. */
     private var spare: android.graphics.Bitmap? = null
+    private val dropSpare = Runnable { spare = null }
     private val swap = Tween(1f)
 
     // a function key's icon plays its little motion after a tap (删除 nudges, 回车 pushes …)
@@ -152,11 +157,18 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
     private fun tapOf(k: Key) = if (k === tappedKey) keyTapT.value else 1f
     private var swapDir = 0
-    private val ghostPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+
+    private fun finishSwap() {
+        val old = ghost ?: return
+        spare = old
+        ghost = null
+        swap.set(1f)
+        handler.postDelayed(dropSpare, 3_000L)
+    }
 
     fun setRows(newRows: List<List<Key>>, math: Boolean = false, slide: Int = 0) {
         if (slide != 0 && newRows !== rows && Motion.on(prefs) && isAttachedToWindow && width > 0 && height > 0) {
-            // the snapshot's bitmap is kept for the next swipe (the size of the whole keyboard, a few MB)
+            handler.removeCallbacks(dropSpare)
             val old = ghost ?: spare
             // not drawn into itself: while the snapshot is taken there is no ghost
             ghost = null; spare = null
@@ -164,15 +176,21 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 val b = old?.takeIf { it.width == width && it.height == height && !it.isRecycled }
                     ?: run { old?.recycle(); android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888) }
                 b.eraseColor(0)
-                b.also { draw(Canvas(it)) }
+                takingSnapshot = true
+                try { draw(Canvas(b)) } finally { takingSnapshot = false }
+                b
             }.getOrNull()
-            swapDir = slide
+            swapDir = slide.coerceIn(-1, 1)
             swap.set(0f); swap.animateTo(1f, dur(Motion.PANEL), Motion.MOVE)
-        }
+        } else if (newRows !== rows) finishSwap()
         val changed = newRows !== rows
         rows = newRows
         mathMode = math
         pressAnim.clear()
+        // The next down event can arrive before Android runs layout. Update hit testing
+        // and the virtual keys immediately, using the current bounds until those change.
+        preparedRows = changed && width > 0 && height > 0
+        if (preparedRows) rebuildKeys()
         requestLayout()
         if (changed && isAttachedToWindow && Motion.on(prefs) && ghost == null) {
             // a new set of keys: the labels arrive, the key shapes stay where they are
@@ -197,6 +215,12 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        if (!preparedRows || changed) rebuildKeys()
+        preparedRows = false
+        onLaidOut?.invoke()
+    }
+
+    private fun rebuildKeys() {
         keys.clear(); rects.clear(); spacerRects.clear()
         val side = dp(4f)
         val avail = width - 2 * side
@@ -220,7 +244,6 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         }
         surfaceShader = null
         readerChanged()
-        onLaidOut?.invoke()
     }
 
     // ---- drawing ------------------------------------------------------------------------
@@ -273,11 +296,19 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         if (paper) Paper.grain(c, width, height, t.dark)
         val g = ghost
         val sp = swap.value
-        val travel = dp(44f)
-        if (g != null) { c.save(); c.translate(swapDir * (1f - sp) * travel, 0f) }
+        val travel = width.toFloat()
+        if (g != null) {
+            val incoming = (swapDir * (1f - sp) * travel).roundToInt().toFloat()
+            c.drawBitmap(g, incoming - swapDir * travel, 0f, null)
+            c.save()
+            c.translate(incoming, 0f)
+            c.clipRect(0, 0, width, height)
+        }
         val r = dp(prefs.keyRadiusDp)
         val borders = prefs.keyBorders
         val shadowDy = dp(if (paper) 0.6f else 1.2f)
+        // Pressed keys pick up the custom ink. Keep enough contrast for a dark keyboard.
+        val pressedFace = Colors.blend(t.surfacePressed, t.accent, if (t.dark) 0.16f else 0.12f)
         // pressed, a key goes down onto the board: a little smaller, a little lower, its shadow gone
         val pressInset = dp(1.1f)
         val pressDy = dp(0.7f)
@@ -295,8 +326,10 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
             val pv = press?.value ?: 0f
             if (press?.running == true) animating = true
             val armed = k.fn == Fn.BACKSPACE && bsArmed != null
+            val alternate = if (k === active && mode == Mode.PRESS) flick?.let { k.flicks[it] } else null
             val style = when {
-                armed -> KeyStyle.ACTION
+                armed || alternate != null -> KeyStyle.ACTION
+                k.fn == Fn.SHIFT && shiftOn() || k.fn == Fn.LOCK && lockOn -> KeyStyle.TINT
                 k.fn == Fn.ENTER && listener?.stripActionActive() == true -> KeyStyle.FUNC
                 else -> k.style
             }
@@ -304,9 +337,9 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
             val sink = pressDy * pv
             val kr = tmpRect.apply { set(rect.left + inset, rect.top + inset + sink, rect.right - inset, rect.bottom - inset + sink) }
             var fill = when (style) {
-                KeyStyle.NORMAL -> Colors.blend(t.surface, t.surfacePressed, pv)
+                KeyStyle.NORMAL -> Colors.blend(t.surface, pressedFace, pv)
                 KeyStyle.FUNC, KeyStyle.SOFT -> Colors.blend(t.soft, t.softPressed, pv)
-                KeyStyle.ACTION -> Colors.blend(t.accent, t.accentPressed, pv)
+                KeyStyle.ACTION -> if (alternate != null) t.accent else Colors.blend(t.accent, t.accentPressed, pv)
                 KeyStyle.TINT -> Colors.blend(t.accentSoft, t.accent, pv * 0.3f)
             }
             // the trackpad: every key but space melts into the same soft surface
@@ -343,26 +376,54 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 KeyStyle.FUNC -> t.inkSoft
                 else -> t.ink
             }
-            if (isSpace) drawSpace(c, kr, k.label, tp, base = rect, moving = g != null) else drawKeyContent(c, k, kr, la, ink)
+            when {
+                isSpace -> drawSpace(c, kr, k.label, tp, base = rect, moving = takingSnapshot || (g != null && sp < 1f))
+                alternate != null -> drawFlick(c, kr, flickLabel(k, alternate), la)
+                else -> drawKeyContent(c, k, kr, la, ink)
+            }
         }
         if (g != null) {
             c.restore()
-            if (swap.running) {
-                // the keyboard that left, on its way out the other side
-                ghostPaint.alpha = (255 * (1f - sp)).toInt()
-                c.drawBitmap(g, -swapDir * sp * travel, 0f, ghostPaint)
-                moving = true
-            } else { spare = g; ghost = null }
+            if (sp < 1f) moving = true else finishSwap()
         }
         if (moving) postInvalidateOnAnimation() else if (animating) postShortFrame()
     }
 
     private fun shiftOn() = listener?.shiftState()?.on == true
 
+    private fun flickLabel(k: Key, output: Output) =
+        if (!mathMode && shiftOn() && k.isLetter) listener?.flickLabel(k, output) ?: output.label else output.label
+
     fun displayLabel(k: Key): String {
         val m = k.main ?: return k.label ?: ""
         val s = k.label ?: m.label
         return if (!mathMode && k.isLetter && shiftOn()) s.uppercase() else s
+    }
+
+    /** While a valid flick is armed, the key itself shows exactly what release will type.
+     * The preview bubble is optional. Returning to the center restores the ordinary key. */
+    private fun drawFlick(c: Canvas, rect: RectF, label: String, alpha: Float) {
+        val direction = flick ?: return
+        val x = rect.centerX()
+        val y = rect.centerY()
+        textPaint.color = Colors.fade(theme.onAccent, alpha)
+        textPaint.typeface = Ui.medium
+        textPaint.textSize = min(sp(Ui.KEY * look.labelScale), rect.height() * 0.62f)
+        fitText(label, rect.width() - dp(10f), textPaint)
+        if (label.codePointCount(0, label.length) == 1 && !label[0].isLetterOrDigit()) {
+            drawByBounds(c, label, x, y, textPaint)
+        } else drawText(c, label, x, y, textPaint)
+        val d = dp(3f)
+        val half = minOf(rect.width(), rect.height()) * 0.15f
+        val radius = dp(0.9f)
+        keyPaint.color = Colors.fade(theme.onAccent, 0.72f * alpha)
+        if (direction == Dir.UP || direction == Dir.DOWN) {
+            val cy = if (direction == Dir.UP) rect.top + d else rect.bottom - d
+            c.drawRoundRect(x - half, cy - radius, x + half, cy + radius, radius, radius, keyPaint)
+        } else {
+            val cx = if (direction == Dir.LEFT) rect.left + d else rect.right - d
+            c.drawRoundRect(cx - radius, y - half, cx + radius, y + half, radius, radius, keyPaint)
+        }
     }
 
     private fun drawKeyContent(c: Canvas, k: Key, rect: RectF, labelAlpha: Float, ink: Int) {
@@ -378,8 +439,9 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         if (fn != null) {
             when {
                 fn == Fn.BACKSPACE && swipe != null -> {
-                    textPaint.textSize = sp(Ui.KEY_WORD)
+                    textPaint.textSize = min(sp(Ui.KEY_WORD), rect.height() * 0.6f)
                     textPaint.typeface = Ui.medium
+                    fitText(swipe.label, rect.width() - dp(5f), textPaint)
                     drawText(c, swipe.label, cx, cy, textPaint)
                 }
                 fn == Fn.SHIFT -> {
@@ -395,7 +457,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 }
                 k.label != null || !Icons.all.containsKey(fn.id) -> {
                     val tint = k.style == KeyStyle.TINT
-                    textPaint.textSize = sp(Ui.KEY_WORD * look.labelScale)
+                    textPaint.textSize = min(sp(Ui.KEY_WORD * look.labelScale), rect.height() * 0.6f)
                     textPaint.typeface = if (tint) Ui.medium else Ui.regular
                     val label = k.label ?: fn.id
                     fitText(label, rect.width() - dp(8f), textPaint)
@@ -410,6 +472,26 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val mode = look.hintMode
         // 只第一排数字: a key's corner shows its digit only
         val hints = mode == "all" || (mode == "digits" && k.flicks[Dir.UP]?.label?.singleOrNull()?.isDigit() == true)
+        val fl = k.flicks
+        val up = hints && fl.containsKey(Dir.UP)
+        val fourWay = look.showAllHints && mode == "all"
+        val down = fourWay && fl.containsKey(Dir.DOWN)
+        // Respect both size sliders. On compact keys give upper/lower hints separate bands,
+        // then fit the main character between them rather than shrinking only by width.
+        val h = rect.height()
+        val hintSize = minOf(sp(Ui.HINT * look.hintScale), h * 0.24f, rect.width() * 0.42f)
+        val reserve = hintSize + min(dp(4f), h * 0.08f)
+        val dir = when {
+            up == down -> 0
+            up -> 1
+            else -> -1
+        }
+        val labelY = cy + dir * max(dp(2f), reserve - h * 0.25f)
+        val maxHeight = when {
+            up && down -> h - 2 * reserve
+            up || down -> h * 0.54f
+            else -> h * 0.78f
+        }
         textPaint.typeface = Ui.regular
         textPaint.textSize = sp(
             when {
@@ -421,24 +503,27 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 else -> 16f
             } * look.labelScale
         )
-        fitText(label, rect.width() - dp(6f), textPaint)
-        if (!mathMode && single && label.isNotEmpty() && !label[0].isLetterOrDigit()) drawByBounds(c, label, cx, cy, textPaint)
-        else drawText(c, label, cx, cy + if (!hints || k.flicks[Dir.UP] == null) 0f else dp(2f), textPaint)
+        textPaint.textSize = min(textPaint.textSize, maxHeight)
+        val sides = fourWay && (fl.containsKey(Dir.LEFT) || fl.containsKey(Dir.RIGHT))
+        val sideWidth = min(rect.width() * 0.24f, hintSize + dp(3f))
+        fitText(label, rect.width() - if (sides) 2 * sideWidth else dp(6f), textPaint)
+        if (!mathMode && single && label.isNotEmpty() && !label[0].isLetterOrDigit()) drawByBounds(c, label, cx, labelY, textPaint)
+        else drawText(c, label, cx, labelY, textPaint)
 
-        if (!hints) return
+        if (!hints || fl.isEmpty()) return
         hintPaint.color = if (k.style == KeyStyle.ACTION) theme.onAccent else theme.hint
         hintPaint.alpha = a
-        hintPaint.textSize = sp(Ui.HINT * look.hintScale)
+        hintPaint.textSize = hintSize
         hintPaint.typeface = Ui.regular
-        val fl = k.flicks
-        if (look.showAllHints && mode == "all") {
-            fl[Dir.UP]?.let { drawText(c, hintLabel(it.label), cx, rect.top + hintPaint.textSize * 0.75f, hintPaint) }
-            fl[Dir.DOWN]?.let { drawText(c, hintLabel(it.label), cx, rect.bottom - hintPaint.textSize * 0.75f, hintPaint) }
-            fl[Dir.LEFT]?.let { drawText(c, hintLabel(it.label), rect.left + hintPaint.measureText(it.label) / 2 + dp(4f), cy, hintPaint) }
-            fl[Dir.RIGHT]?.let { drawText(c, hintLabel(it.label), rect.right - hintPaint.measureText(it.label) / 2 - dp(4f), cy, hintPaint) }
+        if (fourWay) {
+            val w = rect.width() - dp(6f)
+            fl[Dir.UP]?.let { drawHint(c, flickLabel(k, it), cx, rect.top + hintSize * 0.75f, w, hintSize) }
+            fl[Dir.DOWN]?.let { drawHint(c, flickLabel(k, it), cx, rect.bottom - hintSize * 0.75f, w, hintSize) }
+            fl[Dir.LEFT]?.let { drawHint(c, flickLabel(k, it), rect.left + sideWidth * 0.55f, cy, sideWidth * 0.8f, hintSize) }
+            fl[Dir.RIGHT]?.let { drawHint(c, flickLabel(k, it), rect.right - sideWidth * 0.55f, cy, sideWidth * 0.8f, hintSize) }
         } else fl[Dir.UP]?.let {
-            val h = hintLabel(it.label)
-            val top = rect.top + dp(4f) + hintPaint.textSize * 0.5f
+            val h = hintLabel(flickLabel(k, it))
+            val top = rect.top + reserve - hintSize * 0.5f
             // Thin punctuation needs slightly more ink than digits at this size.
             if (h == "'" || h == "’" || h == "‘" || h == "-" || h == "−" || h == "_") {
                 hintPaint.typeface = Ui.medium
@@ -468,10 +553,18 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         }
     }
 
+    private fun drawHint(c: Canvas, value: String, x: Float, y: Float, w: Float, size: Float) {
+        val label = hintLabel(value)
+        hintPaint.textSize = size
+        fitText(label, w, hintPaint)
+        if (hintPaint.textSize < size * 0.55f) c.drawCircle(x, y, dp(1.4f), hintPaint)
+        else drawText(c, label, x, y, hintPaint)
+    }
+
     /** Shrinks [p]'s text size so [s] fits in [maxW]. */
     private fun fitText(s: String, maxW: Float, p: Paint) {
         val tw = p.measureText(s)
-        if (tw > maxW && tw > 0f) p.textSize *= maxW / tw
+        if (tw > maxW && tw > 0f) p.textSize *= maxW.coerceAtLeast(1f) / tw
     }
 
     /** Short form of a hint so it stays in the key's corner (—— is shown as one dash). */
@@ -484,6 +577,9 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         c.drawText(s, x + p.measureText(s) / 2 - bounds.exactCenterX(), y - bounds.exactCenterY(), p)
     }
 
+    /** A width-aware threshold shared by feedback, the on-key indicator and release. */
+    private fun switchAt(width: Float) = min(dp(24f), width * 0.36f)
+
     /**
      * The space key: the language's name (swapping when the language changes, sliding while the
      * finger swipes), and 小K before it. [base] is the key's place unpressed ([rect] is where it
@@ -491,7 +587,8 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
      */
     private fun drawSpace(c: Canvas, rect: RectF, fixedLabel: String?, tp: Float, base: RectF = rect, moving: Boolean = false) {
         var shark = false
-        textPaint.textSize = sp(13.5f * look.labelScale)
+        val fontSize = min(sp(13.5f * look.labelScale), rect.height() * 0.5f)
+        textPaint.textSize = fontSize
         textPaint.typeface = Ui.regular
         c.save()
         c.clipRect(rect)
@@ -502,28 +599,43 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
             textPaint.alpha = (255 * tp).toInt()
             iconPaint.color = theme.accent
             iconPaint.alpha = textPaint.alpha
-            val label = "拖动移动光标"
+            val arrows = rect.width() >= dp(88f)
+            val label = if (rect.width() < dp(116f)) "光标" else "拖动移动光标"
+            fitText(label, rect.width() - dp(if (arrows) 48f else 8f), textPaint)
             val half = textPaint.measureText(label) / 2
             drawText(c, label, cx, cy, textPaint)
-            Icons.draw(c, "left", cx - half - dp(14f), cy, dp(16f), iconPaint)
-            Icons.draw(c, "right", cx + half + dp(14f), cy, dp(16f), iconPaint)
+            if (arrows) {
+                Icons.draw(c, "left", cx - half - dp(14f), cy, dp(16f), iconPaint)
+                Icons.draw(c, "right", cx + half + dp(14f), cy, dp(16f), iconPaint)
+            }
         }
         if (tp < 1f) {
             val fade = 1f - tp
-            textPaint.color = theme.hint
-            val label = fixedLabel ?: listener?.spaceLabel() ?: ""
-            if (label == "分隔" || label == "取消分隔") {
+            textPaint.textSize = fontSize
+            textPaint.color = theme.inkSoft
+            // The service has already changed languages when it requests the outgoing
+            // snapshot. Use the label on the old keys, even for the globe-button switch.
+            val label = when {
+                fixedLabel != null -> fixedLabel
+                takingSnapshot -> paintedSpaceLabel.orEmpty()
+                else -> listener?.spaceLabel().orEmpty().also { paintedSpaceLabel = it }
+            }
+            val separator = label == "分隔" || label == "取消分隔"
+            if (separator) {
                 textPaint.color = theme.accent
                 textPaint.typeface = Ui.medium
-                fitText(label, rect.width() - dp(8f), textPaint)
             }
             val off = spaceOffset.value
             val p = spaceSwap.value
             val old = oldSpaceLabel
-            val kay = fixedLabel == null && listener?.kayOnSpace() == true
+            val kay = fixedLabel == null && listener?.kayOnSpace() == true && rect.width() > sharkFace() + dp(28f)
+            val faceW = if (kay) sharkFace() + dp(5f) else 0f
+            val room = rect.width() - faceW
+            fitText(label, room - dp(12f), textPaint)
             val now = Motion.now()
             if (old != null && p < 1f) {
                 // the names slide past each other; 小K glides from before the one to before the other
+                fitText(old, room - dp(12f), textPaint)
                 val og = if (kay) sharkGeometry(rect, old, 0f) else null
                 val ng = if (kay) sharkGeometry(rect, label, 0f) else null
                 textPaint.alpha = (255 * (1 - p) * fade).toInt()
@@ -532,7 +644,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 drawText(c, label, (ng?.labelX ?: cx) - spaceSwapDir * (1 - p) * rect.width() * 0.5f, cy, textPaint)
                 if (og != null && ng != null) {
                     shark = true
-                    placeShark(c, rect, base, og.sharkX + (ng.sharkX - og.sharkX) * p, cx, (255 * fade).toInt(), label, moving, now)
+                    placeShark(c, rect, base, og.sharkX + (ng.sharkX - og.sharkX) * p, cx, (255 * fade).toInt(), moving, now)
                 }
             } else {
                 textPaint.alpha = (255 * fade * (1 - min(1f, abs(off) / rect.width()) * 0.5f)).toInt()
@@ -542,13 +654,31 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                     // a nibble nudges the name
                     val push = if (listener?.kayShy() == true) 0f else SharkLife.push(now) * Shark.cellFor(geo.size)
                     drawText(c, label, geo.labelX + push, cy, textPaint)
-                    placeShark(c, rect, base, geo.sharkX, cx + off, textPaint.alpha, label, moving, now)
+                    placeShark(c, rect, base, geo.sharkX, cx + off, textPaint.alpha, moving, now)
                 } else drawText(c, label, cx + off, cy, textPaint)
-                if (abs(off) > dp(8f)) {
-                    // which way the language list turns
-                    iconPaint.color = theme.accent
-                    iconPaint.alpha = (255 * fade * min(1f, abs(off) / dp(40f))).toInt()
-                    Icons.draw(c, if (off > 0) "left" else "right", if (off > 0) rect.left + dp(18f) else rect.right - dp(18f), cy, dp(16f), iconPaint)
+                if (mode == Mode.SPACE_SWIPE && abs(off) > dp(4f)) {
+                    // The newly exposed side shows the swipe direction. The fill switches on
+                    // at precisely the same distance as the haptic and the language change.
+                    val threshold = switchAt(base.width())
+                    val armed = abs(off) >= threshold
+                    val x = if (off > 0) rect.left + dp(15f) else rect.right - dp(15f)
+                    if (armed) {
+                        keyPaint.color = Colors.fade(theme.accent, fade)
+                        c.drawCircle(x, cy, dp(10f), keyPaint)
+                    }
+                    iconPaint.color = Colors.fade(if (armed) theme.onAccent else theme.accent, fade)
+                    Icons.draw(c, if (off > 0) "right" else "left", x, cy, dp(15f), iconPaint)
+                } else if (fixedLabel == null && !separator && label.isNotEmpty() && look.hintMode == "all" &&
+                    (spaceSwipeOverride ?: prefs.spaceSwipe) == SpaceSwipe.LANGUAGE &&
+                    room - textPaint.measureText(label) - 2 * abs(off) >= dp(54f)) {
+                    // Pairs of quiet chevrons are reserved for a space key that actually slides.
+                    iconPaint.color = Colors.fade(theme.hint, fade * 0.60f)
+                    c.save(); c.rotate(90f, cx, cy)
+                    val edge = rect.width() / 2 - dp(14f)
+                    Icons.draw(c, "chevron", cx, cy + edge, dp(17f), iconPaint)
+                    c.rotate(180f, cx, cy)
+                    Icons.draw(c, "chevron", cx, cy + edge, dp(17f), iconPaint)
+                    c.restore()
                 }
             }
         }
@@ -572,6 +702,8 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     /** Where 小K is drawn this frame, and whether the keyboard draws it or its own layer does. */
     private val SHY = Shark.Pose(Shark.Face.COVER)
+    private val LOOK_LEFT = Shark.Pose(look = -1)
+    private val LOOK_RIGHT = Shark.Pose(look = 1)
     private val sharkRect = RectF()
     private val sharkBase = RectF()
     private var sharkX = 0f
@@ -579,23 +711,29 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private var sharkAlpha = 255
     private var lastPush = 0
 
-    private fun placeShark(c: Canvas, rect: RectF, base: RectF, x: Float, subX: Float, alpha: Int, label: String, moving: Boolean, now: Long) {
+    private fun placeShark(c: Canvas, rect: RectF, base: RectF, x: Float, subX: Float, alpha: Int, moving: Boolean, now: Long) {
         sharkRect.set(rect); sharkBase.set(base); sharkX = x; sharkSubX = subX; sharkAlpha = alpha
         // calm or pressed or swiped, it is drawn by its own small layer over the key (its frames then
         // repaint the space key alone); while the whole keyboard slides, here, so it slides along
         if (moving || parent !is android.widget.FrameLayout) {
-            invalidateIn(drawShark(c, now))
+            val wait = drawShark(c, now)
+            if (wait >= 0L && !moving) invalidateIn(wait)
             sharkLayer(false)
         } else sharkLayer(true)
     }
 
-    /** The shark and what it says under the name, at [sharkX]; the ms until its next change (0: keep going). */
+    /** Milliseconds to the next change, zero for next frame, negative for no timer. */
     private fun drawShark(c: Canvas, now: Long): Long {
         val rect = sharkRect
-        if (listener?.kayShy() == true) {
-            // not looking: fins over its eyes, nothing moves, nothing said, nothing redrawn
-            Shark.drawCrisp(c, sharkX, rect.centerY(), sharkFace() * 0.9f, SHY, alpha = sharkAlpha)
-            return 60_000L
+        val gesture = when {
+            listener?.kayShy() == true -> SHY
+            mode != Mode.SPACE_SWIPE -> null
+            spaceOffset.value < 0f -> LOOK_LEFT
+            else -> LOOK_RIGHT
+        }
+        if (gesture != null) {
+            Shark.drawCrisp(c, sharkX, rect.centerY(), sharkFace() * 0.9f, gesture, alpha = sharkAlpha)
+            return -1L
         }
         val wait = Shark.drawLive(c, sharkX, rect.centerY(), sharkFace() * 0.9f, alpha = sharkAlpha, still = true)
         val words = SharkLife.saying(now) ?: return wait
@@ -630,6 +768,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
             c.clipRect(sharkRect)
             val wait = drawShark(c, now)
             c.restore()
+            if (wait < 0L) return
             if (wait == 0L) postInvalidateOnAnimation() else postDelayed(tick, wait)
             val push = SharkLife.push(now)
             if (push != lastPush) { lastPush = push; this@KeyboardView.invalidate() }
@@ -799,6 +938,9 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     private fun start(e: MotionEvent, index: Int) {
+        // A fast typist should never have to wait for the incoming keys to settle.
+        finishSwap()
+        spaceSwap.set(1f)
         val x = e.getX(index)
         val y = e.getY(index)
         val hit = keyAt(x, y)
@@ -858,7 +1000,8 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 val w = activeRect?.width() ?: width.toFloat()
                 val prev = spaceOffset.value
                 val next = (dx * 0.7f).coerceIn(-w * 0.45f, w * 0.45f)
-                if (abs(prev) < dp(24f) && abs(next) >= dp(24f)) listener?.onFeedback(Feel.GESTURE)
+                val threshold = switchAt(w)
+                if (abs(prev) < threshold && abs(next) >= threshold) listener?.onFeedback(Feel.GESTURE)
                 spaceOffset.drag(next)
                 invalidate()
             }
@@ -893,6 +1036,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 if (hypot(dx, dy) < threshold) {
                     if (flick != null) {
                         flick = null
+                        invalidate()
                         if (k.main != null && prefs.keyPreview) overlay?.showPreview(previewRect(activeRect!!), displayLabel(k), null)
                     }
                 } else {
@@ -908,8 +1052,10 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                             val d = if (abs(dx) > abs(dy)) (if (dx > 0) Dir.RIGHT else Dir.LEFT) else (if (dy > 0) Dir.DOWN else Dir.UP)
                             if (d != flick) {
                                 flick = d
+                                invalidate()
                                 val out = k.flicks[d]
-                                if (prefs.keyPreview) overlay?.showPreview(previewRect(activeRect!!), out?.label ?: displayLabel(k), if (out != null) d else null)
+                                if (prefs.keyPreview) overlay?.showPreview(previewRect(activeRect!!),
+                                    out?.let { flickLabel(k, it) } ?: displayLabel(k), if (out != null) d else null)
                             }
                         }
                     }
@@ -976,14 +1122,18 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
             }
             Mode.SPACE_SWIPE -> {
                 val off = spaceOffset.value
-                if (abs(off) > dp(24f)) {
+                if (abs(off) >= switchAt(activeRect?.width() ?: width.toFloat())) {
                     val dir = if (off < 0) 1 else -1
                     oldSpaceLabel = listener?.spaceLabel()
                     val nl = listener?.onSwitchLanguage(dir)
                     if (nl != null) {
-                        spaceSwapDir = if (off < 0) -1 else 1
-                        spaceSwap.set(0f)
-                        spaceSwap.animateTo(1f, dur(240), Motion.MOVE)
+                        // The space label already travels with the whole keyboard when a
+                        // snapshot is available. Only animate it separately on a fixed layout.
+                        if (ghost == null) {
+                            spaceSwapDir = if (off < 0) -1 else 1
+                            spaceSwap.set(0f)
+                            spaceSwap.animateTo(1f, dur(240), Motion.MOVE)
+                        }
                         spaceOffset.snap(0f)
                     }
                 }
@@ -1015,6 +1165,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         touch?.save()
         ghost?.recycle(); ghost = null
         spare?.recycle(); spare = null
+        paintedSpaceLabel = null
         if (mode != Mode.NONE) finish(commit = false)
         handler.removeCallbacksAndMessages(null)
     }

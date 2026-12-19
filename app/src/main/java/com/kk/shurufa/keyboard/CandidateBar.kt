@@ -99,6 +99,8 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private var preedit = ""
     private var caret = -1          // caret position in the preedit, -1 when at the end
     private var candidates: List<String> = emptyList()
+    private var markedCandidate = -1
+    private var markedCharacter = -1
     // Positions live in the row's coordinates. Drawing, touch and TalkBack share the same cells.
     // Retain only geometry between lists, never the text of the previous composition.
     private class Cell {
@@ -128,7 +130,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
             val cell = cells[i]
             var w = tp.measureText(candidates[i]) + dp(24f)
             val note = notes.getOrNull(i).orEmpty()
-            cell.badge = note.isNotEmpty() && isBadge(note)
+            cell.badge = note.isNotEmpty() && (sourceName(note) != null || isCorrection(note))
             if (note.isNotEmpty()) {
                 tp.textSize = noteSize
                 cell.noteWidth = tp.measureText(note)
@@ -186,6 +188,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private val hits = Hits()
     private val preeditRect = RectF()
     private var preeditLeft = 0f
+    private var preeditRight = 0f
     private var preeditCursor = 0f
     private var headerSize = 0f
     private var clippedLabel: String? = null
@@ -249,14 +252,11 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 if (r.left >= rowRight) break
                 r.left = max(0f, r.left)
                 r.right = minOf(r.right, rowRight)
-                val note = when (val mark = notes.getOrNull(i).orEmpty()) {
-                    "云" -> "云联想"
-                    "AI" -> "AI 候选"
-                    "原" -> "恢复原词"
-                    "换" -> "切换英俄键位"
-                    else -> mark.replace("→", "改为").replace("⇄", "调换为")
-                }
-                val name = if (note.isEmpty()) candidates[i] else "${candidates[i]}，$note"
+                val mark = notes.getOrNull(i).orEmpty()
+                val note = sourceName(mark) ?: mark.replace("→", "改为").replace("⇄", "调换为")
+                val detail = if (!next && i == markedCandidate && markedCharacter >= 0)
+                    "，第" + (markedCharacter + 1) + "字为" + candidates[i][markedCharacter] else ""
+                val name = if (note.isEmpty()) candidates[i] else "${candidates[i]}，$note" + detail
                 out += Readable(name, r) { listener?.onCandidate(if (next) -1 - i else i) }
             }
         }
@@ -388,6 +388,22 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         if (!sameRow) {
             cancelCandidateTouch()
             resetRow()
+            // The AI slot may sit between the two Mandarin readings. Only
+            // underline a single proven difference, never a partial word.
+            markedCandidate = (0 until minOf(3, cands.size)).firstOrNull {
+                annotations.getOrNull(it) == "整句" || annotations.getOrNull(it) == "习惯"
+            } ?: -1
+            markedCharacter = -1
+            if (markedCandidate >= 0) {
+                val word = cands[markedCandidate]
+                val other = cands.getOrNull(when {
+                    markedCandidate != 0 -> 0
+                    annotations.getOrNull(1) == "AI" -> 2
+                    else -> 1
+                })
+                if (other != null && word.length == other.length && word.length in 2..24)
+                    markedCharacter = word.indices.singleOrNull { word[it] != other[it] } ?: -1
+            }
         }
         if (caretIndex != caret) preeditRect.setEmpty()
         preedit = pre; candidates = cands; notes = annotations; caret = caretIndex; predictionLabel = ""
@@ -612,9 +628,20 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     private var pressedTool: Tool? = null
 
-    /** A mark on a word (AI, 云, a correction), as against a rare character's reading. */
-    private fun isBadge(note: String) = note == "AI" || note == "云" || note == "原" || note == "换" ||
-        note.contains('→') || note.contains('⇄') ||
+    /** One vocabulary for both the compact printed labels and TalkBack. */
+    private fun sourceName(mark: String): String? = when (mark) {
+        "云" -> "云联想"
+        "AI" -> "AI 候选"
+        "原" -> "恢复原词"
+        "换" -> "切换英俄键位"
+        "整句" -> "整句候选"
+        "习惯" -> "个人习惯"
+        "英" -> "英语候选"
+        "俄" -> "俄语候选"
+        else -> null
+    }
+
+    private fun isCorrection(note: String) = note.contains('→') || note.contains('⇄') ||
         note.startsWith("多") || note.startsWith("漏")
 
     // At very large system font scales keep both lines inside the fixed-height bar.
@@ -647,11 +674,13 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
             val cursor = if (caret >= 0) preeditAdvance(caret) else full
             // While editing a long line leave context on both sides of the caret.
             preeditLeft = x0 - (cursor - room / 2f).coerceIn(0f, (full - room).coerceAtLeast(0f))
+            preeditRight = preeditLeft + full
             preeditCursor = preeditLeft + cursor
             preeditRect.set(0f, 0f, minOf(rowRight, full + x0 * 2), dp(18f))
         }
         c.save(); c.clipRect(0f, 0f, rowRight, dp(18f))
         c.drawText(preedit, preeditLeft, dp(14f), tp)
+        drawEdges(c, 0f, dp(18f), preeditLeft < 0f, preeditRight > rowRight)
         if (caret in 0 until preedit.length) {
             bg.color = Colors.fade(theme.accent, a)
             c.drawRect(preeditCursor - dp(0.8f), dp(3.5f), preeditCursor + dp(0.8f), dp(16f), bg)
@@ -680,8 +709,9 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
             if (rect.left >= stop) break
             // Space commits this word. Keep the accent visible even with a custom low-contrast font.
             val first = i == 0 && composing
-            if (first || i == pressedCand) {
-                bg.color = Colors.fade(if (i == pressedCand) theme.softPressed else theme.accentSoft, a)
+            val pressed = i == pressedCand
+            if (first || pressed) {
+                bg.color = Colors.fade(if (pressed) theme.accent else theme.accentSoft, a)
                 c.drawRoundRect(rect.left + dp(2f), rect.top, rect.right - dp(2f), rect.bottom, r, r, bg)
             }
             val note = notes.getOrNull(i).orEmpty()
@@ -694,20 +724,42 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
             }
             tp.textSize = size
             tp.textAlign = if (note.isEmpty()) Paint.Align.CENTER else Paint.Align.LEFT
-            tp.color = Colors.fade(if (first) theme.accent else theme.ink, a)
+            tp.color = Colors.fade(when {
+                pressed -> theme.onAccent
+                first -> theme.accent
+                else -> theme.ink
+            }, a)
             drawText(c, candidates[i], wordX, lineCy, tp)
+            if (composing && i == markedCandidate && markedCharacter >= 0) {
+                val word = candidates[i]
+                val left = wordX + tp.measureText(word, 0, markedCharacter)
+                val width = tp.measureText(word, markedCharacter, markedCharacter + 1)
+                val y = minOf(rect.bottom - dp(2.2f), lineCy + size * .57f)
+                bg.color = Colors.fade(if (pressed) theme.onAccent else theme.accent, a)
+                c.drawRoundRect(left + width * .12f, y, left + width * .88f, y + dp(1.4f), dp(1f), dp(1f), bg)
+            }
             if (note.isNotEmpty()) {
                 // Readings sit beside the word, never on top of the pinyin. Source/correction
                 // marks have a tinted label so a correction cannot be mistaken for more input.
                 val right = if (leading) wordX - dp(4f) else rect.right - dp(12f)
                 val x = right - cell.noteWidth - if (cell.badge) dp(4f) else 0f
-                if (cell.badge && !first) {
+                if (cell.badge) {
                     val h = noteSize / 2 + dp(3f)
-                    bg.color = Colors.fade(theme.accentSoft, a)
+                    // The first word already has a tinted surface. An inset label keeps the
+                    // source distinct from a short word or the end of a long mixed-language line.
+                    bg.color = when {
+                        pressed -> Colors.fade(theme.onAccent, a * 0.18f)
+                        first -> Colors.fade(theme.surface, a * 0.78f)
+                        else -> Colors.fade(theme.accentSoft, a)
+                    }
                     c.drawRoundRect(x - dp(4f), lineCy - h, right, lineCy + h, dp(4f), dp(4f), bg)
                 }
                 tp.textSize = noteSize
-                tp.color = Colors.fade(if (cell.badge) theme.accent else theme.inkSoft, a)
+                tp.color = Colors.fade(when {
+                    pressed -> theme.onAccent
+                    cell.badge -> theme.accent
+                    else -> theme.inkSoft
+                }, a)
                 drawText(c, note, x, lineCy, tp)
             }
         }
@@ -718,18 +770,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         }
         tp.typeface = Ui.regular
         c.restore()
-        // soft edges where the row goes on past what is shown
-        val fw = dp(18f)
-        val clipR = width - endW
-        if (scrollX0 > 1f) {
-            val sh = edgeL ?: LinearGradient(0f, 0f, fw, 0f, theme.background, Colors.alpha(theme.background, 0), Shader.TileMode.CLAMP).also { edgeL = it }
-            drawFade(c, sh, 0f, top, fw, height.toFloat())
-        }
-        if (scrollX0 < scrollMax - 1f) {
-            if (edgeAt != clipR) { edgeR = null; edgeAt = clipR }
-            val sh = edgeR ?: LinearGradient(clipR - fw, 0f, clipR, 0f, Colors.alpha(theme.background, 0), theme.background, Shader.TileMode.CLAMP).also { edgeR = it }
-            drawFade(c, sh, clipR - fw, top, clipR, height.toFloat())
-        }
+        drawEdges(c, top, height.toFloat(), scrollX0 > 1f, scrollX0 < scrollMax - 1f)
         val ex = width - endW / 2
         val action = if (composing) "expand" else "dismiss"
         if (pressedTarget == action) {
@@ -807,6 +848,21 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private var edgeAt = 0f
 
     override fun onThemeChanged() { edgeL = null; edgeR = null }
+
+    /** The pinyin and the words scroll independently but use the same pair of edge fades. */
+    private fun drawEdges(c: Canvas, top: Float, bottom: Float, left: Boolean, right: Boolean) {
+        val fw = dp(18f)
+        val clipR = rowRight
+        if (left) {
+            val sh = edgeL ?: LinearGradient(0f, 0f, fw, 0f, theme.background, Colors.alpha(theme.background, 0), Shader.TileMode.CLAMP).also { edgeL = it }
+            drawFade(c, sh, 0f, top, fw, bottom)
+        }
+        if (right) {
+            if (edgeAt != clipR) { edgeR = null; edgeAt = clipR }
+            val sh = edgeR ?: LinearGradient(clipR - fw, 0f, clipR, 0f, Colors.alpha(theme.background, 0), theme.background, Shader.TileMode.CLAMP).also { edgeR = it }
+            drawFade(c, sh, clipR - fw, top, clipR, bottom)
+        }
+    }
 
     private val tmp = RectF()
 

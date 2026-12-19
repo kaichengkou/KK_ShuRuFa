@@ -14,7 +14,7 @@ internal class LetterKeys(private val prefs: Prefs) {
 
     /** The letter rows of [layout] with the switches applied; the same list while nothing changed. */
     fun rows(lang: String, layout: KeyboardLayout): List<List<Key>> {
-        val key = "$lang|${prefs.stressMode}|${prefs.topRowScripts}|${prefs.numberRow}|${System.identityHashCode(layout)}"
+        val key = "$lang|${prefs.stressMode}|${prefs.lpHints}|${prefs.topRowScripts}|${prefs.numberRow}|${System.identityHashCode(layout)}"
         if (key != rowsKey) { rowsCache = build(lang, layout); rowsKey = key }
         return rowsCache
     }
@@ -25,9 +25,15 @@ internal class LetterKeys(private val prefs: Prefs) {
             // 重音模式: every Russian vowel flicks up to its stressed form
             base = base.map { row ->
                 row.map { k ->
-                    val ch = k.main?.text
-                    if (ch != null && ch.length == 1 && ch[0] in VOWELS) k.copy(flicks = k.flicks + (Dir.UP to Output.of(ch + "́")))
-                    else k
+                    val ch = k.main?.text?.singleOrNull()
+                    if (ch == null || ch !in VOWELS) k else {
+                        // Keep the original hint (e.g. ₽ on а) within reach on a hold.
+                        val old = k.flicks[Dir.UP]
+                        k.copy(
+                            flicks = k.flicks + (Dir.UP to Output.of("$ch$ACUTE")),
+                            long = if (old != null && prefs.lpHints) k.long + old else k.long,
+                        )
+                    }
                 }
             }
         }
@@ -44,6 +50,11 @@ internal class LetterKeys(private val prefs: Prefs) {
         return listOf(digits) + base
     }
 
+    /** A flick follows Shift like the main key. Explicit long-press case choices do not. */
+    fun isStressFlick(key: Key, output: Output): Boolean =
+        output === key.flicks[Dir.UP] && output.text.length == 2 && output.text[1] == ACUTE &&
+            output.text[0] in VOWELS && output.text[0] == key.main?.text?.singleOrNull() && prefs.stressMode
+
     /**
      * 长按选项 of a key that types something, grouped: symbols (the flick characters, the digit,
      * extra punctuation) in one row right above the key, letters (both cases, accented forms) in
@@ -57,7 +68,12 @@ internal class LetterKeys(private val prefs: Prefs) {
         }
         val symbols = mutableListOf<Output>()
         val letters = mutableListOf<Output>()
-        if (prefs.lpHints) DIRS.forEach { d -> key.flicks[d]?.let { symbols += it } }
+        if (prefs.lpHints) DIRS.forEach { d ->
+            val hint = key.flicks[d] ?: return@forEach
+            // A hold still starts on the up-flick hint. Give the popup its own explicit case.
+            symbols += if (lang == "ru" && isStressFlick(key, hint))
+                Output.of(if (shift.on) hint.text.uppercase() else hint.text) else hint
+        }
         if (prefs.lpDigits && panel == Panel.LETTERS) {
             // the keys on screen (重音 and 上下标 put copies of the layout's keys there), and their
             // top letter row, below the digits when 数字行 is on
@@ -71,7 +87,12 @@ internal class LetterKeys(private val prefs: Prefs) {
             // the case the next tap would not give comes first: it is the one held for
             letters += if (shift.on) listOf(Output.of(low), Output.of(up)) else listOf(Output.of(up), Output.of(low))
         }
-        if (lang == "ru" && m.text.length == 1 && m.text[0] in VOWELS) letters += Output.of(m.text + "́")
+        if (lang == "ru" && m.text.length == 1 && m.text[0] in VOWELS) {
+            val low = m.text + ACUTE
+            val up = low.uppercase()
+            letters += Output.of(if (shift.on) up else low)
+            if (prefs.lpCase) letters += Output.of(if (shift.on) low else up)
+        }
         for (o in key.long) if (o.text.firstOrNull()?.isLetter() == true) letters += o else symbols += o
         val s = symbols.distinctBy { it.text }
         val l = letters.distinctBy { it.text }.filter { o -> s.none { it.text == o.text } }
@@ -83,5 +104,6 @@ internal class LetterKeys(private val prefs: Prefs) {
     companion object {
         val DIRS = listOf(Dir.UP, Dir.DOWN, Dir.LEFT, Dir.RIGHT)
         const val VOWELS = "аеёиоуыэюя"
+        private const val ACUTE = '\u0301'
     }
 }

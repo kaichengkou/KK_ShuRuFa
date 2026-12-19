@@ -1,0 +1,131 @@
+package com.kk.shurufa
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.kk.shurufa.ime.*
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+/** Literal desktop librime menus with syllable boundaries and typo flags. */
+@RunWith(RobolectricTestRunner::class)
+class SentenceReplayTest {
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val tones by lazy { PinyinTones(context).apply { preload() } }
+    private val grammar by lazy { requireNotNull(SentenceGrammar.open(context)) }
+    private val model by lazy { SentenceModel(context.assets.open("data/sentence.kkm"), grammar) }
+
+    @Test fun grammarAndQuantizedWeightsUseTheSameIndexAsTraining() {
+        assertEquals(159885, grammar.value("我想", 0, 2))
+        assertEquals(119974, grammar.value("我想喝咖啡", 2, 5))
+        assertEquals(0, grammar.value("未知123", 0, 5))
+        assertTrue(model.gain("", "今天田气不错", "今天天气不错") > 4.5f)
+        assertEquals(0f, model.gain("", "我们花更多", "我们家更多"))
+        assertEquals(0f, model.gain("", "下午的例会取消了", "下午的理会取消了"))
+        assertEquals(0f, model.gain("", "请帮我问问沈同学有没有空", "请帮我问问神同学有没有空"))
+        assertEquals(0f, model.gain("", "我们去吃饭", "我门去吃范"))
+        val neuralOnly = SentenceModel(context.assets.open("data/sentence.kkm"))
+        assertTrue(neuralOnly.gain("", "今天田气不错", "今天天气不错") in 2.5f..3.5f)
+        assertEquals(0f, model.gain("", "我们花更多", "我们花更多"))
+        assertTrue(runCatching { SentenceModel("XXXX".byteInputStream()) }.isFailure)
+    }
+
+    @Test fun editedPartialAndCorrectedReadingsAreProtected() {
+        val raw = "jintiantianqibucuo"
+        val pre = "jin tian tian qi bu cuo"
+        val words = listOf("今天田气不错", "今天", "今天天气不错")
+        val ranker = SentenceRanker(tones)
+        fun rank(input: String = raw, preedit: String = pre, comments: List<String> = emptyList(),
+                 candidates: List<String> = words) =
+            ranker.rank(input, preedit, "", candidates, comments, model, null, true)
+        assertEquals(2, rank()?.index)
+        assertNull(rank(preedit = "今天 tian qi bu cuo"))
+        assertNull(rank(input = raw.dropLast(1)))
+        assertNull(rank(input = "jttqbc", preedit = "j t t q b c"))
+        assertNull(rank(input = "ji'ntiantianqibucuo"))
+        assertNull(rank(comments = listOf("", "", "〔kk:jit>jin〕")))
+        assertNull(rank(candidates = words.take(2)))
+        assertNull(rank(candidates = listOf("我们花更多", "我们家更多"),
+            input = "womenhuagengduo", preedit = "wo men hua geng duo"))
+        val menu = LocalMenu(context, tones)
+        fun arrange(w: List<String>) = menu.arrange(7, raw, pre, w to emptyList(),
+            false, false, model, null, true)
+        val bar = arrange(words)
+        assertEquals(listOf("今天天气不错", "今天田气不错", "今天"), bar.first)
+        assertEquals("整句", bar.second.first())
+        val grid = words + List(297) { "更多$it" }
+        assertEquals(bar.first, arrange(grid).first.take(3))
+        assertEquals(bar, arrange(words))
+        assertEquals(299, menu.original(299))
+        assertEquals(2, menu.promoted(7, raw))
+        assertNull(menu.promoted(8, raw))
+        assertNull(menu.promoted(7, raw + "a"))
+        menu.clear()
+        assertNull(menu.promoted(7, raw))
+    }
+
+    private class Row(cells: List<String>) {
+        val raw = cells[0]
+        val target = cells[1]
+        val preedit = cells[2]
+        val words = cells.drop(3).map { it.substringBefore('|') }
+        val comments = cells.drop(3).map { it.substringAfter('|', "") }
+    }
+
+    private fun rows(name: String) = requireNotNull(javaClass.getResourceAsStream("/typing/$name.tsv"))
+        .bufferedReader().useLines { lines -> lines.map { Row(it.split('\t')) }.toList() }
+
+    @Test fun compareStrictRanksAndCoverage() {
+        val menu = LocalMenu(context, tones)
+        var gen = 0
+        for (name in listOf("sentence", "sentence_blind", "sentence_fresh")) {
+            val rows = rows(name)
+            for (mode in 0..2) {
+                var hits = 0; var two = 0; var three = 0; var coverage = 0
+                var better = 0; var worse = 0
+                for (r in rows) {
+                    val words = menu.arrange(++gen, r.raw, r.preedit, r.words to r.comments, false,
+                        false, model.takeIf { mode > 0 }, null, mode == 2).first
+                    assertEquals(r.words.sorted(), words.sorted())
+                    val target = r.target
+                    if (mode != 2) assertEquals(r.words.first(), words.first())
+                    if (words.first() == target) hits++
+                    if (target in words.take(2)) two++
+                    if (target in words.take(3)) three++
+                    if (target in words) coverage++
+                    if (words.first() != r.words.first()) {
+                        if (words.first() == target) better++
+                        if (r.words.first() == target) worse++
+                        println("changed $name " + r.words.first() + " -> " + words.first() + " reference=$target")
+                    }
+                }
+                println("replay $name n=" + rows.size + " mode=$mode top1=$hits top2=$two top3=$three " +
+                    "coverage=$coverage gains=$better regressions=$worse")
+                assertEquals(0, worse)
+                if (name == "sentence") {
+                    assertEquals(147, coverage)
+                    assertEquals(if (mode == 2) 139 else 136, hits)
+                    assertEquals(if (mode > 0) 147 else 146, two)
+                }
+            }
+        }
+    }
+
+    @Test fun reportWarmMenuLatency() {
+        val ranker = SentenceRanker(tones)
+        val samples = rows("sentence") + rows("sentence_blind") + rows("sentence_fresh")
+        val lm = model
+        val measured = LongArray(samples.size * 10)
+        repeat(13) { loop ->
+            samples.forEachIndexed { index, r ->
+                val start = System.nanoTime()
+                ranker.rank(r.raw, r.preedit, "", r.words, r.comments, lm, null, true)
+                if (loop >= 3) measured[(loop - 3) * samples.size + index] = System.nanoTime() - start
+            }
+        }
+        measured.sort()
+        println("warm rerank n=" + measured.size + " p50ns=" + measured[measured.size / 2] +
+            " p95ns=" + measured[measured.size * 95 / 100] + " p99ns=" + measured[measured.size * 99 / 100])
+    }
+}

@@ -19,8 +19,8 @@ android {
         applicationId = "com.kk.shurufa"
         minSdk = 26
         targetSdk = 35
-        versionCode = 90
-        versionName = "0.24.0"
+        versionCode = 91
+        versionName = "0.25.0"
         ndk { abiFilters += abis }
         externalNativeBuild {
             cmake { arguments += listOf("-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release") }
@@ -121,7 +121,8 @@ val prepareExtraData by tasks.registering(Exec::class) {
     inputs.dir(rootProject.file("rime-data/rime-ice/cn_dicts"))
     inputs.file(rootProject.file("rime-data/pinyin-data/pinyin.txt"))
     inputs.file(rootProject.file("rime-data/octagram/zh-hans-t-essay-bgw.gram"))
-    inputs.files(rootProject.file("scripts/gen_predict.py"), rootProject.file("scripts/gen_tones.py"))
+    inputs.files(rootProject.file("scripts/gen_predict.py"), rootProject.file("scripts/octagram_ngrams.py"),
+        rootProject.file("scripts/gen_tones.py"))
     outputs.dir(out)
     commandLine("sh", "-c",
         "mkdir -p '$out/data' && " +

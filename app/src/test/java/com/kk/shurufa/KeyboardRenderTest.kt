@@ -114,6 +114,61 @@ class KeyboardRenderTest {
 
     private fun idle(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
 
+    @Test fun flickShowsTheArmedAlternateEvenWithoutAPreviewAndCanRetreat() {
+        prefs.put(Prefs.KEY_PREVIEW, false)
+        kb.setRows(LayoutRepo(ctx).keyboard("zh").rows)
+        bar.showCandidates("jin tian", listOf("今天", "今天下午", "津田"), listOf("", "习惯"))
+        layoutRoot()
+        val q = kb.keyRect { it.main?.text == "q" }!!
+        val x = q.centerX()
+        val y = q.centerY()
+        val up = y - 30f * ctx.resources.displayMetrics.density
+        val frame = Bitmap.createBitmap(kb.width, kb.height, Bitmap.Config.ARGB_8888)
+        fun face(): Int {
+            kb.draw(Canvas(frame))
+            return frame.getPixel((q.left + q.width() * 0.18f).toInt(), y.toInt())
+        }
+        val rest = face()
+        touch(MotionEvent.ACTION_DOWN, x, y)
+        val pressed = face()
+        assertTrue(rest != pressed)
+        touch(MotionEvent.ACTION_MOVE, x, up)
+        assertEquals(kb.theme.accent, face())
+        shot("gesture_flick_no_popup")
+        touch(MotionEvent.ACTION_MOVE, x, y)
+        assertEquals(pressed, face())
+        touch(MotionEvent.ACTION_UP, x, y)
+        assertEquals(rest, face())
+        assertEquals(listOf("out:q"), events)
+    }
+
+    @Test fun languageIndicatorsFollowThePreferenceAndCapsLockStaysVisible() {
+        prefs.put(Prefs.HINT_MODE, "all")
+        kb.setRows(LayoutRepo(ctx).keyboard("en").rows)
+        spaceLabel = "English"
+        layoutRoot()
+        fun frame(): Bitmap = Bitmap.createBitmap(kb.width, kb.height, Bitmap.Config.ARGB_8888).also { kb.draw(Canvas(it)) }
+        val withSwipe = frame()
+        prefs.put(Prefs.SPACE_SWIPE, SpaceSwipe.NONE)
+        assertTrue(!withSwipe.sameAs(frame()))
+        prefs.put(Prefs.SPACE_SWIPE, SpaceSwipe.LANGUAGE)
+        shift = Shift.LOCKED
+        val locked = frame()
+        val caps = kb.keyRect { it.fn == Fn.SHIFT }!!
+        val x = (caps.left + caps.width() * 0.15f).toInt()
+        val y = caps.centerY().toInt()
+        assertTrue(withSwipe.getPixel(x, y) != locked.getPixel(x, y))
+        shot("gesture_caps_locked")
+        kay = true
+        val (sx, sy) = keyCenter { it.fn == Fn.SPACE }
+        val dx = ctx.resources.displayMetrics.density * 44f
+        touch(MotionEvent.ACTION_DOWN, sx, sy)
+        touch(MotionEvent.ACTION_MOVE, sx + dx, sy)
+        shot("gesture_space_swipe")
+        touch(MotionEvent.ACTION_CANCEL, sx + dx, sy)
+        assertTrue(events.isEmpty())
+    }
+
     @Test fun pinyinSplitGapPlacesTheCaretBetweenTheDrawnLetters() {
         kb.setRows(LayoutRepo(ctx).keyboard("zh").rows)
         val selected = mutableListOf<Int>()

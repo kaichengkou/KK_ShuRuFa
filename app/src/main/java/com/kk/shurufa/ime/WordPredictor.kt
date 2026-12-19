@@ -499,6 +499,9 @@ class WordPredictor(private val context: Context, val lang: String) {
          * inside one. Not Chinese, so 这是Андрей ends the context at А.
          */
         fun isWordChar(c: Char): Boolean {
+            // Keep a manually stressed word together. languageOf intentionally
+            // declines the combining mark, so no suffix is corrected or learned.
+            if (c == '\u0301') return true
             if (c == '-' || c == '\'' || c == '’') return true
             if (!c.isLetter()) return false
             val s = Character.UnicodeScript.of(c.code)

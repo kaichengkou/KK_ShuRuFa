@@ -22,6 +22,10 @@ object FakeRime {
         Entry("hao", "好"), Entry("hao", "号"),
         Entry("shijie", "世界"), Entry("shijie", "事件"),
         Entry("nihaoshijie", "你好世界"),
+        Entry("jintiantianqibucuo", "今天田气不错"),
+        Entry("jintiantianqibucuo", "今天"),
+        Entry("jintiantianqibucuo", "今天天气不错"),
+        Entry("lixiang", "理想"), Entry("lixiang", "离乡"), Entry("lixiang", "李想"),
         // KK's corrector: p is a key away from o, and the candidate says so in its comment
         Entry("nihap", "你好", "〔kk:hap>hao〕"),
         Entry("zhongwen", "中文"),
@@ -106,7 +110,11 @@ object FakeRime {
         return false
     }
 
-    fun preedit() = if (chosen.isNotEmpty() && input.isNotEmpty()) "$chosen $input" else chosen + input
+    fun preedit() = if (chosen.isNotEmpty() && input.isNotEmpty()) "$chosen $input" else when (input) {
+        "jintiantianqibucuo" -> "jin tian tian qi bu cuo"
+        "lixiang" -> "li xiang"
+        else -> chosen + input
+    }
 
     fun takeCommit(): String = committed.also { committed = "" }
 
