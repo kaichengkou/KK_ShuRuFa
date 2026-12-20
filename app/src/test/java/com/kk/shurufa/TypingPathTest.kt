@@ -319,6 +319,12 @@ class TypingPathTest {
     }
 
     @Test fun sentenceDefaultsToSecondAndFirstModeAgreesOnSpacePunctuationAndTap() {
+        val prefs = Prefs(ctx)
+        prefs.put(Prefs.ZH_SENTENCE, false)
+        idle()
+        FakeRime.deployGrammar(ctx)
+        prefs.put(Prefs.ZH_SENTENCE, true)
+        idle()
         drainData()
         val raw = "jintiantianqibucuo"
         type(raw)
@@ -326,7 +332,6 @@ class TypingPathTest {
         type(" ")
         assertEquals("今天田气不错", text)
         fieldHas("")
-        val prefs = Prefs(ctx)
         prefs.put(Prefs.ZH_SENTENCE_FIRST, true)
         idle()
         type(raw + " ")

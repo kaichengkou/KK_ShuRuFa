@@ -2,6 +2,8 @@ package com.kk.shurufa
 
 import com.kk.shurufa.rime.RimeBridge
 import com.kk.shurufa.rime.RimeEngine
+import com.kk.shurufa.rime.RimeData
+import com.kk.shurufa.rime.Grammar
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 
@@ -50,6 +52,16 @@ object FakeRime {
     fun reset() {
         input = ""; chosen = ""; committed = ""; gen++
         options.clear(); learned.clear(); context = null
+    }
+
+    /** Run the real grammar install before simulating READY. Release assets are compressed,
+     * so reading the trie through an APK file descriptor is not possible. */
+    fun deployGrammar(ctx: android.content.Context) {
+        val name = Grammar.BUILTIN + ".gram"
+        val manifest = ctx.assets.open("rime/" + RimeData.MANIFEST).bufferedReader().use { RimeData.parse(it.readText()) }
+        val shared = RimeEngine.sharedDir(ctx)
+        RimeData.sync(shared, mapOf(name to manifest.getValue(name))) { ctx.assets.open("rime/$it") }
+        check(RimeData.hash(java.io.File(shared, name)) == manifest.getValue(name))
     }
 
     /** Rime is up: what KkImeService waits for before it sends Chinese keys there. */

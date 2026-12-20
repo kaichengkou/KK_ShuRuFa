@@ -23,7 +23,6 @@ import kotlin.math.min
 class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     var onMic: (() -> Unit)? = null
     var onCancel: (() -> Unit)? = null
-    var onLanguage: (() -> Unit)? = null
     var onMode: (() -> Unit)? = null
     var onUndo: (() -> Unit)? = null
     /** 选模型: (engine, name) pairs, the current one, and what happens on a pick. */
@@ -64,8 +63,6 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         set(v) { field = v; readerChanged(); invalidate() }
     var partial = ""
         set(v) { field = v; invalidate() }
-    var language = "中文"
-        set(v) { field = v; invalidate() }
     var mode = "转文字"
         set(v) { field = v; invalidate() }
     var translating = false
@@ -103,7 +100,6 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
                     pick.readables { id -> dismissPicker(); onEngine?.invoke(id); invalidate() }
             } else hits.all().map { (id, rect) ->
                 val label = when (id) {
-                    "lang" -> "听写语言，$language"
                     "engine" -> "识别方式，$engineName"
                     "mode" -> "输入方式，$mode"
                     "delete" -> "删除"
@@ -182,14 +178,12 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         // corners first: the middle takes the room they leave
         val gap = dp(Ui.CHIP_GAP)
         val space = width - 2 * (m + gap)
-        val compact = chipWidth(language, "language") + chipWidth(engineName, chevron = true) +
-            chipWidth(mode, if (translating) "translate" else null) > space
-        val lang = if (compact) when (language) { "Русский" -> "俄语"; "English" -> "英语"; else -> language } else language
+        val compact = width < dp(360f)
         val target = if (compact) mode.replace("English", "英语").replace("Русский", "俄语") else mode
-        val x = chip(c, "lang", lang, ChipStyle.SOFT, m, m, icon = if (compact) null else "language", maxWidth = space * .3f) + gap
+        val x = m
         val end = chip(c, "mode", target, if (translating) ChipStyle.ACTIVE else ChipStyle.SOFT, width - m, m, alignRight = true,
             icon = if (translating && !compact) "translate" else null, maxWidth = space * .34f)
-        chip(c, "engine", engineName, if (picking) ChipStyle.ACTIVE else ChipStyle.SOFT, x, m, chevron = true, maxWidth = end - x - gap)
+        chip(c, "engine", "中文 · $engineName", if (picking) ChipStyle.ACTIVE else ChipStyle.SOFT, x, m, chevron = true, maxWidth = end - x - gap)
         val bottomY = height - m - ch
         // waiting on the recognizer: 取消 is the way out, so it stands out
         val waiting = look == Look.WORKING || look == Look.LOADING
@@ -296,7 +290,6 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
             picking -> dismissPicker()
             id == "engine" -> { picking = true; pick.reveal() }
             id == "mic" -> onMic?.invoke()
-            id == "lang" -> onLanguage?.invoke()
             id == "mode" -> onMode?.invoke()
             id == "cancel" -> onCancel?.invoke()
             id == "undo" -> onUndo?.invoke()

@@ -83,7 +83,7 @@ internal fun AboutPage() {
         Note("打字、联想、纠错、学习、语音识别都在手机本地完成，学到的东西只存在本机。只有你自己打开并填了 Key 的 AI 功能（改写、翻译、聊天、云联想、AI 候选、AI 写一言）会把相关文字发给你选的服务；密码框、地址栏和临时模式里什么都不发。")
     }
     Group("开源许可") {
-        Note("中文引擎 librime、librime-lua（BSD-3-Clause）与 librime-octagram（GPL-3.0）；雾凇拼音 rime-ice（GPL-3.0）；OpenCC（Apache-2.0）；pinyin-data（MIT）；chinese-poetry（MIT）；FrequencyWords（CC-BY-SA-4.0）与 Tatoeba（CC-BY 2.0 FR）；SenseVoice、whisper.cpp、Silero VAD、ONNX Runtime；Unicode Emoji；ML Kit 翻译。")
+        Note("中文引擎 librime、librime-lua（BSD-3-Clause）与 librime-octagram（GPL-3.0）；雾凇拼音 rime-ice（GPL-3.0）；OpenCC（Apache-2.0）；pinyin-data（MIT）；chinese-poetry（MIT）；FrequencyWords（CC-BY-SA-4.0）与 Tatoeba（CC-BY 2.0 FR）；SenseVoice、Silero VAD、ONNX Runtime；Unicode Emoji；ML Kit 翻译。")
     }
 }
 

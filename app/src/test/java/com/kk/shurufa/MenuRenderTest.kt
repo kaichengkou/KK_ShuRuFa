@@ -170,8 +170,8 @@ class MenuRenderTest {
             "openai|gpt-5-mini" to "OpenAI", "openai|gpt-4o-mini-transcribe" to "OpenAI", "deepseek|deepseek-chat" to "DeepSeek")
             .map { (t, p) -> PickList.Item(t, Llm.shortName(t.substringAfter('|')), p) }
         val vp = com.kk.shurufa.keyboard.VoicePanel(ctx, prefs).apply {
-            look = com.kk.shurufa.keyboard.VoicePanel.Look.READY; status = "点一下开始说话"; language = "中文"; engineName = "Gemini"
-            engines = listOf(PickList.Item("whisper", "本地模型", "SenseVoice · Whisper"), PickList.Item("system", "系统识别", "Android")) + models
+            look = com.kk.shurufa.keyboard.VoicePanel.Look.READY; status = "点一下开始说话"; engineName = "Gemini"
+            engines = listOf(PickList.Item("sensevoice", "中文离线包", "SenseVoice"), PickList.Item("system", "系统识别", "Android")) + models
             engine = "gemini|gemini-3.5-flash-lite"
         }
         val f1 = frame(250, CandidateBar(ctx, prefs).apply { activeTool = Tool.MIC }, vp.also { it.layoutParams = LinearLayout.LayoutParams(-1, (240 * d).toInt()) })

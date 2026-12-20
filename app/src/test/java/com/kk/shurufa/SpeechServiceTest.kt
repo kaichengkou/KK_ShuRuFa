@@ -7,6 +7,11 @@ import com.kk.shurufa.ime.KayPlayback
 import com.kk.shurufa.ime.KaySpeaker
 import com.kk.shurufa.ime.KayVoice
 import com.kk.shurufa.online.Llm
+import com.kk.shurufa.voice.VoiceEngine
+import android.speech.SpeechRecognizer
+import android.speech.RecognizerIntent
+import android.os.Bundle
+import org.robolectric.shadows.ShadowSpeechRecognizer
 import java.net.ServerSocket
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -24,6 +29,42 @@ import java.util.concurrent.atomic.AtomicInteger
 class SpeechServiceTest {
     private val prefs = Prefs(ApplicationProvider.getApplicationContext<Context>())
     private val chosen = "gemini|gemini-3.5-transcribe"
+
+    @Test fun phoneDictationRequestsMandarinAndCommitsOnlyOnce() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        ShadowSpeechRecognizer.setIsOnDeviceRecognitionAvailable(true)
+        val engine = VoiceEngine(context, prefs)
+        val previews = mutableListOf<String>()
+        val sentences = mutableListOf<String>()
+        fun result(s: String) = Bundle().apply {
+            putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf(s))
+        }
+        engine.listener = object : VoiceEngine.Listener {
+            override fun onPartial(text: String) { previews.add(text) }
+            override fun onSegment(text: String, pauseMs: Long) { sentences.add(text) }
+        }
+        try {
+            assertEquals(VoiceEngine.DEVICE, VoiceEngine.selected(context, prefs, false))
+            engine.start(VoiceEngine.DEVICE, localOnly = true)
+            shadowOf(Looper.getMainLooper()).idle()
+            val phone = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
+            assertEquals("zh-CN", phone.lastRecognizerIntent.getStringExtra(RecognizerIntent.EXTRA_LANGUAGE))
+            assertTrue(phone.lastRecognizerIntent.getBooleanExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false))
+            phone.triggerOnReadyForSpeech(Bundle())
+            phone.triggerOnPartialResults(result("明天"))
+            assertEquals(listOf("明天"), previews)
+            assertTrue(sentences.isEmpty())
+            phone.triggerOnEndOfSpeech()
+            phone.triggerOnResults(result("明天下午三点见。"))
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(listOf("明天下午三点见。"), sentences)
+            assertEquals(VoiceEngine.State.IDLE, engine.state)
+            assertTrue(phone.isDestroyed)
+            engine.start(VoiceEngine.SYSTEM, localOnly = true)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(VoiceEngine.State.ERROR, engine.state)
+        } finally { engine.release() }
+    }
 
     @Test fun dedicatedModelsAreOnlyForSpeechAndRemovedAccountsCannotRerouteAudio() {
         prefs.put(Llm.Keys.key("gemini"), "test-only")

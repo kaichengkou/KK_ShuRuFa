@@ -245,6 +245,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
 
     override fun onCreate() {
         super.onCreate()
+        com.kk.shurufa.voice.VoiceModels.cleanLegacyCache(noBackupFilesDir)
         FrameRate.window = window.window
         haptics = Haptics(this, prefs) { window.window?.decorView }
         motion = PanelMotion(prefs) { resources.displayMetrics.density }
@@ -859,7 +860,10 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     }
 
     private fun onRimeState(s: RimeEngine.State) {
-        if (s == RimeEngine.State.READY) applyRimeOptions()
+        if (s == RimeEngine.State.READY) {
+            applyRimeOptions()
+            if (isZh && prefs.zhSentence && !SharkLife.saver) weights.load(prefs.grammar)
+        }
         syncBar()
     }
 

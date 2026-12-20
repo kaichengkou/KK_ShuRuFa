@@ -13,7 +13,11 @@ import org.robolectric.RobolectricTestRunner
 class SentenceReplayTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val tones by lazy { PinyinTones(context).apply { preload() } }
-    private val grammar by lazy { requireNotNull(SentenceGrammar.open(context)) }
+    private val grammar by lazy {
+        FakeRime.deployGrammar(context)
+        FakeRime.ready()
+        requireNotNull(SentenceGrammar.open(context))
+    }
     private val model by lazy { SentenceModel(context.assets.open("data/sentence.kkm"), grammar) }
 
     @Test fun grammarAndQuantizedWeightsUseTheSameIndexAsTraining() {

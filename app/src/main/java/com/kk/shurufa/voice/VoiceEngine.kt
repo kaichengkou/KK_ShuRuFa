@@ -6,6 +6,7 @@ import android.content.Intent
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
@@ -27,9 +28,8 @@ import kotlin.math.sqrt
  * recognized once more and committed ([Listener.onSegment]). After a few seconds without
  * speech the engine stops by itself.
  *
- * SenseVoice shows streaming previews. Whisper, including the bundled multilingual model,
- * shows the final text of each sentence. The [SYSTEM] engine uses
- * Android's recognizer instead, and an AI service ("id|model") hears each sentence once it ends. Callbacks arrive on the main thread.
+ * Chinese dictation uses installed recognition services, optional SenseVoice or
+ * an explicitly selected endpoint. System callbacks arrive on the main thread.
  */
 class VoiceEngine(private val context: Context, private val prefs: Prefs) {
     interface Listener {
@@ -44,13 +44,43 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
     enum class State { IDLE, LOADING, LISTENING, RECOGNIZING, ERROR }
 
     companion object {
-        /** The [Prefs.voiceEngine] of the models on the phone (SenseVoice and Whisper). */
-        const val LOCAL = "whisper"
-        /** The [Prefs.voiceEngine] of Android's own recognizer. */
+        const val AUTO = "auto-zh"
+        const val LOCAL = "sensevoice"
+        const val DEVICE = "device-zh"
         const val SYSTEM = "system"
-    }
 
-    private val viaSystem get() = prefs.voiceEngine == SYSTEM
+        fun hasDevice(ctx: Context): Boolean = Build.VERSION.SDK_INT >= 31 &&
+            runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx) }.getOrDefault(false)
+
+        internal fun choose(request: String, privateOnly: Boolean, downloaded: Boolean, device: Boolean): String {
+            if (request == LOCAL) return LOCAL
+            if (privateOnly || request == AUTO || request == "whisper") return when {
+                downloaded -> LOCAL
+                device -> DEVICE
+                privateOnly || request == "whisper" -> LOCAL
+                else -> SYSTEM
+            }
+            return request
+        }
+
+        fun selected(ctx: Context, prefs: Prefs, localOnly: Boolean): String {
+            val request = prefs.voiceEngine
+            val choice = choose(request, localOnly, VoiceModels.SenseVoiceModel.installed(ctx), hasDevice(ctx))
+            return when (choice) {
+                DEVICE, SYSTEM, LOCAL -> choice
+                else -> com.kk.shurufa.online.Llm.resolveSpeech(prefs, choice) ?: LOCAL
+            }
+        }
+
+        internal fun chineseIntent(autoStop: Int) = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            if (autoStop > 0) putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, autoStop * 1000L)
+            if (Build.VERSION.SDK_INT >= 33)
+                putExtra(RecognizerIntent.EXTRA_ENABLE_FORMATTING, RecognizerIntent.FORMATTING_OPTIMIZE_QUALITY)
+        }
+    }
 
     var listener: Listener? = null
     var state = State.IDLE
@@ -67,8 +97,6 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
     private var capture: Capture? = null
     private var sense: SenseVoice? = null
     private var vad: SileroVad? = null
-    private var whisper = 0L
-    private var whisperModel = ""
     private var system: SpeechRecognizer? = null
 
     private class Capture(val id: Int, val lang: String, val route: VoiceRoute) {
@@ -76,7 +104,6 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
         @Volatile var previews = false
         @Volatile var partialBusy = false
         @Volatile var error: String? = null
-        var whisper = false // decoder thread only
         fun fail(message: String) { error = message; listening = false }
     }
 
@@ -89,29 +116,25 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
         }
     }
 
-    /** Which recognizer [lang] uses with the local engine. */
-    fun usesWhisper(lang: String, localOnly: Boolean = false) =
-        (localOnly || remote() == null) && VoiceModels.shouldUseWhisper(context, prefs, lang)
-
-    /** An AI service chosen for recognition ("id|model"), or null for the phone's own models. */
-    fun remote(): String? = com.kk.shurufa.online.Llm.resolveSpeech(prefs, prefs.voiceEngine)
-
-    fun modelReady(lang: String, localOnly: Boolean = false): Boolean = when {
-        !localOnly && (viaSystem || remote() != null) -> true
-        VoiceModels.shouldUseWhisper(context, prefs, lang) ->
-            VoiceModels.installed(context, VoiceModels.byId(prefs.voiceModel)) || VoiceModels.bundled(context)
-        else -> VoiceModels.SenseVoiceModel.available(context)
-    }
-
-    fun start(lang: String, localOnly: Boolean = false) {
+    fun start(service: String, localOnly: Boolean = false) {
         if (state == State.LISTENING || state == State.LOADING || state == State.RECOGNIZING) return
         session++
         state = State.LOADING
         capture = null
-        if (!localOnly && viaSystem) {
-            try { startSystem(lang) } catch (_: RuntimeException) { post(State.ERROR, "无法启动系统语音识别") }
+        // Never silently switch the service after the user has seen its name.
+        if (localOnly && service != DEVICE && service != LOCAL) {
+            post(State.ERROR, "此输入框仅支持离线听写")
+            return
         }
-        else startLocal(Capture(session, lang, VoiceRoute(localOnly, ::remote)))
+        if (service == DEVICE || service == SYSTEM) {
+            try { startSystem(service == DEVICE) }
+            catch (_: RuntimeException) { post(State.ERROR, "无法启动中文识别，请切换识别方式") }
+        } else {
+            val route = VoiceRoute(localOnly) {
+                if (service == LOCAL) null else com.kk.shurufa.online.Llm.resolveSpeech(prefs, service)
+            }
+            startLocal(Capture(session, "zh", route))
+        }
     }
 
     /** Stops listening; what was said so far is still recognized and delivered. */
@@ -128,7 +151,6 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
         runCatching { system?.cancel() }
         runCatching { system?.destroy() }
         system = null
-        runCatching { WhisperBridge.cancel() }
         state = State.IDLE
         post(State.IDLE)
     }
@@ -146,7 +168,6 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
 
     private fun closeDecoder() {
         sense?.close(); sense = null
-        if (whisper != 0L) { WhisperBridge.free(whisper); whisper = 0L; whisperModel = "" }
     }
 
     fun release() {
@@ -157,46 +178,17 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
         decodeThread.quitSafely()
     }
 
-    // ---- local: VAD + SenseVoice / Whisper ----
+    // ---- local: VAD + optional Chinese model ----
 
-    /** Decoder worker only. Prefer the selected installed model, unpack the bundled one on demand. */
     private fun loadLocal(c: Capture) {
-        c.whisper = VoiceModels.shouldUseWhisper(context, prefs, c.lang)
-        if (c.whisper) {
-            val bundled = VoiceModels.useBundled(context, prefs, c.lang)
-            val model = VoiceModels.byId(prefs.voiceModel)
-            val key = if (bundled) "bundled" else model.id
-            if (whisper != 0L && whisperModel == key) return
-            val file = if (bundled) VoiceModels.prepareBundled(context) else VoiceModels.file(context, model)
-            if (c.id != session) return
-            WhisperBridge.ensureLoaded()
-            closeDecoder()
-            whisper = WhisperBridge.init(file.absolutePath)
-            if (whisper == 0L) error("语音模型加载失败，请在设置里检查模型")
-            whisperModel = key
-        } else if (sense == null) {
-            closeDecoder()
-            val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, if (prefs.powerSave()) 2 else 4)
-            try {
-                sense = VoiceModels.SenseVoiceModel.open(context, threads)
-            } catch (e: Exception) {
-                if (!VoiceModels.bundled(context) || c.id != session) throw e
-                // Older ONNX runtimes or memory-constrained devices may reject the direct mapping.
-                c.whisper = true
-                val file = VoiceModels.prepareBundled(context)
-                if (c.id != session) return
-                WhisperBridge.ensureLoaded()
-                whisper = WhisperBridge.init(file.absolutePath)
-                if (whisper == 0L) error("无法加载本机语音模型")
-                whisperModel = "bundled"
-                main.post { if (c.id == session) listener?.onFallback("已换用本机 Whisper 按句识别") }
-            }
-        }
+        if (sense != null || c.id != session) return
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, if (prefs.powerSave()) 2 else 4)
+        sense = VoiceModels.SenseVoiceModel.open(context, threads)
     }
 
     private fun startLocal(c: Capture) {
         val online = c.route.online
-        if (!online && !modelReady(c.lang, localOnly = true)) {
+        if (!online && !VoiceModels.SenseVoiceModel.installed(context)) {
             post(State.ERROR, "没有可用的离线语音模型，请在设置里下载", c.id)
             return
         }
@@ -207,7 +199,7 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
             if (c.id != session) return@post
             try {
                 loadLocal(c)
-                c.previews = !c.whisper
+                c.previews = true
             } catch (e: Throwable) {
                 c.fail(e.said("模型加载失败"))
             }
@@ -300,20 +292,7 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
 
     private fun recognizeLocal(c: Capture, pcm: FloatArray): String {
         if (c.id != session) return ""
-        val text = if (c.whisper) {
-            val prompt = when (c.lang) {
-                "ru" -> "Это предложение на русском языке."
-                "en" -> "This is a sentence in English."
-                "zh" -> "这是中文语音输入。"
-                else -> "" // automatic language detection: avoid biasing toward one language
-            }
-            val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, if (prefs.powerSave()) 2 else 4)
-            WhisperBridge.transcribe(whisper, pcm, c.lang, threads, prompt).trim()
-        } else {
-            val lang = when (c.lang) { "zh", "en" -> c.lang; else -> "auto" }
-            checkNotNull(sense).recognize(pcm, lang = lang)
-        }
-        return simplified(text)
+        return simplified(checkNotNull(sense).recognize(pcm, lang = "zh"))
     }
 
     private fun partialSegment(c: Capture, pcm: FloatArray) {
@@ -341,7 +320,7 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
                         simplified(com.kk.shurufa.online.Llm.transcribe(prefs, target, pcm, c.lang))
                     },
                     prepareFallback = {
-                        if (!modelReady(c.lang, localOnly = true)) error("在线识别失败，且没有可用的离线模型")
+                        if (!VoiceModels.SenseVoiceModel.installed(context)) error("在线识别失败，且没有可用的离线模型")
                         loadLocal(c)
                         main.post { if (c.id == session) listener?.onFallback("在线识别失败，已切换到本机识别") }
                     },
@@ -363,46 +342,56 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
 
     // ---- system recognizer ----
 
-    private fun startSystem(lang: String) {
+    private fun startSystem(onDevice: Boolean) {
         val id = session
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) { post(State.ERROR, "这台手机没有系统语音识别服务"); return }
         system?.destroy()
-        val r = SpeechRecognizer.createSpeechRecognizer(context).also { system = it }
+        system = null
+        val r = when {
+            onDevice && Build.VERSION.SDK_INT >= 31 && hasDevice(context) ->
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            onDevice -> return post(State.ERROR, "设备未提供离线识别，请切换方式")
+            SpeechRecognizer.isRecognitionAvailable(context) -> SpeechRecognizer.createSpeechRecognizer(context)
+            else -> return post(State.ERROR, "系统识别不可用，可选中文离线包")
+        }
+        system = r
         r.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) { post(State.LISTENING, id = id) }
+            override fun onReadyForSpeech(params: Bundle?) { if (system === r) post(State.LISTENING, id = id) }
             override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) { if (id == session) listener?.onLevel(((rmsdB + 2f) / 12f).coerceIn(0f, 1f)) }
+            override fun onRmsChanged(rmsdB: Float) { if (id == session && system === r) listener?.onLevel(((rmsdB + 2f) / 12f).coerceIn(0f, 1f)) }
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() { post(State.RECOGNIZING, id = id) }
+            override fun onEndOfSpeech() { if (system === r) post(State.RECOGNIZING, id = id) }
             override fun onError(error: Int) {
+                if (id != session || system !== r) return
+                system = null
+                runCatching { r.destroy() }
                 post(if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) State.IDLE else State.ERROR,
                     when (error) {
                         SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "没有听清"
                         SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "网络不可用"
                         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "没有麦克风权限"
+                        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
+                            "缺少中文语音，请切换识别方式"
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "麦克风正忙，请稍后重试"
                         else -> "识别出错（$error）"
                     }, id)
             }
             override fun onResults(results: Bundle?) {
-                if (id != session) return
-                val t = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                if (id != session || system !== r) return
+                system = null
+                runCatching { r.destroy() }
+                session++ // invalidate any queued ready/end callbacks for the previous capture
+                val t = simplified(results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull { it.isNotBlank() }.orEmpty())
                 state = State.IDLE
                 if (t.isNotEmpty()) listener?.onSegment(t, 0)
-                listener?.onState(State.IDLE)
+                listener?.onState(State.IDLE, if (t.isBlank()) "没有听清" else "")
             }
             override fun onPartialResults(partial: Bundle?) {
-                if (id != session) return
+                if (id != session || system !== r) return
                 partial?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let { listener?.onPartial(it) }
             }
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
-        val tag = when (lang) { "zh" -> "zh-CN"; "en" -> "en-US"; "ru" -> "ru-RU"; else -> null }
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, prefs.voiceAutoStopSec * 1000L)
-            if (tag != null) putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
-        }
+        val intent = chineseIntent(prefs.voiceAutoStopSec)
         post(State.LOADING, id = id)
         try { r.startListening(intent) } catch (_: RuntimeException) { post(State.ERROR, "无法启动系统语音识别", id) }
     }

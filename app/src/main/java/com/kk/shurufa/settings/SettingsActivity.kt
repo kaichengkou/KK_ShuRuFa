@@ -98,6 +98,7 @@ import com.kk.shurufa.rime.RimeEngine
 class SettingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.kk.shurufa.voice.VoiceModels.cleanLegacyCache(noBackupFilesDir)
         enableEdgeToEdge()
         val prefs = Prefs(this)
         RimeEngine.start(this)

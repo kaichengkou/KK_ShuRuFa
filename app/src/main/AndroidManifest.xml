@@ -11,6 +11,9 @@
     <!-- 小K reads its answers out with the phone's own text-to-speech, when asked -->
     <queries>
         <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
     </queries>

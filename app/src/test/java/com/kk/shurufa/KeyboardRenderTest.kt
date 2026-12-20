@@ -641,12 +641,12 @@ class KeyboardRenderTest {
         panelShot("emoji_kaomoji", emo)
         // 语音输入 (no bottom row), AI 改写, 翻译栏
         val vp = com.kk.shurufa.keyboard.VoicePanel(ctx, prefs).apply {
-            look = com.kk.shurufa.keyboard.VoicePanel.Look.LISTENING; status = "正在听 · 轻点结束"; language = "中文"; engineName = "本机离线"
+            look = com.kk.shurufa.keyboard.VoicePanel.Look.LISTENING; status = "正在听 · 轻点结束"; engineName = "本机离线"
             partial = "明天下午三点在学校门口"; mode = "转文字"; canUndo = true
         }
         vp.setLevel(0.6f); idle(200)
         panelShot("voice", vp) { it.activeTool = Tool.MIC }
-        vp.translating = true; vp.mode = "译成English"; vp.partial = "明天下午三点在学校门口"; vp.language = "Русский"; vp.engineName = "联网 · Gemini"
+        vp.translating = true; vp.mode = "译成English"; vp.partial = "明天下午三点在学校门口"; vp.engineName = "联网 · Gemini"
         panelShot("voice_translate", vp) { it.activeTool = Tool.MIC }
         val ap = com.kk.shurufa.keyboard.AiPanel(ctx, prefs).apply {
             actions = com.kk.shurufa.online.AiWriter.ACTIONS.map { com.kk.shurufa.keyboard.AiPanel.Act(it.id, it.title, it.group) }

@@ -95,7 +95,9 @@ internal class SentenceWeights(private val context: Context) {
     private var epoch = 0
 
     @Synchronized fun load(withGrammar: Boolean) {
-        if (requested) return
+        // The compressed grammar is mapped from the file Rime deploys. Wait for its
+        // atomic install rather than pinning a grammar-less model on first launch.
+        if (requested || (withGrammar && !com.kk.shurufa.rime.RimeEngine.ready)) return
         requested = true
         val token = epoch
         Background.run {

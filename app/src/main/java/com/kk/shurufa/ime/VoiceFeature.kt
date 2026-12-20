@@ -18,7 +18,7 @@ class VoiceFeature(private val host: Host, private val translate: TranslateServi
     private val handler = Handler(Looper.getMainLooper())
     private var recognizer: VoiceEngine? = null
     private lateinit var view: VoicePanel
-    private var langPick: String? = null
+    private var service = VoiceEngine.LOCAL
     private var translating = false
     private var spoke = false
     private var lastUndo: (() -> Boolean)? = null
@@ -38,13 +38,6 @@ class VoiceFeature(private val host: Host, private val translate: TranslateServi
             onFeedback = { host.haptics.play(HapticEvent.FUNCTION) }
             onMic = { tapMic() }
             onCancel = { cancelCurrent() }
-            onLanguage = {
-                if (mayChange()) {
-                    val order = listOf("zh", "en", "ru", "auto")
-                    langPick = order[(order.indexOf(lang()) + 1) % order.size]
-                    restartIfListening()
-                }
-            }
             onMode = {
                 if (host.voiceLocalOnly) host.notice("此输入框仅支持离线听写")
                 else if (mayChange()) {
@@ -55,7 +48,7 @@ class VoiceFeature(private val host: Host, private val translate: TranslateServi
             }
             onUndo = { undo() }
             onEngine = { e ->
-                if (!host.voiceLocalOnly && e != prefs.voiceEngine && mayChange()) {
+                if (!host.voiceLocalOnly && e != service && mayChange()) {
                     prefs.put(Prefs.VOICE_ENGINE, e)
                     restartIfListening()
                 }
@@ -82,31 +75,28 @@ class VoiceFeature(private val host: Host, private val translate: TranslateServi
         if (restart) cancelCurrent()
         fallback = false
         syncChips()
-        if (restart) begin(false) else if (!host.editor.secret) ready(false)
-    }
-
-    private fun lang(): String = langPick ?: prefs.voiceLang.let {
-        if (it == "follow") (if (host.isZh) "zh" else host.language.takeIf { l -> l == "ru" || l == "en" } ?: "zh") else it
+        if (restart && service != VoiceEngine.SYSTEM) begin(false) else if (!host.editor.secret) ready(false)
     }
 
     private fun syncChips() {
         val local = host.voiceLocalOnly
         if (local) translating = false
-        val offline = PickList.Item(VoiceEngine.LOCAL, "本机离线", "SenseVoice · Whisper")
-        view.engines = if (local) listOf(offline) else listOf(offline,
-            PickList.Item(VoiceEngine.SYSTEM, "系统识别", "可能联网")) + aiItems(prefs, Llm.speechTargets(prefs))
-        val cur = when {
-            local || fallback -> VoiceEngine.LOCAL
-            prefs.voiceEngine == VoiceEngine.SYSTEM -> VoiceEngine.SYSTEM
-            else -> Llm.resolveSpeech(prefs, prefs.voiceEngine) ?: VoiceEngine.LOCAL
+        val ctx = host.context
+        val model = com.kk.shurufa.voice.VoiceModels.SenseVoiceModel.installed(ctx)
+        view.engines = buildList {
+            if (VoiceEngine.hasDevice(ctx)) add(PickList.Item(VoiceEngine.DEVICE, "手机离线", "使用设备自带的中文识别"))
+            if (!local) add(PickList.Item(VoiceEngine.SYSTEM, "系统识别", "可能联网"))
+            add(PickList.Item(VoiceEngine.LOCAL, "中文离线包", if (model) "已下载" else "可选 · 240 MB"))
+            if (!local) addAll(aiItems(prefs, Llm.speechTargets(prefs)))
         }
-        view.engine = cur
-        view.engineName = when (cur) {
+        service = if (fallback) VoiceEngine.LOCAL else VoiceEngine.selected(ctx, prefs, local)
+        view.engine = service
+        view.engineName = when (service) {
             VoiceEngine.SYSTEM -> "系统识别"
-            VoiceEngine.LOCAL -> if (local) "仅本机" else "本机离线"
-            else -> "联网 · " + Llm.provider(Llm.targetId(cur)).title
+            VoiceEngine.DEVICE -> "手机离线"
+            VoiceEngine.LOCAL -> "中文离线包"
+            else -> "联网 · " + Llm.provider(Llm.targetId(service)).title
         }
-        view.language = when (lang()) { "zh" -> "中文"; "en" -> "English"; "ru" -> "Русский"; else -> "自动" }
         view.translating = translating
         view.mode = if (translating) (if (translate.engine == "mlkit") "译成" else "网译") +
             TranslateService.name(prefs.translateTarget) else "转文字"
@@ -177,11 +167,13 @@ class VoiceFeature(private val host: Host, private val translate: TranslateServi
                 view.status = "点按麦克风，允许录音"
                 if (request) PermissionActivity.request(host.context)
             }
-            !engine().modelReady(lang(), host.voiceLocalOnly) -> {
+            (service == VoiceEngine.LOCAL && !com.kk.shurufa.voice.VoiceModels.SenseVoiceModel.installed(host.context)) ||
+                (service == VoiceEngine.SYSTEM && !android.speech.SpeechRecognizer.isRecognitionAvailable(host.context)) -> {
                 view.look = VoicePanel.Look.NEED_MODEL
-                view.status = "点按麦克风，选择离线模型"
+                view.status = if (service == VoiceEngine.SYSTEM) "系统识别不可用，点此查看离线包" else "点此查看中文离线包"
                 if (request) host.openSettings("voice")
             }
+            service == VoiceEngine.SYSTEM && !request -> view.status = "系统识别可能联网 · 轻点开始"
             else -> { view.status = "轻点开始说话"; return true }
         }
         return false
@@ -198,7 +190,7 @@ class VoiceFeature(private val host: Host, private val translate: TranslateServi
         if (!ready(request)) return
         host.finishComposing()
         onEngineState(VoiceEngine.State.LOADING, "")
-        engine().start(lang(), host.voiceLocalOnly)
+        engine().start(service, host.voiceLocalOnly)
     }
 
     private fun cancelCurrent() {
@@ -262,7 +254,7 @@ class VoiceFeature(private val host: Host, private val translate: TranslateServi
         val at = generation
         val original = pending.first()
         view.partial = original
-        translate.translate(original, lang(), prefs.translateTarget) { r ->
+        translate.translate(original, "zh", prefs.translateTarget) { r ->
             if (!active || at != generation || host.panel != Panel.VOICE || host.voiceLocalOnly) return@translate
             pending.removeFirst()
             val out = r.getOrNull()?.takeIf { it.isNotBlank() }

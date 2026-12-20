@@ -45,7 +45,7 @@
 - **剪贴板**可识别链接、验证码、号码、公式和图片。新复制的验证码及 4 至 8 位纯数字默认只短暂提示，不进输入法历史，可在「剪贴板」调整。
 - **表情**：按 Unicode 官方分类，支持中英文关键词搜索、肤色与颜文字。
 - **光标面板**：方向盘式移动与选择，按词跳转、行首行尾、全选复制粘贴。
-- **语音输入**：本地离线识别（SenseVoice、Whisper），按停顿自动分句、补全标点；也可使用系统或云端识别。
+- **语音输入**：中文听写优先使用已有本机识别，可选系统服务、按需下载的 SenseVoice 或已配置的云端转写。APK 不含语音识别大模型。
 - **翻译**：离线翻译（ML Kit）或 AI 翻译，可直接替换选中文字。
 - **快捷面板**：临时模式、联想、纠错、繁体、拼音模式等开关，以及日期、时间、农历、金额大写等快捷插入。
 
@@ -98,7 +98,7 @@ cd KK_ShuRuFa
 | `app/src/main/java/com/kk/shurufa/rime` | Rime 引擎的启动、部署与词库管理 |
 | `app/src/main/java/com/kk/shurufa/settings` | 设置界面（Jetpack Compose） |
 | `app/src/main/assets/layouts` | 键盘布局（YAML） |
-| `app/src/main/jni` | librime、whisper.cpp 及依赖的编译脚本与 JNI 桥 |
+| `app/src/main/jni` | librime 及依赖的编译脚本与 JNI 桥 |
 | `rime-data` | 雾凇拼音（子模块）与本项目的覆盖配置、Lua 过滤器 |
 | `scripts` | 联想词表、声调表、表情与古诗文数据的生成脚本 |
 
@@ -115,7 +115,7 @@ cd KK_ShuRuFa
 | [pinyin-data](https://github.com/mozillazg/pinyin-data) | 拼音声调 | MIT |
 | [chinese-poetry](https://github.com/chinese-poetry/chinese-poetry) | 古诗文词库 | MIT |
 | [FrequencyWords](https://github.com/hermitdave/FrequencyWords)、[Tatoeba](https://tatoeba.org) | 俄语、英语词频与联想 | CC-BY-SA-4.0 / CC-BY 2.0 FR |
-| [SenseVoice](https://github.com/FunAudioLLM/SenseVoice)、[whisper.cpp](https://github.com/ggml-org/whisper.cpp)、[Silero VAD](https://github.com/snakers4/silero-vad)、[ONNX Runtime](https://github.com/microsoft/onnxruntime) | 本地语音识别 | 见各项目 |
+| [SenseVoice](https://github.com/FunAudioLLM/SenseVoice)、[Silero VAD](https://github.com/snakers4/silero-vad)、[ONNX Runtime](https://github.com/microsoft/onnxruntime) | 本地语音识别 | 见各项目 |
 | [Unicode Emoji](https://unicode.org/emoji/) | 表情分类与名称 | Unicode License |
 | [ML Kit Translation](https://developers.google.com/ml-kit/language/translation) | 离线翻译 | Google APIs Terms |
 

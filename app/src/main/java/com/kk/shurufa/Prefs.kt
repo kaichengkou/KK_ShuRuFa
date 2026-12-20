@@ -312,12 +312,8 @@ class Prefs(context: Context) {
     val emojiAutoUpdate get() = b(EMOJI_AUTO_UPDATE, true)
 
     // Voice
-    val voiceEngine get() = s(VOICE_ENGINE, com.kk.shurufa.voice.VoiceEngine.LOCAL)
-    val voiceModel get() = s(VOICE_MODEL, "small")
+    val voiceEngine get() = s(VOICE_ENGINE, com.kk.shurufa.voice.VoiceEngine.AUTO)
     val voiceSource get() = s(VOICE_SOURCE, "hf")
-    val voiceLang get() = s(VOICE_LANG, "follow")
-    val voiceZhModel get() = s(VOICE_ZH_MODEL, "sensevoice")
-    val voiceEnModel get() = s(VOICE_EN_MODEL, "sensevoice")
     val voicePunct get() = s(VOICE_PUNCT, "full")
     val voicePangu get() = b(VOICE_PANGU, false)
     val voiceFillers get() = b(VOICE_FILLERS, true)
@@ -547,11 +543,7 @@ class Prefs(context: Context) {
         const val NUMBER_FIELD_MATH = "number_field_math"
         const val EMOJI_AUTO_UPDATE = "emoji_auto_update"
         const val VOICE_ENGINE = "voice_engine"
-        const val VOICE_MODEL = "voice_model"
         const val VOICE_SOURCE = "voice_source"
-        const val VOICE_LANG = "voice_lang"
-        const val VOICE_ZH_MODEL = "voice_zh_model"
-        const val VOICE_EN_MODEL = "voice_en_model"
         const val VOICE_PUNCT = "voice_punct"
         const val VOICE_PANGU = "voice_pangu"
         const val VOICE_FILLERS = "voice_fillers"

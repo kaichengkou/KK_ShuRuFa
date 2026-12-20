@@ -2,6 +2,7 @@ package com.kk.shurufa
 
 import com.kk.shurufa.voice.Segmenter
 import com.kk.shurufa.voice.VoiceModels
+import com.kk.shurufa.voice.VoiceEngine
 import com.kk.shurufa.voice.VoiceRoute
 import com.kk.shurufa.voice.readVoiceChunk
 import org.junit.Assert.*
@@ -12,6 +13,28 @@ import java.security.MessageDigest
 
 class SpeechRouteTest {
     @get:Rule val folder = TemporaryFolder()
+
+    @Test fun upgradeOnlyCleansExtractedModelAndInterruptedCopy() {
+        val old = folder.newFile("whisper-ae85e4a935d7a567.bin")
+        val part = folder.newFile(old.name + ".part")
+        val personal = folder.newFile("kk_personal_lm.bin")
+        val user = folder.newFile("ggml-small-q5_1.bin")
+        repeat(2) { VoiceModels.cleanLegacyCache(folder.root) }
+        assertFalse(old.exists() || part.exists())
+        assertTrue(personal.exists() && user.exists())
+    }
+
+    @Test fun autoUsesExistingChineseServiceWithoutDownloadingOrLeakingPrivateSpeech() {
+        assertEquals(VoiceEngine.DEVICE, VoiceEngine.choose(VoiceEngine.AUTO, false, false, true))
+        assertEquals(VoiceEngine.LOCAL, VoiceEngine.choose(VoiceEngine.AUTO, false, true, true))
+        assertEquals(VoiceEngine.SYSTEM, VoiceEngine.choose(VoiceEngine.AUTO, false, false, false))
+        assertEquals(VoiceEngine.LOCAL, VoiceEngine.choose("whisper", false, false, false))
+        for (engine in listOf(VoiceEngine.AUTO, VoiceEngine.SYSTEM, "gemini|service", "whisper")) {
+            assertEquals(VoiceEngine.DEVICE, VoiceEngine.choose(engine, true, false, true))
+            assertEquals(VoiceEngine.LOCAL, VoiceEngine.choose(engine, true, false, false))
+            assertEquals(VoiceEngine.LOCAL, VoiceEngine.choose(engine, true, true, false))
+        }
+    }
 
     @Test fun neverResolvePrivateSpeechAndRetryOnlyLocally() {
         var requests = 0
@@ -83,7 +106,10 @@ class SpeechRouteTest {
         val tmp = folder.newFile("part")
         val bytes = "a local model".toByteArray()
         val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-        fun publish(data: ByteArray) = VoiceModels.verifyAndWrite(data.inputStream(), tmp, target, bytes.size.toLong(), hash)
+        fun publish(data: ByteArray) {
+            tmp.writeBytes(data)
+            VoiceModels.verifyDownloaded(tmp, target, bytes.size.toLong(), hash)
+        }
         assertTrue(runCatching { publish(bytes.copyOf(5)) }.isFailure)
         assertTrue(runCatching { publish(bytes.reversedArray()) }.isFailure)
         assertEquals("old", target.readText())

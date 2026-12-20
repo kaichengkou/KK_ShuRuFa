@@ -47,7 +47,7 @@ class WaitRenderTest {
 
     @Test fun waits() {
         val prefs = Prefs(ctx).apply { put(Prefs.ANIMATIONS, true) }
-        val vp = VoicePanel(ctx, prefs).apply { language = "中文"; engineName = "Gemini"; mode = "转文字"; look = VoicePanel.Look.LISTENING; status = "正在听…" }
+        val vp = VoicePanel(ctx, prefs).apply { engineName = "Gemini"; mode = "转文字"; look = VoicePanel.Look.LISTENING; status = "正在听…" }
         vp.setLevel(0.7f); shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
         save(vp, 220, "voice_listening")
         // the waves through a phrase: quiet, speaking, loud, then settling
