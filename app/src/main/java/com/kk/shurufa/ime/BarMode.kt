@@ -54,6 +54,7 @@ internal enum class BarMode {
             val free = letters && !s.composing
             val zhWaits = s.isZh && letters
             return when {
+                s.sink == null && (s.panel == Panel.CLIPBOARD || s.panel == Panel.CURSOR) -> TOOLBAR
                 s.panel == Panel.MATH -> MATH
                 s.sink == Sink.TRANSLATE && s.panel == Panel.NUM -> TRANSLATE
                 s.panel == Panel.NUM -> NUM

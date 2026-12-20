@@ -127,6 +127,14 @@ class SheetHandle(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
-        if (ticker.isStarted) { ticker.end(); onRest?.invoke() }
+        stopDrag()
+    }
+
+    fun stopDrag() {
+        active = false
+        grip.set(0f)
+        vt?.recycle()
+        vt = null
+        if (ticker.isStarted) { ticker.cancel(); onRest?.invoke() }
     }
 }

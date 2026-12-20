@@ -108,7 +108,8 @@ class KayTest {
         val cellPx = 8f
         val faces = com.kk.shurufa.keyboard.Shark.Face.values()
         val col = 20 * cellPx
-        val b = Bitmap.createBitmap((col * 6).toInt(), (col * 4).toInt(), Bitmap.Config.ARGB_8888)
+        val faceRows = (faces.size + 5) / 6
+        val b = Bitmap.createBitmap((col * 6).toInt(), (col * (faceRows + 2)).toInt(), Bitmap.Config.ARGB_8888)
         val c = Canvas(b); c.drawColor(0xFFF7F5F0.toInt())
         val tp = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 22f; color = 0xFF666666.toInt(); textAlign = android.graphics.Paint.Align.CENTER }
         faces.forEachIndexed { i, f ->
@@ -120,7 +121,7 @@ class KayTest {
         val wears = LinkedHashMap<String, com.kk.shurufa.keyboard.Shark.Wear>()
         while (d0.year == 2027) { S.wearFor(d0)?.let { wears.putIfAbsent(it.name, it) }; d0 = d0.plusDays(1) }
         wears.values.forEachIndexed { i, w ->
-            val x = i * col + col / 2; val y = 2 * col + col / 2
+            val x = i * col + col / 2; val y = faceRows * col + col / 2
             S.draw(c, x, y, 13 * cellPx, com.kk.shurufa.keyboard.Shark.Pose(), wear = w)
             c.drawText(w.name, x, y + col / 2 - 8, tp)
         }
@@ -129,7 +130,7 @@ class KayTest {
             "吐泡泡" to com.kk.shurufa.keyboard.Shark.Pose(com.kk.shurufa.keyboard.Shark.Face.LOOKUP, extra = com.kk.shurufa.keyboard.Shark.Extra.BUBBLES, phase = 3),
             "睡着" to com.kk.shurufa.keyboard.Shark.Pose(com.kk.shurufa.keyboard.Shark.Face.SLEEP, extra = com.kk.shurufa.keyboard.Shark.Extra.Z, phase = 1))
         moves.forEachIndexed { i, (name, p) ->
-            val x = i * col + col / 2; val y = 3 * col + col / 2
+            val x = i * col + col / 2; val y = (faceRows + 1) * col + col / 2
             S.draw(c, x, y, 13 * cellPx, p, wear = null)
             c.drawText(name, x, y + col / 2 - 8, tp)
         }

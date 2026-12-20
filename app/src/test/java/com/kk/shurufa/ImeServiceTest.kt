@@ -27,6 +27,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowAudioTrack
 import java.io.File
 import java.time.Duration
 
@@ -200,11 +203,125 @@ class ImeServiceTest {
         assertTrue(File("build/screens/${tag}_letters.png").isFile)
     }
 
-    /**
-     * With animations on, panels cross-fade: the leaving one moves to the content's overlay while
-     * it fades. Switching back and forth faster than the fade must never leave a panel behind or
-     * try to add one that is still fading.
-     */
+    /** Robolectric handles PCM bytes but does not implement AudioTrack's short[] JNI entry. */
+    @Implements(android.media.AudioTrack::class)
+    class PcmTrack : ShadowAudioTrack() {
+        companion object { @Volatile var rejectNext = false }
+
+        @Implementation
+        protected fun native_write_short(samples: ShortArray, offset: Int, count: Int, format: Int, blocking: Boolean): Int {
+            if (rejectNext) {
+                rejectNext = false
+                return android.media.AudioTrack.ERROR_INVALID_OPERATION
+            }
+            val bytes = java.nio.ByteBuffer.allocate(count * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            bytes.asShortBuffer().put(samples, offset, count)
+            val n = native_write_byte(bytes.array(), 0, bytes.capacity(), format, blocking)
+            return if (n > 0) n / 2 else n
+        }
+    }
+
+    @Config(shadows = [PcmTrack::class])
+    @Test fun pressingTheSharkSpeakerMakesAudiblePcmEvenWithoutSystemTts() {
+        // Disable building a phone TTS bank, leaving only the local synthesizer.
+        shadowOf(ctx.getSystemService(android.os.PowerManager::class.java)).setIsPowerSaveMode(true)
+        val audio = ctx.getSystemService(android.media.AudioManager::class.java)
+        audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, 4, 0)
+        val (ime, view) = start("light")
+        ime.onTool(Tool.AI)
+        idle()
+        shot(view, "kay_speaker_off")
+        fun field(owner: Any, name: String) = owner.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(owner)!!
+        val home = field(field(ime, "ai"), "home") as com.kk.shurufa.keyboard.KayHome
+        val writes = java.util.concurrent.LinkedBlockingQueue<Pair<android.media.AudioTrack, ByteArray>>()
+        val listener = ShadowAudioTrack.OnAudioDataWrittenListener { track, data, _ -> writes.add(track to data) }
+        ShadowAudioTrack.addAudioDataListener(listener)
+        fun tap(name: String) {
+            val rect = (field(home, "hits") as com.kk.shurufa.keyboard.Hits).rect(name)!!
+            val t = android.os.SystemClock.uptimeMillis()
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val event = MotionEvent.obtain(t, t, action, rect.centerX(), rect.centerY(), 0)
+                try { home.dispatchTouchEvent(event) } finally { event.recycle() }
+            }
+        }
+        fun expectPlayback() {
+            tap("voice")
+            assertTrue(home.voiceOn)
+            val deadline = System.nanoTime() + 5_000_000_000L
+            while (writes.isEmpty() && home.voiceOn && System.nanoTime() < deadline) idle(10)
+            val (track, data) = checkNotNull(writes.poll()) { "No audio written after tapping the speaker" }
+            assertEquals(android.media.AudioAttributes.USAGE_MEDIA, track.audioAttributes.usage)
+            assertEquals(android.media.AudioTrack.PLAYSTATE_PLAYING, track.playState)
+            // The first streaming chunk may consist of a punctuation pause.
+            fun audible(chunk: ByteArray): Boolean {
+                val pcm = ShortArray(chunk.size / 2)
+                java.nio.ByteBuffer.wrap(chunk).order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(pcm)
+                return com.kk.shurufa.ime.KayBabble.audible(pcm)
+            }
+            assertTrue(audible(data) || generateSequence { writes.poll(250, java.util.concurrent.TimeUnit.MILLISECONDS) }
+                .any { (other, bytes) -> other === track && audible(bytes) })
+        }
+        try {
+            assertTrue(!home.voiceOn)
+            expectPlayback()
+            shot(view, "kay_speaker_on")
+            tap("voice")
+            assertTrue(!home.voiceOn)
+            writes.clear()
+            PcmTrack.rejectNext = true
+            expectPlayback()
+            assertTrue(!PcmTrack.rejectNext)
+            ime.onTool(Tool.AI)
+            ime.onTool(Tool.AI)
+            assertTrue(!home.voiceOn)
+            audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, 0, 0)
+            tap("voice")
+            assertTrue(!home.voiceOn)
+            assertEquals(0, audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC))
+            assertTrue(!com.kk.shurufa.ime.KayBabble.audible(ShortArray(22050)))
+        } finally {
+            ShadowAudioTrack.removeAudioDataListener(listener)
+            PcmTrack.rejectNext = false
+            ime.onDestroy()
+        }
+    }
+
+    @Test fun closingTheClipboardCancelsResizeAndFilterEvenBeforeDetach() {
+        val (ime, view) = start("dark")
+        val clip = KkImeService::class.java.getDeclaredField("clipboard")
+            .apply { isAccessible = true }.get(ime) as ClipboardFeature
+        val filter = ClipboardFeature::class.java.getDeclaredField("filter").apply { isAccessible = true }
+        clip.clips.add("see https://example.com")
+        clip.clips.add("ordinary text")
+        ime.onTool(Tool.CURSOR)
+        ime.onTool(Tool.CLIPBOARD)
+        filter.set(clip, com.kk.shurufa.ime.ClipKind.LINK)
+        clip.refresh()
+        shot(view, "clipboard_filter")
+        clip.handle.begin(500f)
+        clip.handle.drag(430f)
+        assertTrue(clip.handle.moving)
+        ime.onTool(Tool.CLIPBOARD)
+        assertEquals(Panel.CURSOR, ime.panel)
+        assertTrue(!clip.handle.moving)
+        ime.onTool(Tool.CLIPBOARD)
+        assertNull(filter.get(clip))
+        val latest = clip.clips.entries().first()
+        clip.removeEntries(listOf(latest))
+        shot(view, "clipboard_undo")
+        clip.undoRemoval()
+        assertEquals(latest, clip.clips.entries().first())
+        ime.onTool(Tool.CLIPBOARD)
+        ime.onTool(Tool.CURSOR)
+        assertEquals(Panel.LETTERS, ime.panel)
+        ime.onFunction(Key(fn = Fn.SYMBOLS))
+        ime.onTool(Tool.CLIPBOARD)
+        ime.onTool(Tool.CLIPBOARD)
+        assertEquals(Panel.NUM, ime.panel)
+        ime.onDestroy()
+    }
+
+    /** Switching faster than the fade must not leave the old panel behind. */
     @Test fun quickSwitchesWithAnimations() {
         val (ime, view) = start("light")
         Prefs(ctx).put(Prefs.ANIMATIONS, true)
@@ -263,7 +380,7 @@ class ImeServiceTest {
             idle()
         }
         fun field(owner: Any, name: String): Any = owner.javaClass.getDeclaredField(name)
-            .apply { isAccessible = true }.get(owner)
+            .apply { isAccessible = true }.get(owner)!!
         fun tap(panel: View, id: String, edge: Boolean = false) {
             val rect = (field(panel, "hits") as com.kk.shurufa.keyboard.Hits).rect(id)!!
             val time = android.os.SystemClock.uptimeMillis()

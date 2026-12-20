@@ -59,6 +59,14 @@ class PickList(private val host: View) {
     private val maxScroll get() = max(0f, items.size * rowH - list.height())
     private fun clamp() { scroll = scroll.coerceIn(0f, maxScroll) }
 
+    internal fun readables(choose: (String) -> Unit): List<Readable> = items.mapIndexedNotNull { i, item ->
+        val y = list.top + i * rowH - scroll
+        val bounds = RectF(list.left, y, list.right, y + rowH)
+        if (!bounds.intersect(list)) return@mapIndexedNotNull null
+        val label = listOf(item.name, item.sub, if (item.id == current) "已选中" else "").filter { it.isNotBlank() }
+        Readable(label.joinToString("，"), bounds) { choose(item.id) }
+    }
+
     /** Brings the current choice into view (call when the list opens). */
     fun reveal() {
         scroller.forceFinished(true)

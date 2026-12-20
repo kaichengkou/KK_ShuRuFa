@@ -32,6 +32,15 @@ class ClipKindTest {
         assertEquals(LINK to "www.example.com/a", kind("看这里：www.example.com/a。"))
     }
 
+    @Test fun groupedCodesArePastedWithoutFormatting() {
+        assertEquals(CODE to "123456", kind("驗證碼 123-456"))
+        assertEquals(CODE to "123456", kind("Ваш код: 123\u202f456"))
+        assertEquals(CODE to "12345678", kind("OTP 1234 5678"))
+        assertEquals(CODE to "123456", kind("123 456"))
+        assertNull(kind("PIN: 1234.5678"))
+        assertNull(kind("source code " + "x".repeat(90) + " 2024"))
+    }
+
     @Test fun numbersAndMail() {
         assertEquals(NUMBER to "13812345678", kind("联系人张三 138-1234-5678"))
         assertEquals(NUMBER to "+86 10 6552 9988", kind("+86 10 6552 9988"))

@@ -3,106 +3,144 @@ package com.kk.shurufa.ime
 import android.os.Handler
 import android.os.Looper
 import android.view.View
-import android.view.ViewGroup
-import android.widget.LinearLayout
 import com.kk.shurufa.Prefs
 import com.kk.shurufa.keyboard.PickList
 import com.kk.shurufa.keyboard.VoicePanel
 import com.kk.shurufa.online.Llm
 import com.kk.shurufa.online.TranslateService
-import com.kk.shurufa.said
 import com.kk.shurufa.voice.PermissionActivity
 import com.kk.shurufa.voice.VoiceEngine
 import com.kk.shurufa.voice.VoiceText
 
-/**
- * 语音输入: opening the panel starts listening (when the microphone and a model are ready); each
- * sentence grows in the field as it is spoken and is committed when the speaker pauses, or is
- * first translated (译成…). The recognizer's models are large, so they are let go a minute after
- * the panel was left, and at once when the system runs short of memory.
- */
+/** Only final sentences reach the editor. A cancelled preview never consumes a selection. */
 class VoiceFeature(private val host: Host, private val translate: TranslateService) {
     private val prefs get() = host.prefs
     private val handler = Handler(Looper.getMainLooper())
     private var recognizer: VoiceEngine? = null
     private lateinit var view: VoicePanel
-    /** Recognition language picked on the panel for this session; null follows the setting. */
     private var langPick: String? = null
-    /** 转文字 or 翻译 (each sentence translated before it goes in). */
     private var translating = false
     private var spoke = false
-    private var lastInsert = ""
+    private var lastUndo: (() -> Boolean)? = null
+    private var active = false
+    private var fallback = false
+    private var generation = 0
+    private val pending = ArrayDeque<String>()
     private val release = Runnable { recognizer?.releaseModels() }
-    /** Counts the panel's openings: a translation that comes back after the panel was left goes nowhere. */
-    private var opened = 0
+    private val goBack = Runnable {
+        if (active && host.panel == Panel.VOICE && recognizer?.state == VoiceEngine.State.IDLE &&
+            spoke && pending.isEmpty() && prefs.voiceReturn) host.show(Panel.LETTERS)
+    }
 
     fun build(): View {
         view = VoicePanel(host.context, prefs).apply {
             theme = host.kbTheme
             onFeedback = { host.haptics.play(HapticEvent.FUNCTION) }
-            onMic = { onMic() }
-            onCancel = { recognizer?.cancel(); host.editor.finishComposingText() }
+            onMic = { tapMic() }
+            onCancel = { cancelCurrent() }
             onLanguage = {
-                val order = listOf("zh", "en", "ru", "auto")
-                langPick = order[(order.indexOf(lang()) + 1) % order.size]
-                syncChips()
-                // switching between the Chinese and the foreign model needs a restart
-                if (recognizer?.state == VoiceEngine.State.LISTENING) { recognizer?.cancel(); onMic() }
+                if (mayChange()) {
+                    val order = listOf("zh", "en", "ru", "auto")
+                    langPick = order[(order.indexOf(lang()) + 1) % order.size]
+                    restartIfListening()
+                }
             }
-            onMode = { translating = !translating; syncChips() }
+            onMode = {
+                if (host.voiceLocalOnly) host.notice("此输入框仅支持离线听写")
+                else if (mayChange()) {
+                    translating = !translating
+                    if (translating && translate.engine != "mlkit") host.notice("翻译文字会发送到 " + translate.engineName())
+                    syncChips()
+                }
+            }
             onUndo = { undo() }
             onEngine = { e ->
-                prefs.put(Prefs.VOICE_ENGINE, e)
-                recognizer?.cancel()
-                syncChips()
-                onOpened()
+                if (!host.voiceLocalOnly && e != prefs.voiceEngine && mayChange()) {
+                    prefs.put(Prefs.VOICE_ENGINE, e)
+                    restartIfListening()
+                }
             }
-            onDelete = { repeat -> if (host.editor.deleteBackward() || !repeat) host.haptics.play(if (repeat) HapticEvent.REPEAT else HapticEvent.BACKSPACE) }
+            onDelete = { repeat ->
+                lastUndo = null
+                canUndo = false
+                handler.removeCallbacks(goBack)
+                if (host.editor.deleteBackward() || !repeat)
+                    host.haptics.play(if (repeat) HapticEvent.REPEAT else HapticEvent.BACKSPACE)
+            }
         }
-        val panel = LinearLayout(host.context).apply { orientation = LinearLayout.VERTICAL }
-        panel.addView(view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        return panel
+        return view
+    }
+
+    private fun mayChange(): Boolean {
+        if (pending.isEmpty() && recognizer?.state != VoiceEngine.State.RECOGNIZING) return true
+        host.notice("等这句写完，或点取消")
+        return false
+    }
+
+    private fun restartIfListening() {
+        val restart = recognizer?.state in listOf(VoiceEngine.State.LISTENING, VoiceEngine.State.LOADING)
+        if (restart) cancelCurrent()
+        fallback = false
+        syncChips()
+        if (restart) begin(false) else if (!host.editor.secret) ready(false)
     }
 
     private fun lang(): String = langPick ?: prefs.voiceLang.let {
         if (it == "follow") (if (host.isZh) "zh" else host.language.takeIf { l -> l == "ru" || l == "en" } ?: "zh") else it
     }
 
-    private fun langName(l: String) = when (l) { "zh" -> "中文"; "en" -> "English"; "ru" -> "Русский"; else -> "自动" }
-
     private fun syncChips() {
-        val engines = listOf(
-            PickList.Item(VoiceEngine.LOCAL, "本地模型", "SenseVoice · Whisper"),
-            PickList.Item(VoiceEngine.SYSTEM, "系统识别", "Android"),
-        ) + aiItems(prefs, Llm.speechTargets(prefs))
-        val cur = prefs.voiceEngine.let { if (it.contains('|')) Llm.resolve(prefs, it) ?: VoiceEngine.LOCAL else it }
-        view.engines = engines
-        view.engine = cur
-        view.engineName = when {
-            cur == VoiceEngine.SYSTEM -> "系统识别"
-            cur.contains('|') -> Llm.provider(Llm.targetId(cur)).title
-            else -> if (engine().usesWhisper(lang())) "Whisper" else "SenseVoice"
+        val local = host.voiceLocalOnly
+        if (local) translating = false
+        val offline = PickList.Item(VoiceEngine.LOCAL, "本机离线", "SenseVoice · Whisper")
+        view.engines = if (local) listOf(offline) else listOf(offline,
+            PickList.Item(VoiceEngine.SYSTEM, "系统识别", "可能联网")) + aiItems(prefs, Llm.speechTargets(prefs))
+        val cur = when {
+            local || fallback -> VoiceEngine.LOCAL
+            prefs.voiceEngine == VoiceEngine.SYSTEM -> VoiceEngine.SYSTEM
+            else -> Llm.resolveSpeech(prefs, prefs.voiceEngine) ?: VoiceEngine.LOCAL
         }
-        view.language = langName(lang())
+        view.engine = cur
+        view.engineName = when (cur) {
+            VoiceEngine.SYSTEM -> "系统识别"
+            VoiceEngine.LOCAL -> if (local) "仅本机" else "本机离线"
+            else -> "联网 · " + Llm.provider(Llm.targetId(cur)).title
+        }
+        view.language = when (lang()) { "zh" -> "中文"; "en" -> "English"; "ru" -> "Русский"; else -> "自动" }
         view.translating = translating
-        view.mode = if (translating) "译成" + TranslateService.name(prefs.translateTarget) else "转文字"
+        view.mode = if (translating) (if (translate.engine == "mlkit") "译成" else "网译") +
+            TranslateService.name(prefs.translateTarget) else "转文字"
     }
 
     private fun engine(): VoiceEngine = recognizer ?: VoiceEngine(host.context, prefs).also { e ->
         recognizer = e
         e.listener = object : VoiceEngine.Listener {
-            override fun onLevel(level: Float) = view.setLevel(level)
+            override fun onLevel(level: Float) { if (active) view.setLevel(level) }
             override fun onPartial(text: String) {
-                view.partial = text
-                // 流式: the sentence grows in the field as it is spoken
-                if (!translating) host.editor.compose(preview(text))
+                if (active && !host.editor.secret && pending.isEmpty()) view.partial = text
             }
             override fun onSegment(text: String, pauseMs: Long) = onSentence(text)
-            override fun onState(state: VoiceEngine.State, detail: String) = onEngineState(state, detail)
+            override fun onState(state: VoiceEngine.State, detail: String) {
+                if (active) onEngineState(state, detail)
+            }
+            override fun onFallback(detail: String) {
+                if (!active) return
+                fallback = true
+                syncChips()
+                host.notice(detail)
+            }
         }
     }
 
     private fun onEngineState(state: VoiceEngine.State, detail: String) {
+        val finishing = state == VoiceEngine.State.IDLE || state == VoiceEngine.State.ERROR
+        if (finishing && pending.isNotEmpty()) {
+            if (detail.isNotEmpty()) host.notice(detail)
+            view.look = VoicePanel.Look.WORKING
+            view.status = "正在翻译"
+            view.partial = ""
+            return
+        }
         view.look = when (state) {
             VoiceEngine.State.LISTENING -> VoicePanel.Look.LISTENING
             VoiceEngine.State.LOADING -> VoicePanel.Look.LOADING
@@ -110,123 +148,147 @@ class VoiceFeature(private val host: Host, private val translate: TranslateServi
             else -> VoicePanel.Look.READY
         }
         view.status = when (state) {
-            VoiceEngine.State.LISTENING -> "正在听 · 说完点一下立即识别"
-            VoiceEngine.State.LOADING -> "正在加载模型…"
-            VoiceEngine.State.RECOGNIZING -> "识别中…"
-            else -> detail.ifEmpty { if (spoke) "点按继续说" else "点按开始说话" }
+            VoiceEngine.State.LISTENING -> "正在听 · 轻点结束"
+            VoiceEngine.State.LOADING -> "正在打开麦克风"
+            VoiceEngine.State.RECOGNIZING -> "正在识别"
+            else -> detail.ifEmpty { if (spoke) "轻点继续说" else "轻点开始说话" }
         }
-        if (state == VoiceEngine.State.IDLE || state == VoiceEngine.State.ERROR) {
+        if (finishing) {
             view.partial = ""
-            host.editor.finishComposingText()
-            // 说完回到键盘 (when something was said and the setting is on)
-            if (state == VoiceEngine.State.IDLE && prefs.voiceReturn && spoke && host.panel == Panel.VOICE)
-                handler.postDelayed({ if (host.panel == Panel.VOICE && recognizer?.state == VoiceEngine.State.IDLE) host.show(Panel.LETTERS) }, 350)
-            // nobody is listening any more: the models can go after a while
-            if (host.panel != Panel.VOICE) scheduleRelease()
+            if (state == VoiceEngine.State.IDLE && prefs.voiceReturn && spoke) handler.postDelayed(goBack, 650)
         }
         if (state == VoiceEngine.State.LISTENING) host.haptics.play(HapticEvent.GESTURE)
     }
 
-    /** Opening the panel starts listening right away, when it can. */
     fun onOpened() {
-        opened++
+        active = true
         handler.removeCallbacks(release)
-        syncChips()
-        view.partial = ""
+        lastUndo = null
         view.canUndo = false
         spoke = false
-        val l = lang()
-        when {
-            !PermissionActivity.granted(host.context) -> {
-                view.look = VoicePanel.Look.READY
-                view.status = "需要麦克风权限，点麦克风去允许"
-            }
-            !engine().modelReady(l) -> {
-                view.look = VoicePanel.Look.NEED_MODEL
-                view.status = if (engine().usesWhisper(l)) "先下载外文模型，点麦克风去设置" else "先下载中文模型，点麦克风去设置"
-            }
-            else -> { host.finishComposing(); engine().start(l) }
-        }
+        begin(false)
     }
 
-    /** The panel was left: stop listening, and let the models go a minute later. */
-    fun onClosed() {
-        opened++
-        dismissPicker()
+    private fun ready(request: Boolean): Boolean {
+        view.look = VoicePanel.Look.READY
+        when {
+            host.editor.secret -> view.status = "密码框已停用语音"
+            !PermissionActivity.granted(host.context) -> {
+                view.status = "点按麦克风，允许录音"
+                if (request) PermissionActivity.request(host.context)
+            }
+            !engine().modelReady(lang(), host.voiceLocalOnly) -> {
+                view.look = VoicePanel.Look.NEED_MODEL
+                view.status = "点按麦克风，选择离线模型"
+                if (request) host.openSettings("voice")
+            }
+            else -> { view.status = "轻点开始说话"; return true }
+        }
+        return false
+    }
+
+    private fun begin(request: Boolean) {
+        generation++
+        active = true
+        handler.removeCallbacks(release)
+        handler.removeCallbacks(goBack)
+        fallback = false
+        syncChips()
+        view.partial = ""
+        if (!ready(request)) return
+        host.finishComposing()
+        onEngineState(VoiceEngine.State.LOADING, "")
+        engine().start(lang(), host.voiceLocalOnly)
+    }
+
+    private fun cancelCurrent() {
+        generation++
+        handler.removeCallbacks(goBack)
+        if (pending.isNotEmpty()) { pending.clear(); translate.cancel() }
         recognizer?.cancel()
-        scheduleRelease()
+        view.partial = ""
+        view.look = VoicePanel.Look.READY
+        view.status = "已取消 · 轻点重新开始"
+        spoke = false
+    }
+
+    fun onClosed() {
+        active = false
+        dismissPicker()
+        if (::view.isInitialized) cancelCurrent()
+        lastUndo = null
+        if (::view.isInitialized) view.canUndo = false
+        translating = false
+        handler.removeCallbacks(release)
+        if (recognizer != null) handler.postDelayed(release, if (prefs.powerSave()) 5_000L else 60_000L)
     }
 
     fun dismissPicker(): Boolean = ::view.isInitialized && view.dismissPicker()
 
-    private fun scheduleRelease() {
-        handler.removeCallbacks(release)
-        if (recognizer != null) handler.postDelayed(release, RELEASE_AFTER_MS)
-    }
-
-    /** The system is short of memory: free the models now unless they are in use. */
     fun trimMemory() {
         val e = recognizer ?: return
-        if (e.state == VoiceEngine.State.IDLE || e.state == VoiceEngine.State.ERROR) { handler.removeCallbacks(release); e.releaseModels() }
+        if (e.state == VoiceEngine.State.IDLE || e.state == VoiceEngine.State.ERROR) {
+            handler.removeCallbacks(release)
+            e.releaseModels()
+        }
     }
 
     fun destroy() {
+        onClosed()
         handler.removeCallbacks(release)
-        recognizer?.release(); recognizer = null
+        recognizer?.release()
+        recognizer = null
     }
 
-    private fun onMic() {
-        val e = engine()
-        val l = lang()
-        when {
-            !PermissionActivity.granted(host.context) -> PermissionActivity.request(host.context)
-            !e.modelReady(l) -> host.openSettings("voice")
-            e.state == VoiceEngine.State.LISTENING -> e.stop()
-            e.state == VoiceEngine.State.LOADING || e.state == VoiceEngine.State.RECOGNIZING -> {}
-            else -> { host.finishComposing(); e.start(l) }
+    private fun tapMic() {
+        when (recognizer?.state) {
+            VoiceEngine.State.LISTENING -> recognizer?.stop()
+            VoiceEngine.State.LOADING, VoiceEngine.State.RECOGNIZING -> Unit
+            else -> if (pending.isEmpty()) begin(true)
         }
     }
-
-    /** What a growing sentence would look like once committed (shown as composing text). */
-    private fun preview(text: String): String =
-        VoiceText.format(text, host.editor.textBefore(4), spoke, prefs.voicePunct, prefs.voicePangu, prefs.voiceFillers).insert
 
     private fun onSentence(text: String) {
-        if (text.isBlank()) { host.editor.finishComposingText(); return }
-        if (translating) {
-            view.partial = text
-            val at = opened
-            translate.translate(text, lang(), prefs.translateTarget) { r ->
-                if (at != opened || host.panel != Panel.VOICE) return@translate
-                r.onSuccess { insert(it) }.onFailure { view.status = it.said("翻译失败") }
-            }
-            return
+        if (!active || host.panel != Panel.VOICE || host.editor.secret) return
+        view.partial = ""
+        if (text.isBlank()) return
+        if (!translating || host.voiceLocalOnly) return insert(text)
+        pending.addLast(text)
+        if (pending.size == 1) translateNext()
+    }
+
+    /** TranslateService cancels its previous request when another starts. Drain in recording order. */
+    private fun translateNext() {
+        val at = generation
+        val original = pending.first()
+        view.partial = original
+        translate.translate(original, lang(), prefs.translateTarget) { r ->
+            if (!active || at != generation || host.panel != Panel.VOICE || host.voiceLocalOnly) return@translate
+            pending.removeFirst()
+            val out = r.getOrNull()?.takeIf { it.isNotBlank() }
+            if (out == null) host.notice("翻译失败，已保留原文")
+            insert(out ?: original)
+            if (pending.isNotEmpty()) translateNext()
+            else recognizer?.state?.let { if (it == VoiceEngine.State.IDLE || it == VoiceEngine.State.ERROR) onEngineState(it, "") }
         }
-        insert(text)
     }
 
     private fun insert(text: String) {
         val edit = VoiceText.format(text, host.editor.textBefore(4), spoke, prefs.voicePunct, prefs.voicePangu, prefs.voiceFillers)
-        // the composing preview is replaced by the final text
-        host.editor.commitVoice(edit.deleteBefore, edit.insert)
-        lastInsert = edit.insert
-        spoke = true
-        view.canUndo = true
         view.partial = ""
+        if (edit.insert.isBlank()) return
+        if (!host.editor.commitVoice(edit.deleteBefore, edit.insert)) return host.notice("输入框没有接受这句话")
+        lastUndo = host.editor.toolUndo()
+        spoke = true
+        view.canUndo = lastUndo != null
     }
 
-    /** 撤回上一句: takes the last sentence back out of the field. */
     private fun undo() {
-        val t = lastInsert
-        if (t.isEmpty()) return
-        host.editor.deleteIfBefore(t)
-        lastInsert = ""
+        handler.removeCallbacks(goBack)
+        val restore = lastUndo ?: return
+        lastUndo = null
         view.canUndo = false
-        host.haptics.play(HapticEvent.GESTURE)
-    }
-
-    private companion object {
-        /** How long the recognizer's models stay loaded after the panel was left. */
-        const val RELEASE_AFTER_MS = 60_000L
+        if (restore()) { spoke = false; host.haptics.play(HapticEvent.GESTURE) }
+        else host.notice("光标或内容已变，已保留当前文字")
     }
 }

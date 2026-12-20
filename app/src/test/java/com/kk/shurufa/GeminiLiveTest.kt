@@ -81,6 +81,7 @@ class GeminiLiveTest {
 
     @Test fun live() {
         val p = prefs()
+        Llm.setEnabledModels(p, "gemini", models)
         val listed = Llm.listModels(p, "gemini")
         println("[gemini] listModels: ${listed.size} models, e.g. ${listed.take(8)}")
         val text = "我昨天去那个店里面买东西，然后发现他们家的东西其实挺贵的，但是质量还行吧，就是服务态度不咋地。"

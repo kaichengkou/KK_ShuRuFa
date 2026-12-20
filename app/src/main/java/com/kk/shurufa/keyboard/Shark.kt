@@ -19,7 +19,7 @@ object Shark {
     enum class Face(val kaomoji: String) {
         CALM("(・ω・)"), BLINK("(－ω－)"), HAPPY("(^ω^)"), PAT("(>ω<)"), SURPRISED("(ﾟдﾟ)!"), SAD("(╥ω╥)"),
         STAR("(☆ω☆)"), SMUG("(￣▽￣)"), SLEEP("(˘ω˘)zZ"), COVER("(/ω＼)"), YAWN("(´ρ`)"), LOOKUP("(・ω・)?"),
-        CHOMP("(>▽<)嗷"), BITE("(>ω<)"), DOWN("(・ω・)…"), SING("(ˊoˋ)♪"), COOL("(⌐■_■)")
+        CHOMP("(>▽<)嗷"), BITE("(>ω<)"), DOWN("(・ω・)…"), SING("(ˊoˋ)♪"), COOL("(⌐■_■)"), WINK("(^ω・)")
     }
     enum class Extra { NONE, BANG, HEART, Z, BUBBLES }
     /** What it holds or has on for a longer act. */
@@ -146,7 +146,7 @@ object Shark {
                 if (pose.flick && y <= 1) ch = if (y == 0 && x == 6) '.' else if (y == 0 && x == 7) 'h' else ch
                 if (pose.face == Face.COVER && (y == 7 || y == 8) && (x == 0 || x == 13)) ch = if (y == 7) 'H' else '.'
                 when (ch) {
-                    'H' -> px(x + OX, row + OY + dy - (if (pose.squash) 0 else 0), BODY)
+                    'H' -> px(x + OX, row + OY + dy, BODY)
                     'h' -> px(x + OX, row + OY + dy, DARK)
                     'W' -> px(x + OX, row + OY + dy, BELLY)
                 }
@@ -156,13 +156,15 @@ object Shark {
         val sq = if (pose.squash) -1 else 0
         fun at(x: Int, y: Int, color: Int) = px(x + OX, y + OY + dy + (if (y >= 7) sq else 0), color)
         // the face
-        val eyes = intArrayOf(4, 9)
-        for ((i, ex0) in eyes.withIndex()) {
+        for (i in 0..1) {
             val side = if (i == 0) -1 else 1
-            val ex = ex0 + pose.look
+            val ex = (if (i == 0) 4 else 9) + pose.look
             val ey = 5
             when (pose.face) {
                 Face.CALM, Face.COOL -> { at(ex, ey, EYE); at(ex, ey - 1, EYE) }
+                Face.WINK -> if (side < 0) {
+                    at(ex - 1, ey, EYE); at(ex, ey - 1, EYE); at(ex + 1, ey, EYE)
+                } else { at(ex, ey, EYE); at(ex, ey - 1, EYE) }
                 Face.DOWN -> { at(ex, ey + 1, EYE); at(ex, ey, EYE) }
                 Face.SING -> { at(ex - 1, ey, EYE); at(ex, ey - 1, EYE); at(ex + 1, ey, EYE) }
                 Face.LOOKUP -> { at(ex, ey - 1, EYE); at(ex, ey - 2, EYE) }
@@ -195,7 +197,7 @@ object Shark {
             Face.COVER -> { at(5, 9, EYE); at(6, 8, EYE); at(7, 9, EYE); at(8, 8, EYE) }
             Face.SLEEP, Face.BLINK -> { at(6, 8, EYE); at(7, 8, EYE) }
             Face.SMUG -> { at(6, 8, EYE); at(7, 8, EYE); at(8, 7, EYE) }
-            Face.HAPPY, Face.PAT, Face.STAR -> { at(5, 8, EYE); at(6, 9, EYE); at(7, 9, EYE); at(8, 8, EYE); at(6, 8, BLUSH); at(7, 8, BLUSH) }
+            Face.HAPPY, Face.PAT, Face.STAR, Face.WINK -> { at(5, 8, EYE); at(6, 9, EYE); at(7, 9, EYE); at(8, 8, EYE); at(6, 8, BLUSH); at(7, 8, BLUSH) }
             else -> { at(5, 8, EYE); at(6, 9, EYE); at(7, 9, EYE); at(8, 8, EYE) }
         }
         // a fin raised to wave, on the right (and the left, for 做操)
@@ -224,11 +226,12 @@ object Shark {
 
     /**
      * Draws 小K as it is now ([SharkLife]) and returns how many milliseconds until it changes
-     * (0: keep animating). [still]: no floating.
+     * (0: keep animating). [still]: no floating, -1 if asleep until the next key.
      */
     fun drawLive(c: Canvas, cx: Float, cy: Float, size: Float, alpha: Int = 255, still: Boolean = false): Long {
         val (pose, wait) = SharkLife.frame(Motion.now(), java.time.LocalTime.now().hour, still)
         drawCrisp(c, cx, cy, size, pose, alpha)
+        if (still && wait == SharkLife.REST) return -1L
         return if (wait <= 20) 0L else wait
     }
 
@@ -378,6 +381,9 @@ object SharkLife {
 
     private var anim: List<Pair<Shark.Pose, Int>> = emptyList()
     private var animAt = 0L
+    private var animMs = 0L
+    private var patAt = 0L
+    private var pats = 0
     private var blinkAt = 0L
     private var flickAt = 0L
     private var yawnAt = 0L
@@ -398,6 +404,27 @@ object SharkLife {
     @Volatile var tune = Tune()
     /** The phone is in 省电模式 (set when the keyboard opens). */
     @Volatile var saver = false
+        set(value) {
+            if (value && !field) settle()
+            field = value
+        }
+    /** Even the rhythm of private input must not carry over to another field. */
+    @Volatile var privateInput = false
+        set(value) {
+            if (field != value) settle()
+            field = value
+        }
+
+    private fun settle() {
+        keys.fill(0L); dels.fill(0L)
+        keyAt = 0; delAt = 0; lastKey = 0L; lastCover = 0L
+        patAt = 0L; pats = 0
+        anim = emptyList(); animMs = 0L; long = false; pushFrames = emptySet()
+        sayText = null; sayUntil = 0L; lastSay = 0L
+        nextAct = 0L; nextSay = 0L
+    }
+
+    internal const val REST = 60_000L
     /** How long after the last key it still plays and talks by itself. */
     private const val PLAY_MS = 30_000L
     /** Asleep, the z rises a step this often. */
@@ -410,6 +437,7 @@ object SharkLife {
         // what it does of its own goes at its own pace; reactions stay quick
         val k = if (own) 100f / tune.speed.coerceIn(20, 300) else 1f
         anim = if (k == 1f) frames else frames.map { (p, ms) -> p to (ms * k).toInt() }
+        animMs = anim.sumOf { it.second.toLong() }
         animAt = now; long = longAct
     }
 
@@ -424,7 +452,7 @@ object SharkLife {
     private var pushFrames: Set<Int> = emptySet()
 
     /** The words it says on the space key now, if it is saying something. */
-    fun saying(now: Long): String? = sayText?.takeIf { now < sayUntil && now >= sayUntil - sayMs }
+    fun saying(now: Long): String? = sayText?.takeIf { !privateInput && !saver && now < sayUntil && now >= sayUntil - sayMs }
     /** How far the saying is shown: it comes in and goes out over a quarter second. */
     fun sayingShown(now: Long): Float {
         val inF = ((now - (sayUntil - sayMs)) / 300f).coerceIn(0f, 1f)
@@ -446,9 +474,13 @@ object SharkLife {
     private val WORDS get() = SharkWords.IDLE
     private val deck = ArrayList<String>()
     private fun nextWords(): String {
-        if (deck.isEmpty()) { deck.addAll(WORDS); deck.shuffle(rnd) }
-        return deck.removeAt(deck.size - 1)
+        if (deck.isEmpty()) {
+            deck.addAll(WORDS); deck.shuffle(rnd)
+            if (deck.last() == lastWord) java.util.Collections.swap(deck, 0, deck.lastIndex)
+        }
+        return deck.removeAt(deck.lastIndex).also { lastWord = it }
     }
+    private var lastWord = ""
 
     private fun idleAct(now: Long) {
         pushFrames = emptySet()
@@ -461,7 +493,7 @@ object SharkLife {
                 play(now, listOf(P(look = 1) to 200, P(look = 1, dx = 1) to 120, P(F.CHOMP, dx = 2) to 110, P(F.BITE, dx = 2) to 110,
                     P(F.CHOMP, dx = 2) to 110, P(F.BITE, dx = 2) to 110, P(F.CHOMP, dx = 2) to 110, P(F.BITE, dx = 2) to 140,
                     P(F.HAPPY, dx = 1, blush = true) to 360, P() to 150), own = true)
-                if (rnd.nextInt(3) == 0) say(now + 900, SharkWords.NIBBLE.random(rnd.asKotlin()), sayMs())
+                if (canSay(now) && rnd.nextInt(3) == 0) say(now + 900, SharkWords.NIBBLE.random(rnd.asKotlin()), sayMs())
             }
             in 50..64 -> play(now, (0 until 4).map { P(F.LOOKUP, extra = Shark.Extra.BUBBLES, phase = it) to 300 } + (P() to 150), own = true)
             in 65..79 -> play(now, listOf(P(flip = true) to 650, P(F.BLINK, flip = true) to 110, P(flip = true, look = 1) to 450, P() to 150), own = true)
@@ -471,12 +503,18 @@ object SharkLife {
     }
 
     private var sayMs = 1L
-    private fun say(at: Long, text: String, ms: Long) { sayText = text; sayUntil = at + ms; sayMs = ms; lastSay = at }
+    private fun canSay(now: Long) = now >= sayUntil && (lastSay == 0L || now >= nextSay)
+    private fun say(at: Long, text: String, ms: Long) {
+        sayText = text; sayUntil = at + ms; sayMs = ms; lastSay = at
+        // A nibble, a song and idle chatter share one clock. Leave a quiet gap even with a long hold.
+        nextSay = maxOf(at + spread(tune.sayEvery), sayUntil + 2_500L)
+    }
     /** How long a saying stays under the name. */
     private fun sayMs() = tune.saySec.coerceAtLeast(1) * 1000L
 
     /** The longer acts: a few seconds each, with a word under the name. */
     fun longAct(now: Long, which: Int = rnd.nextInt(5)) {
+        if (saver || privateInput || (long && playing(now))) return
         pushFrames = emptySet()
         val frames = ArrayList<Pair<Shark.Pose, Int>>()
         val words: String
@@ -510,20 +548,31 @@ object SharkLife {
             }
         }
         play(now, frames + (P() to 200), longAct = true, own = true)
-        say(now + 200, words, maxOf(sayMs(), anim.sumOf { it.second }.toLong()))
-        nextSay = maxOf(nextSay, sayUntil + spread(tune.sayEvery) / 2)
+        if (canSay(now)) say(now + 200, words, maxOf(sayMs(), animMs))
     }
 
     /** [sec] seconds, give or take a third, in ms. */
     private fun spread(sec: Int): Long { val ms = sec.coerceAtLeast(1) * 1000L; return ms * 2 / 3 + (rnd.nextDouble() * ms * 2 / 3).toLong() }
 
     private fun java.util.Random.asKotlin() = kotlin.random.Random(nextLong())
-    private fun playing(now: Long) = anim.isNotEmpty() && now - animAt < anim.sumOf { it.second }
+    private fun playing(now: Long) = anim.isNotEmpty() && now - animAt in 0 until animMs
 
-    fun key(now: Long) { keys[keyAt++ % keys.size] = now; lastKey = now }
+    private fun typing(now: Long) {
+        lastKey = now
+        // Let the little film finish as configured, but give the space key back its quiet label.
+        sayText = null; sayUntil = 0L
+    }
+
+    fun key(now: Long) {
+        if (privateInput || saver) return
+        keys[keyAt] = now; keyAt = (keyAt + 1) % keys.size
+        typing(now)
+    }
 
     fun delete(now: Long) {
-        dels[delAt++ % dels.size] = now; lastKey = now
+        if (privateInput || saver) return
+        dels[delAt] = now; delAt = (delAt + 1) % dels.size
+        typing(now)
         // a run of deletes: it covers its eyes, then peeks
         if (dels.count { it > 0 && now - it < 3500 } >= 6 && now - lastCover > 8000 && !playing(now)) {
             lastCover = now
@@ -533,20 +582,34 @@ object SharkLife {
     }
 
     fun pat(now: Long) {
-        lastKey = now
+        if (privateInput) return
+        typing(now)
         pushFrames = emptySet()
-        play(now, force = true, frames = listOf(Shark.Pose(Shark.Face.PAT, squash = true, blush = true) to 120, Shark.Pose(Shark.Face.PAT, dy = -2, blush = true, extra = Shark.Extra.HEART) to 200,
-            Shark.Pose(Shark.Face.PAT, blush = true, extra = Shark.Extra.HEART) to 520, Shark.Pose(Shark.Face.HAPPY, blush = true) to 700))
+        pats = if (patAt != 0L && now - patAt in 1..3000L) (pats + 1) % 3 else 0
+        patAt = now
+        val answer = when {
+            saver -> listOf(P(F.HAPPY, blush = true) to 900)
+            pats == 1 -> listOf(P(F.BLINK, squash = true) to 100, P(F.WINK, wave = true, blush = true) to 580,
+                P(F.HAPPY, blush = true, flick = true) to 360)
+            pats == 2 -> listOf(P(F.PAT, squash = true) to 130, P(F.STAR, wave = true, waveLeft = true, dy = -1) to 260,
+                P(F.HAPPY, wave = true, waveLeft = true, extra = Shark.Extra.HEART) to 420, P(F.BLINK, blush = true) to 280)
+            else -> listOf(P(F.PAT, squash = true, blush = true) to 120, P(F.PAT, dy = -2, blush = true, extra = Shark.Extra.HEART) to 200,
+                P(F.PAT, blush = true, extra = Shark.Extra.HEART) to 520, P(F.HAPPY, blush = true) to 700)
+        }
+        play(now, force = true, frames = answer)
     }
 
     /** A message went out (the field's 发送). */
     fun sent(now: Long) {
+        if (privateInput || saver) return
+        typing(now)
         play(now, listOf(Shark.Pose(squash = true) to 90, Shark.Pose(Shark.Face.STAR, dy = -2) to 140, Shark.Pose(Shark.Face.STAR, dy = -1, wave = true) to 220,
             Shark.Pose(Shark.Face.STAR, wave = true) to 260, Shark.Pose(Shark.Face.HAPPY) to 300))
     }
 
     /** The keyboard came up: after a long while, it wakes with a start. */
     fun woke(now: Long) {
+        if (privateInput || saver) return
         val away = lastKey == 0L || now - lastKey > 5 * 60_000
         lastKey = now
         if (away) play(now, listOf(Shark.Pose(Shark.Face.SLEEP, dy = 1) to 200, Shark.Pose(Shark.Face.SURPRISED, dy = -1, extra = Shark.Extra.BANG) to 220,
@@ -555,6 +618,8 @@ object SharkLife {
 
     /** The line of the day: it rises into view and waves. */
     fun greet(now: Long) {
+        if (privateInput || saver) return
+        lastKey = now
         play(now, listOf(Shark.Pose(dy = 4) to 70, Shark.Pose(dy = 2) to 70, Shark.Pose(Shark.Face.HAPPY, dy = -1, wave = true) to 200,
             Shark.Pose(Shark.Face.HAPPY, wave = true) to 260, Shark.Pose(Shark.Face.HAPPY) to 220, Shark.Pose(Shark.Face.HAPPY, wave = true) to 260, Shark.Pose() to 200))
     }
@@ -564,44 +629,43 @@ object SharkLife {
      * [still]: no floating (where a moving thing would distract).
      */
     fun frame(now: Long, hour: Int, still: Boolean = false): Pair<Shark.Pose, Long> {
+        if (privateInput) return P() to REST
         if (playing(now)) {
             var t = now - animAt
             for ((p, ms) in anim) { if (t < ms) return p to (ms - t); t -= ms }
         }
         if (anim.isNotEmpty()) { anim = emptyList(); pushFrames = emptySet() }
         // 省电模式: it still answers a pat or a message sent (above), and otherwise keeps still
-        if (saver) return Shark.Pose(Shark.Face.CALM) to 60_000L
+        if (saver) return P() to REST
         if (thinking) return Shark.Pose(Shark.Face.LOOKUP, extra = Shark.Extra.BUBBLES, phase = ((now / 380) % 4).toInt()) to (380 - now % 380)
         val idle = if (lastKey == 0L) 0L else now - lastKey
         // asleep: the z rises a step every few seconds; after five minutes it sinks a pixel
-        if (idle > 90_000) {
+        if (idle >= 90_000) {
             // after five minutes it sinks a pixel and lies still: nothing to redraw until a key wakes it
-            if (idle > 5 * 60_000) return Shark.Pose(Shark.Face.SLEEP, dy = 1, extra = Shark.Extra.Z, phase = 2) to 60_000L
+            if (idle >= 5 * 60_000) return Shark.Pose(Shark.Face.SLEEP, dy = 1, extra = Shark.Extra.Z, phase = 2) to REST
             return Shark.Pose(Shark.Face.SLEEP, extra = Shark.Extra.Z, phase = ((now / Z_MS) % 3).toInt()) to minOf(Z_MS - now % Z_MS, 5 * 60_000 - idle)
         }
         // left alone for a while, it stops playing by itself: it only blinks now and then until it dozes off
         val playful = lastKey > 0 && idle in 1200L until PLAY_MS
         // A quiet interval before starting a new act keeps a burst of typing undisturbed.
         if (nextSay == 0L) nextSay = now + spread(tune.sayEvery) / 2
-        if (now >= nextSay && playful) {
-            nextSay = now + spread(tune.sayEvery)
-            if (!(sayText != null && now < sayUntil)) say(now, nextWords(), sayMs())
-        }
         if (nextAct == 0L) nextAct = now + spread(tune.actEvery) / 2
         if (now >= nextAct && playful) {
             idleAct(now)
-            nextAct = now + spread(tune.actEvery) + if (playing(now)) anim.sumOf { it.second } else 0
+            nextAct = now + spread(tune.actEvery) + animMs
             if (playing(now)) return frame(now, hour, still)
         }
+        if (now >= nextSay && playful && canSay(now)) say(now, nextWords(), sayMs())
         // blinking, flicking the fin, yawning at night: planned at irregular times
         if (blinkAt + 140 < now) blinkAt = now + 2800 + rnd.nextInt(4200)
         if (flickAt + 320 < now) flickAt = now + 7000 + rnd.nextInt(9000)
         val night = hour in 0..4 || hour == 23
-        if (yawnAt + 900 < now) yawnAt = now + if (night) 25_000L + rnd.nextInt(20_000) else Long.MAX_VALUE / 4
+        if (!night) yawnAt = 0L
+        else if (yawnAt == 0L || yawnAt + 900 < now) yawnAt = now + 25_000L + rnd.nextInt(20_000)
         val fast = keys.count { it > 0 && now - it < 6000 } >= 18
         val float = if (still) 0 else if ((now / 1700) % 2 == 0L) 0 else 1
         val face = when {
-            now in yawnAt..(yawnAt + 900) -> Shark.Face.YAWN
+            night && now in yawnAt..(yawnAt + 900) -> Shark.Face.YAWN
             now in blinkAt..(blinkAt + 140) -> Shark.Face.BLINK
             fast -> Shark.Face.SMUG
             else -> Shark.Face.CALM
@@ -611,7 +675,7 @@ object SharkLife {
         val events = listOfNotNull(
             if (now < blinkAt) blinkAt - now else blinkAt + 140 - now,
             if (now < flickAt) flickAt - now else flickAt + 320 - now,
-            if (now < yawnAt) yawnAt - now else yawnAt + 900 - now,
+            if (!night) null else if (now < yawnAt) yawnAt - now else yawnAt + 900 - now,
             if (still) null else 1700 - now % 1700,
             if (fast) 1000L else null,
             if (lastKey > 0) 90_000 - idle else null,
@@ -620,6 +684,7 @@ object SharkLife {
             if (playful) nextSay - now else null,
             if (playful) PLAY_MS - idle else null,
             sayUntil - now,
+            sayUntil - 300 + FADE_STEP_MS - now,
             sayUntil - sayMs - now,
         ).filter { it > 0 }
         return pose to (events.minOrNull() ?: 1000L).coerceIn(16L, 60_000L)

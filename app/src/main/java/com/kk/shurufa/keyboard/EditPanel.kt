@@ -19,11 +19,16 @@ import com.kk.shurufa.Prefs
 @SuppressLint("ViewConstructor")
 class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     var onAction: ((Fn) -> Unit)? = null
+    var onFormat: ((Boolean) -> Unit)? = null
+    var plain = prefs.clipPlain
+        set(v) { if (field != v) { field = v; readerChanged(); invalidate() } }
+    private val formatRows = arrayOf(RectF(), RectF())
+    private var formatDown = -1
     var onFeedback: ((Feel) -> Unit)? = null
     var selecting = false
         set(v) { if (field != v) { field = v; selAnim.animateTo(if (v) 1f else 0f, dur(180), Motion.MOVE) }; invalidate() }
     var hasSelection = false
-        set(v) { field = v; invalidate() }
+        set(v) { if (field != v) { field = v; readerChanged(); invalidate() } }
     /** "icon", "both" or "text" (光标面板标签). */
     var labels = "both"
 
@@ -67,7 +72,12 @@ class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
+        cancelGesture()
+    }
+
+    fun cancelGesture() {
         handler.removeCallbacks(repeatRunnable)
+        formatDown = -1
         pressed?.press?.set(0f)
         pressed = null
     }
@@ -91,9 +101,13 @@ class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
             buttons[3 + i].r.set(rx, y, rx + colW, y + rh)
         }
         val areaBottom = bottom - stripH - g
-        dcx = side + leftW / 2
+        val rail = (leftW * .25f).coerceIn(dp(54f), dp(84f))
+        dcx = side + (leftW + rail + g) / 2
         dcy = (top + areaBottom) / 2
-        dr = minOf(leftW, areaBottom - top) / 2
+        dr = minOf(leftW - rail - 2 * g, areaBottom - top) / 2
+        val h = minOf(dp(46f), (areaBottom - top - g) / 2)
+        formatRows[0].set(side, dcy - h - g / 2, side + rail, dcy - g / 2)
+        formatRows[1].set(side, dcy + g / 2, side + rail, dcy + h + g / 2)
     }
 
     private fun enabled(b: Btn) = when (b.fn) { Fn.COPY, Fn.CUT -> hasSelection; else -> true }
@@ -117,6 +131,9 @@ class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 else -> b.fn.said
             }
             Readable(name, RectF(r)) { fire(b) }
+        } + formatRows.mapIndexed { index, rect ->
+            val label = if (index == 0) "保留格式" else "纯文本"
+            Readable(label + if (plain == (index == 1)) "，已选中" else "", RectF(rect)) { setFormat(index) }
         }
     }
 
@@ -126,6 +143,20 @@ class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val rad = dp(prefs.keyRadiusDp)
         val s = selAnim.value
         again = drawDial(c, s) || again
+        for ((index, row) in formatRows.withIndex()) {
+            val selected = plain == (index == 1)
+            bg.color = when {
+                formatDown == index -> theme.softPressed
+                selected -> theme.accentSoft
+                else -> theme.soft
+            }
+            c.drawRoundRect(row, rad, rad, bg)
+            tp.typeface = if (selected) Ui.medium else Ui.regular
+            tp.textSize = minOf(sp(Ui.SMALL), (row.width() - dp(6f)) / 4)
+            tp.color = if (selected) theme.accent else theme.inkSoft
+            text(c, if (index == 0) "保留格式" else "纯文本", row.centerX(), row.centerY())
+        }
+        tp.typeface = Ui.regular
         for (b in buttons) {
             val pv = b.press.value
             if (b.press.running) again = true
@@ -189,6 +220,7 @@ class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         c.drawCircle(dcx, dcy, innerR - dp(3f) - dp(1.5f) * pv, bg)
         tp.color = blend(theme.ink, theme.onAccent, s)
         tp.textSize = sp(Ui.BODY); tp.typeface = Ui.medium
+        if (selecting && tp.measureText("选择中") > innerR * 1.65f) tp.textSize *= innerR * 1.65f / tp.measureText("选择中")
         text(c, if (selecting) "选择中" else "选择", dcx, dcy)
         tp.typeface = Ui.regular
         return again
@@ -269,10 +301,18 @@ class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         b?.press?.animateTo(0f, dur(Motion.RELEASE), Motion.ENTER); invalidate()
     }
 
+    private fun setFormat(index: Int) {
+        plain = index == 1
+        onFeedback?.invoke(Feel.PRESS)
+        onFormat?.invoke(plain)
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                formatDown = formatRows.indexOfFirst { it.contains(e.x, e.y) }
+                if (formatDown >= 0) { invalidate(); return true }
                 val half = dp(prefs.keyGapDp) / 2
                 val b = dialAt(e.x, e.y) ?: buttons.firstOrNull { RectF(it.r).apply { inset(-half, -half) }.contains(e.x, e.y) } ?: return true
                 pressed = b; repeats = 0
@@ -282,6 +322,7 @@ class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 invalidate()
             }
             MotionEvent.ACTION_MOVE -> {
+                if (formatDown >= 0 && !formatRows[formatDown].contains(e.x, e.y)) { formatDown = -1; invalidate() }
                 val b = pressed ?: return true
                 if (b.kind == Kind.ARROW) {
                     // sliding round the dial turns the repeat to the new direction
@@ -289,22 +330,29 @@ class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
                     if (n != null && n !== b && n.kind == Kind.ARROW) {
                         b.press.animateTo(0f, dur(120)); n.press.animateTo(1f, dur(Motion.PRESS))
                         pressed = n; fire(n); invalidate()
-                    } else if (n == null) { handler.removeCallbacks(repeatRunnable); pressed = null; release(b) }
+                    } else if (n == null || n === center) { handler.removeCallbacks(repeatRunnable); pressed = null; release(b) }
                     return true
                 }
-                if (b === center) return true
+                if (b === center && dialAt(e.x, e.y) === center) return true
                 if (!RectF(b.r).apply { inset(-dp(16f), -dp(16f)) }.contains(e.x, e.y)) {
                     handler.removeCallbacks(repeatRunnable); pressed = null; release(b)
                 }
             }
             MotionEvent.ACTION_UP -> {
                 handler.removeCallbacks(repeatRunnable)
+                val index = formatDown
+                formatDown = -1
+                if (index >= 0) {
+                    if (formatRows[index].contains(e.x, e.y)) setFormat(index)
+                    invalidate()
+                    return true
+                }
                 val b = pressed
                 pressed = null
                 if (b != null && !b.repeat) fire(b)
                 release(b)
             }
-            MotionEvent.ACTION_CANCEL -> { handler.removeCallbacks(repeatRunnable); release(pressed); pressed = null }
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> { cancelGesture(); invalidate() }
         }
         return true
     }

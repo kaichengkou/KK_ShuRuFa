@@ -8,6 +8,7 @@ import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import com.kk.shurufa.Prefs
 
 /**
@@ -29,7 +30,7 @@ class KayBabble(context: Context, private val prefs: Prefs) : KaySpeaker {
     private var track: AudioTrack? = null
 
     private val audio = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT)
+    private val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
     private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
         .setAudioAttributes(attrs)
@@ -41,9 +42,18 @@ class KayBabble(context: Context, private val prefs: Prefs) : KaySpeaker {
         val voice = Babble.Voice(prefs.kayPitch.toFloat(), prefs.kayTalkSpeed.toFloat())
         val all = BabbleBank.keys(tones, app)
         val units = Babble.resolve(Babble.units(say) { tones.reading(it) }) { it in all }
-        val bank = BabbleBank.bankFor(app, tones, units.map { it.key }.toSet(), build)
-        val plan = Babble.plan(say, units, voice, { bank.length(it) }, { bank.hz(it) })
-        return plan to Babble.render(plan, bank, bank.rate)
+        val keys = units.map { it.key }.toSet()
+        val bank = runCatching { BabbleBank.bankFor(app, tones, keys, build && !prefs.powerSave()) }.getOrNull()
+        fun render(sounds: Babble.Bank): Pair<Babble.Plan, ShortArray> {
+            val plan = Babble.plan(say, units, voice, { sounds.length(it) }, { sounds.hz(it) })
+            return plan to Babble.render(plan, sounds, BabbleBank.RATE)
+        }
+        // A missing or silent phone bank must not leave the speaker lit with no samples.
+        if (bank != null && keys.all { it in bank.units }) {
+            val made = render(bank)
+            if (audible(made.second)) return made
+        }
+        return render(Babble.madeBank(keys, BabbleBank.RATE))
     }
 
     override fun speak(say: String) {
@@ -55,42 +65,94 @@ class KayBabble(context: Context, private val prefs: Prefs) : KaySpeaker {
         text = say
         onChange?.invoke()
         Thread({
-            val made = runCatching { make(say) }.getOrNull()
+            if (my != gen) return@Thread
+            val made = runCatching {
+                make(say).takeIf { audible(it.second) } ?: make("嗯哼！", build = false)
+            }.getOrNull()
             main.post {
                 if (my != gen) return@post
-                if (made == null) { end(my); return@post }
+                if (made == null || !audible(made.second)) { end(my, "没能合成声音，请再点一次"); return@post }
                 play(my, made.first, made.second)
             }
         }, "kk-babble").start()
     }
 
-    private fun play(my: Int, p: Babble.Plan, pcm: ShortArray) {
-        val t = runCatching {
-            AudioTrack.Builder().setAudioAttributes(attrs)
+    private fun play(my: Int, p: Babble.Plan, pcm: ShortArray, stream: Boolean = false) {
+        if (my != gen) return
+        val rate = BabbleBank.RATE
+        fun failed() {
+            if (my != gen) return
+            releaseTrack()
+            if (!stream) play(my, p, pcm, stream = true)
+            else end(my, "声音没有播放，请检查媒体输出或蓝牙连接")
+        }
+        try {
+            val min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            val size = if (stream) maxOf(min, rate / 3) else pcm.size * 2
+            val t = AudioTrack.Builder().setAudioAttributes(attrs)
                 .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(BabbleBank.RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-                .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(pcm.size * 2).build()
-                .also { it.write(pcm, 0, pcm.size); }
-        }.getOrNull() ?: return end(my)
-        audio.requestAudioFocus(focus)
-        track = t; plan = p
-        t.play()
-        main.postDelayed({ end(my) }, p.totalMs + 80)
-        onChange?.invoke()
+                    .setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                .setTransferMode(if (stream) AudioTrack.MODE_STREAM else AudioTrack.MODE_STATIC)
+                .setBufferSizeInBytes(size).build()
+            track = t
+            plan = p
+            if (!stream && t.write(pcm, 0, pcm.size) != pcm.size) return failed()
+            if (t.state != AudioTrack.STATE_INITIALIZED) return failed()
+            runCatching { audio.requestAudioFocus(focus) }
+            t.play()
+            if (stream) {
+                // Short clips need enough trailing silence to start even a large hardware buffer.
+                Thread({
+                    try {
+                        val samples = pcm.copyOf(pcm.size + size / 2)
+                        var pos = 0
+                        while (pos < samples.size && my == gen) {
+                            val n = t.write(samples, pos, minOf(rate / 10, samples.size - pos))
+                            check(n > 0)
+                            pos += n
+                        }
+                    } catch (_: RuntimeException) { main.post { if (track === t) failed() } }
+                }, "kk-babble-audio").apply { isDaemon = true; start() }
+            }
+            val started = SystemClock.uptimeMillis()
+            val check = object : Runnable {
+                override fun run() {
+                    if (my != gen || track !== t) return
+                    val head = runCatching { t.playbackHeadPosition.toLong() and 0xffffffffL }.getOrDefault(0)
+                    val elapsed = SystemClock.uptimeMillis() - started
+                    when {
+                        head >= pcm.size -> end(my)
+                        head == 0L && elapsed >= 900L -> failed()
+                        elapsed > p.totalMs + 1800 -> end(my, "声音播放中断")
+                        else -> main.postDelayed(this, 100)
+                    }
+                }
+            }
+            main.postDelayed(check, 120)
+            onChange?.invoke()
+        } catch (_: RuntimeException) { failed() }
     }
 
-    private fun end(my: Int) {
+    private fun end(my: Int, why: String? = null) {
         if (my != gen) return
+        failure = why
         stop()
+    }
+
+    private fun releaseTrack() {
+        val tr = track ?: return
+        track = null
+        runCatching { tr.pause() }
+        runCatching { tr.flush() }
+        runCatching { tr.release() }
     }
 
     override fun stop() {
         gen++
         val was = text != null
         text = null; plan = null
-        track?.let { runCatching { it.stop() }; runCatching { it.release() } }
-        track = null
-        audio.abandonAudioFocusRequest(focus)
+        releaseTrack()
+        runCatching { audio.abandonAudioFocusRequest(focus) }
         if (was) onChange?.invoke()
     }
 
@@ -105,6 +167,11 @@ class KayBabble(context: Context, private val prefs: Prefs) : KaySpeaker {
     }
 
     companion object {
+        internal fun audible(pcm: ShortArray): Boolean {
+            var count = 0
+            for (s in pcm) if (kotlin.math.abs(s.toInt()) > 96 && ++count >= 24) return true
+            return false
+        }
         /** Where [p] is [ms] in: characters shown, until when, and whether a syllable is sounding. */
         fun at(p: Babble.Plan, ms: Long, length: Int): KayVoice.Now {
             var upto = 0

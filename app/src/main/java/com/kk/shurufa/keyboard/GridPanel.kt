@@ -548,6 +548,15 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
+        cancelGesture()
+    }
+
+    fun cancelGesture() {
         handler.removeCallbacksAndMessages(null)
+        if (menuFor >= 0) overlay?.hideOptions()
+        overlay?.dismissMenu(this)
+        scroller.forceFinished(true)
+        vt?.recycle(); vt = null
+        gapDrag = false; dragging = false; menuFor = -1; pressed = -1
     }
 }

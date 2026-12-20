@@ -19,8 +19,8 @@ android {
         applicationId = "com.kk.shurufa"
         minSdk = 26
         targetSdk = 35
-        versionCode = 91
-        versionName = "0.25.0"
+        versionCode = 92
+        versionName = "0.26.0"
         ndk { abiFilters += abis }
         externalNativeBuild {
             cmake { arguments += listOf("-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release") }
@@ -80,7 +80,46 @@ android {
     }
     testOptions { unitTests.isIncludeAndroidResources = true }
     // dictionaries are copied out of the APK once, so they can stay compressed (about 3:1)
-    androidResources { noCompress += listOf("gram", "kki") }
+    androidResources { noCompress += listOf("gram", "kki", "kkvoice") }
+}
+
+// Optional self-contained offline build. Each asset has an isolated output directory.
+// Only the pinned files are inputs. Do not copy the trainer's entire directory.
+fun bundleModel(id: String, model: File, asset: String, size: Long, hash: String) {
+    require(model.isFile && model.length() == size) { "Missing or incomplete $id model file" }
+    val out = layout.buildDirectory.dir("generated/voicePack/$id")
+    val bundleVoice = tasks.register<Sync>("bundleVoice$id") {
+        from(model)
+        into(out)
+        inputs.property("expectedHash", hash)
+        rename { asset }
+        doFirst {
+            val digest = MessageDigest.getInstance("SHA-256")
+            model.inputStream().use { input ->
+                val chunk = ByteArray(256 * 1024)
+                while (true) {
+                    val n = input.read(chunk)
+                    if (n < 0) break
+                    digest.update(chunk, 0, n)
+                }
+            }
+            require(digest.digest().joinToString("") { "%02x".format(it) } == hash) { "Incorrect $id checksum" }
+        }
+    }
+    android.sourceSets["main"].assets.srcDir(out)
+    tasks.named("preBuild").configure { dependsOn(bundleVoice) }
+}
+
+providers.gradleProperty("kkWhisperSmall").orNull?.let {
+    bundleModel("Whisper", rootProject.file(it), "small-q5.kkvoice", 190085487L,
+        "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb")
+}
+providers.gradleProperty("kkSenseVoice").orNull?.let {
+    val dir = rootProject.file(it)
+    bundleModel("SenseVoice", dir.resolve("model.int8.onnx"), "sense-int8.kkvoice", 239233841L,
+        "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51")
+    bundleModel("SenseTokens", dir.resolve("tokens.txt"), "sense-tokens.kkvoice", 315894L,
+        "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc")
 }
 
 // Copy the Rime schema and dictionaries (rime-ice) into the APK assets.

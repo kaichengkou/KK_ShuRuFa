@@ -24,6 +24,15 @@ class VoiceTextTest {
         assertEquals(0 to " 出去走走吧", f("出去走走吧。", "今天 天气不错", true, "none"))
     }
 
+    @Test fun mixedNumbersAndWordsAreNotFillersOrPunctuation() {
+        assertEquals(0 to "额外的预算", f("额外的预算", "", false))
+        assertEquals(0 to "Umbrella", f("umbrella", "", false))
+        assertEquals(0 to "iPhone", f("iPhone", "", false))
+        assertEquals(0 to "Встреча в 9:30", f("встреча в 9:30.", "текст\n", true, "chat"))
+        assertEquals(0 to "温度3.5度 9:30见", f("温度3.5度，9:30见。", "", false, "none"))
+        assertEquals(0 to "Please call me", f("please, call me!", "", false, "none"))
+    }
+
     @Test fun fillers() {
         assertEquals(0 to "明天我们去公园吧。", f("嗯，明天我们去公园吧。", "", false))
         assertEquals(0 to "明天，我们去公园吧。", f("明天，呃，我们去公园吧。", "", false))

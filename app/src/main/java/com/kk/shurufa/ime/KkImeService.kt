@@ -186,6 +186,9 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     /** What is typed here may be learned from. */
     private var scene = WritingScene.GENERAL
     private var learnHere = true
+    private var noPersonalization = false
+    override val privateInput get() = noPersonalization || prefs.incognito || editor.secret
+    override val voiceLocalOnly get() = privateInput || !learnHere
     private val useMemory get() = learnHere && prefs.zhPredictLearn && !prefs.incognito
     private var predictionContext = ""
     private var explicitChoice = false
@@ -366,6 +369,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             Prefs.MATH_FORMAT -> syncBar()
             Prefs.STRESS_MODE -> if (built && panel == Panel.LETTERS) keyboard.setRows(lettersRows())
             Prefs.TOOLBAR_ITEMS -> if (built) bar.invalidate()
+            Prefs.CLIP_KEEP -> clipboard.trimHistory()
+            Prefs.CLIP_PLAIN -> if (built) editPanel.plain = prefs.clipPlain
             Prefs.CLIP_FRICTION, Prefs.CLIP_MAX_CHARS, Prefs.CLIP_COLUMNS -> if (built) { clipboard.applyLook(); clipboard.refresh(keep = true) }
         }
         if (built && panel == Panel.QUICK) refreshQuick()
@@ -392,13 +397,16 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         }
         val isPassword = kind == Guarded.PASSWORD
         val isAddress = kind == Guarded.ADDRESS
-        val noLearning = (info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0 || prefs.incognito
+        noPersonalization = (info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
+        val noLearning = noPersonalization || prefs.incognito
         editor.recording = prefs.typingStats && !isPassword && !isAddress && !noLearning
         editor.secret = isPassword
         editor.app = info.packageName.orEmpty()
         wordsHere = cls == InputType.TYPE_CLASS_TEXT && !isPassword && !isAddress &&
             (info.inputType and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) == 0
         learnHere = wordsHere && !noLearning
+        SharkLife.privateInput = !learnHere
+        if (privateInput) clipboard.privacyChanged()
         tapLearn = learnHere
         if (!learnHere) {
             learning.dropAll()
@@ -448,6 +456,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
 
     /** 临时模式 on or off: learning stops or resumes everywhere, and the colors change. */
     private fun applyIncognito() {
+        clipboard.privacyChanged()
+        if (panel == Panel.VOICE) show(Panel.LETTERS)
         currentInputEditorInfo?.let { applyPrivacy(it) } ?: run { learnHere = false }
         if (prefs.incognito) { learning.dropAll(); clipboard.dismissChip() }
         applyRimeOptions()
@@ -635,6 +645,9 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        if (panel == Panel.VOICE) voice.onClosed()
+        if (panel == Panel.CLIPBOARD) clipboard.onClosed()
+        if (built && panel == Panel.CURSOR) editPanel.cancelGesture()
         if (built) { bar.dismissUndo(); bar.cancelCandidateTouch() }
         resetAutoEdits()
         predictionLabel = ""
@@ -795,6 +808,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         waitingForTable = null
         clearOnlineSuggestions()
         if (panel == Panel.VOICE) voice.onClosed()
+        if (panel == Panel.CLIPBOARD) clipboard.onClosed()
+        if (built && panel == Panel.CURSOR) editPanel.cancelGesture()
         ai.discardDraft()
         ai.cancel()
     }
@@ -911,16 +926,39 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
 
     override fun show(panel: Panel) = showPanel(panel)
 
+    private var editOrigin = Panel.LETTERS
+    private var clipboardFromEdit = false
+    private fun closeTool() {
+        when {
+            panel == Panel.CLIPBOARD && clipboardFromEdit -> showPanel(Panel.CURSOR)
+            panel == Panel.CLIPBOARD || panel == Panel.CURSOR -> showPanel(editOrigin)
+            else -> showPanel(Panel.LETTERS)
+        }
+    }
+
     private fun showPanel(p: Panel) {
         if (!built) { panel = p; return }
         if (overlay.sticky) overlay.dismissSticky()
         val from = panel
+        if (p != from) {
+            if (from != Panel.CURSOR && from != Panel.CLIPBOARD && (p == Panel.CURSOR || p == Panel.CLIPBOARD)) {
+                editOrigin = when (from) {
+                    Panel.MATH, Panel.PHONE, Panel.NUM -> from
+                    else -> Panel.LETTERS
+                }
+            }
+            if (p == Panel.CLIPBOARD) clipboardFromEdit = from == Panel.CURSOR
+            if (from == Panel.CLIPBOARD) clipboard.onClosed()
+            if (from == Panel.CURSOR) editPanel.cancelGesture()
+            if (from == Panel.CANDIDATES) candidates.handle.stopDrag()
+        }
         if (p !in QUERY_PANELS && sink != null) dropSink()
         if (from == Panel.VOICE && p != Panel.VOICE) voice.onClosed()
         if (from == Panel.AI && p != Panel.AI) { ai.discardDraft(); ai.mute() }
         if (p != Panel.LETTERS) greeting = null
-        // 选择 ends with the cursor panel: opened again, it starts as 选择, not 选择中
-        if (from == Panel.CURSOR && p != Panel.CURSOR) editor.selectMode = false
+        // History is a detour from the editing panel. Leave selection mode on return to keys.
+        if ((from == Panel.CURSOR || from == Panel.CLIPBOARD) && p != Panel.CURSOR && p != Panel.CLIPBOARD)
+            editor.selectMode = false
         panel = p
         if (p != Panel.LETTERS && p != Panel.CANDIDATES) pinyinCaret = null
         val oldTotal = (if (bar.visibility == View.VISIBLE) bar.height else 0) + content.height
@@ -1143,7 +1181,11 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     private fun newHandle() = SheetHandle(this, prefs).apply {
         theme = kbTheme
         onFeedback = { k -> haptics.play(if (k == Feel.GESTURE) HapticEvent.GESTURE else HapticEvent.OPTION) }
-        onHeight = { h -> content.getChildAt(0)?.let { v -> v.layoutParams = v.layoutParams.apply { height = h }; v.requestLayout() } }
+        onHeight = { h ->
+            val active = (panel == Panel.CLIPBOARD && clipboard.handle === this) ||
+                (panel == Panel.CANDIDATES && candidates.handle === this)
+            if (active) content.getChildAt(0)?.let { v -> v.layoutParams = v.layoutParams.apply { height = h }; v.requestLayout() }
+        }
         onSettled = { t -> tall = t }
         onRest = { root.requestLayout() }
     }
@@ -1151,6 +1193,10 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     private fun buildEditPanel() {
         editPanel = EditPanel(this, prefs).apply {
             theme = kbTheme
+            onFormat = { plain ->
+                prefs.put(Prefs.CLIP_PLAIN, plain)
+                notice(if (plain) "复制和粘贴只用纯文本" else "复制和粘贴尽量保留格式")
+            }
             labels = prefs.cursorLabels
             onFeedback = { k ->
                 haptics.play(
@@ -1165,17 +1211,30 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         }
     }
 
-    /** A short word that the copy worked, with how much went. */
-    private fun copied(text: String?, what: String) {
-        if (text == null) return
+    /** Hardware, editing panel and keyboard shortcuts must agree. Never echo copied text. */
+    private fun clipboardAction(fn: Fn) {
+        if (fn == Fn.PASTE) {
+            clipboard.pasteSystem()
+            editor.selectMode = false
+            editor.refreshSelection()
+            return
+        }
+        if (editor.secret) return notice("密码框不支持复制和剪切")
+        val cut = fn == Fn.CUT
+        val text = editor.copySelection(cut, sensitive = privateInput) ?: return
+        editor.selectMode = false
         haptics.play(HapticEvent.OPTION)
         val n = text.codePointCount(0, text.length)
-        notice(if (n <= 12) "$what「${text.replace('\n', ' ')}」" else "$what $n 个字")
+        if (cut) { editor.refreshSelection(); offerToolUndo("已剪切 $n 个字") }
+        else {
+            editor.collapseSelection()
+            notice("已复制 $n 个字")
+        }
     }
 
     private fun syncEditPanel() {
         editPanel.selecting = editor.selectMode
-        editPanel.hasSelection = editor.hasSelection
+        editPanel.hasSelection = editor.hasSelection && !editor.secret
     }
 
     private fun onEditAction(fn: Fn) {
@@ -1186,11 +1245,9 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
                 // leaving selection mode drops the selection back to a caret at its end
                 if (!editor.selectMode && editor.hasSelection) editor.collapseSelection()
             }
-            Fn.SELECT_ALL -> { editor.contextMenu(android.R.id.selectAll); editor.selectMode = true }
+            Fn.SELECT_ALL -> { editor.selectAll(); editor.selectMode = true }
             Fn.BACKSPACE -> { haptics.play(HapticEvent.REPEAT); editor.deleteBackward() }
-            Fn.COPY -> { copied(editor.copySelection(cut = false), "已复制"); editor.selectMode = false; editor.collapseSelection() }
-            Fn.CUT -> { copied(editor.copySelection(cut = true), "已剪切"); editor.selectMode = false }
-            Fn.PASTE -> { editor.contextMenu(android.R.id.paste); editor.selectMode = false }
+            Fn.COPY, Fn.CUT, Fn.PASTE -> clipboardAction(fn)
             else -> if (fn.movesCaret) caretAction(fn)
         }
         syncEditPanel()
@@ -1205,8 +1262,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             Fn.DOWN -> editor.caretStep(KeyEvent.KEYCODE_DPAD_DOWN)
             Fn.WORD_LEFT -> editor.sendKey(KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.META_CTRL_ON or editor.shiftMeta())
             Fn.WORD_RIGHT -> editor.sendKey(KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.META_CTRL_ON or editor.shiftMeta())
-            Fn.HOME -> editor.sendKey(KeyEvent.KEYCODE_MOVE_HOME, editor.shiftMeta())
-            Fn.END -> editor.sendKey(KeyEvent.KEYCODE_MOVE_END, editor.shiftMeta())
+            Fn.HOME, Fn.END -> editor.lineEdge(end = fn == Fn.END)
             else -> {}
         }
     }
@@ -1656,10 +1712,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             Fn.REINPUT -> { RimeBridge.clearComposition(); flushRime(); showPanel(Panel.LETTERS) }
             Fn.UNDO -> undo()
             Fn.LOCK -> symbols.toggleLock()
-            Fn.SELECT_ALL -> editor.contextMenu(android.R.id.selectAll)
-            Fn.COPY -> { copied(editor.copySelection(cut = false), "已复制"); editor.selectMode = false }
-            Fn.CUT -> { copied(editor.copySelection(cut = true), "已剪切"); editor.selectMode = false }
-            Fn.PASTE -> editor.contextMenu(android.R.id.paste)
+            Fn.SELECT_ALL -> editor.selectAll()
+            Fn.COPY, Fn.CUT, Fn.PASTE -> clipboardAction(key.fn)
             Fn.NEXT_SLOT -> editor.nextSlot()
             else -> key.fn?.let { if (it.movesCaret) caretAction(it) }
         }
@@ -1818,7 +1872,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         if (panel == Panel.AI && ai.back()) return true
         if (panel in BACK_CLOSES) {
             if (panel == Panel.CANDIDATES) toneFilter.reset()
-            showPanel(Panel.LETTERS); return true
+            closeTool(); return true
         }
         return false
     }
@@ -1839,7 +1893,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         if (built) bar.dismissUndo()
         val target = panelOf(tool)
         // a second tap on the same button closes its panel (or its query)
-        if (target != null && panel == target && sink == null) { showPanel(Panel.LETTERS); return }
+        if (target != null && panel == target && sink == null) { closeTool(); return }
         // …the same for the lit button of an open strip: ✦ closes 改写 and 聊天 as 译 closes 翻译
         if (sink != null && tool == bar.activeTool && tool != Tool.TRANSLATE) { closeSink(); return }
         when (tool) {

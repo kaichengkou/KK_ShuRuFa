@@ -14,7 +14,9 @@ object VoiceText {
 
     private val zhPunct = "，。！？、；：,.!?;:"
     private fun isCjk(c: Char) = Character.UnicodeScript.of(c.code) == Character.UnicodeScript.HAN
-    private val filler = Regex("(^|(?<=[，。！？、；：,.!?\\s]))(嗯+|呃+|额+|唔+|emm+|uh+|um+)[，、,。.\\s]*", RegexOption.IGNORE_CASE)
+    private val filler = Regex("(^|(?<=[，。！？、；：,.!?\\s]))(嗯+|呃+|额+|唔+|emm+|uh+|um+)(?=$|[，、,。.\\s])[，、,。.\\s]*", RegexOption.IGNORE_CASE)
+    private val spaces = Regex("[ \\t\\u00A0\\u3000]+")
+    private val multiSpace = Regex("\\s+")
 
     /** Removes hesitation sounds standing on their own (not 嗯 in “嗯，好的” said as an answer when it is the only word). */
     fun dropFillers(t: String): String {
@@ -30,7 +32,7 @@ object VoiceText {
      * Chinese punctuation; spaces between Latin or Cyrillic words stay. 盘古之白 comes after.
      */
     fun tidy(s: String): String {
-        val t = s.replace(Regex("[ \\t\\u00A0\\u3000]+"), " ")
+        val t = s.replace(spaces, " ")
         val sb = StringBuilder()
         for ((i, c) in t.withIndex()) {
             if (c == ' ') {
@@ -56,10 +58,14 @@ object VoiceText {
     fun fullWidth(s: String): String {
         val sb = StringBuilder(s.length)
         var quoteOpen = false
+        var prior: Char? = null
         for ((i, c) in s.withIndex()) {
             // what was written so far, already converted: 。 after a closing ” too
-            val prev = sb.trimEnd().lastOrNull()
-            val next = s.substring(i + 1).trimStart().firstOrNull()
+            if (c.isWhitespace()) { sb.append(c); continue }
+            val prev = prior
+            var j = i + 1
+            while (j < s.length && s[j].isWhitespace()) j++
+            val next = s.getOrNull(j)
             val nearZh = (prev != null && (isCjk(prev) || prev in fullPunct)) || (next != null && isCjk(next))
             val inNumber = prev?.isDigit() == true && next?.isDigit() == true && c in ".:,"
             when {
@@ -67,6 +73,7 @@ object VoiceText {
                 c in toFull && nearZh && !inNumber -> sb.append(toFull[c])
                 else -> sb.append(c)
             }
+            prior = sb.last()
         }
         return sb.toString()
     }
@@ -76,15 +83,27 @@ object VoiceText {
         if (t.any { isCjk(it) }) t = tidy(fullWidth(t))
         if (fillers) t = dropFillers(t)
         if (t.isEmpty()) return Edit(0, "")
+        if (style == "none") {
+            val clean = StringBuilder(t.length)
+            for ((i, c) in t.withIndex()) {
+                val left = t.getOrNull(i - 1)
+                val right = t.getOrNull(i + 1)
+                val number = c in ".,:" && left?.isDigit() == true && right?.isDigit() == true
+                val dotted = c == '.' && left?.isLetterOrDigit() == true && right?.isLetterOrDigit() == true &&
+                    !isCjk(left) && !isCjk(right)
+                clean.append(if (c in zhPunct && !number && !dotted) ' ' else c)
+            }
+            t = clean.toString().replace(multiSpace, " ").trim()
+        }
+        if (style == "chat") t = t.trimEnd('。', '.')
+        if (t.isBlank()) return Edit(0, "")
         if (!t.any { isCjk(it) }) return latin(t, before)
         val prevChar = before.lastOrNull()
         when (style) {
             "none" -> {
-                t = t.map { if (it in zhPunct) ' ' else it }.joinToString("").replace(Regex("\\s+"), " ").trim()
                 if (continuing && prevChar != null && !prevChar.isWhitespace()) t = " $t"
             }
             "chat" -> {
-                t = t.trimEnd('。', '.')
                 if (continuing && prevChar != null && prevChar !in zhPunct && !prevChar.isWhitespace()) t = "，$t"
             }
         }
@@ -95,8 +114,8 @@ object VoiceText {
     private fun latin(t0: String, before: String): Edit {
         var t = t0
         val prev = before.trimEnd()
-        val sentenceStart = prev.isEmpty() || prev.last() in ".!?。！？\n"
-        if (sentenceStart) t = t.replaceFirstChar { it.uppercaseChar() }
+        val sentenceStart = before.endsWith('\n') || prev.isEmpty() || prev.last() in ".!?。！？"
+        if (sentenceStart && t.getOrNull(1)?.isUpperCase() != true) t = t.replaceFirstChar { it.uppercaseChar() }
         if (before.isNotEmpty() && !before.last().isWhitespace() && !isCjk(before.last())) t = " $t"
         return Edit(0, t)
     }

@@ -867,6 +867,167 @@ class TypingPathTest {
         assertEquals(null, ime.sink)
     }
 
+    private fun edit(fn: Fn) {
+        val panel = KkImeService::class.java.getDeclaredField("editPanel")
+            .apply { isAccessible = true }.get(ime) as com.kk.shurufa.keyboard.EditPanel
+        panel.onAction!!.invoke(fn)
+    }
+
+    private fun caret() = Selection.getSelectionStart(field.text) to Selection.getSelectionEnd(field.text)
+
+    @Test fun directionalSelectionSurvivesHistoryAndAnImmediateReverse() {
+        field.exposeSelection = true
+        fieldHas("一行\r\n甲🦈乙丙\n结尾")
+        Selection.setSelection(field.text, 7)
+        ime.onTool(Tool.CURSOR)
+        edit(Fn.SELECT)
+        edit(Fn.HOME)
+        assertEquals(7 to 4, caret())
+        assertEquals("甲🦈", ime.editor.selectedText())
+        repeat(4) {
+            ime.onTool(Tool.CLIPBOARD)
+            assertEquals(Panel.CLIPBOARD, ime.panel)
+            ime.onTool(Tool.CLIPBOARD)
+            assertEquals(Panel.CURSOR, ime.panel)
+            assertEquals(7 to 4, caret())
+            assertTrue(ime.editor.selectMode)
+            assertEquals(7 to 4, ime.editor.selStart to ime.editor.selEnd)
+        }
+        edit(Fn.END)
+        assertEquals(7 to 9, caret())
+        assertEquals("乙丙", ime.editor.selectedText())
+        edit(Fn.HOME)
+        edit(Fn.RIGHT)
+        assertEquals(7 to 5, caret())
+        edit(Fn.COPY)
+        assertEquals("🦈", ctx.getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text.toString())
+        assertEquals(5 to 5, caret())
+        assertTrue(!ime.editor.selectMode)
+    }
+
+    @Test fun explicitLineBreaksEmptyLinesAndOffsetOnlyEditors() {
+        val cases = listOf(0 to (0 to 1), 1 to (0 to 1), 3 to (3 to 3), 4 to (4 to 7),
+            6 to (4 to 7), 8 to (8 to 9), 10 to (10 to 10))
+        for (exposed in listOf(true, false)) {
+            field.exposeSelection = exposed
+            fieldHas("A\r\n\nXYZ\u2028B\n")
+            for ((p, edges) in cases) {
+                Selection.setSelection(field.text, p)
+                ime.editor.onSelection(p, p)
+                ime.editor.lineEdge(false)
+                assertEquals(edges.first to edges.first, caret())
+                ime.editor.lineEdge(true)
+                assertEquals(edges.second to edges.second, caret())
+            }
+        }
+    }
+
+    @Test fun formatModesAndUndoRestoreTheSourceStyle() {
+        field.exposeSelection = true
+        val manager = ctx.getSystemService(ClipboardManager::class.java)
+        val prefs = Prefs(ctx)
+        prefs.put(Prefs.CLIP_PLAIN, false)
+        fieldHas("甲乙丙")
+        field.text.setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), 1, 2, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        Selection.setSelection(field.text, 2, 1)
+        ime.onTool(Tool.CURSOR)
+        edit(Fn.CUT)
+        assertEquals("甲丙", text)
+        val rich = manager.primaryClip!!.getItemAt(0)
+        val html = requireNotNull(rich.htmlText)
+        val back = android.text.Html.fromHtml(html, android.text.Html.FROM_HTML_MODE_COMPACT)
+        assertEquals("乙", back.toString().trim())
+        assertEquals(android.graphics.Typeface.BOLD, back.getSpans(0, 1, android.text.style.StyleSpan::class.java).single().style)
+        assertTrue(ime.editor.toolUndo()!!.invoke())
+        assertEquals("甲乙丙", text)
+        assertEquals(1, field.text.getSpans(1, 2, android.text.style.StyleSpan::class.java).size)
+        Selection.setSelection(field.text, 3)
+        edit(Fn.PASTE)
+        assertEquals("甲乙丙乙", text)
+        assertEquals(1, field.text.getSpans(3, 4, android.text.style.StyleSpan::class.java).size)
+        prefs.put(Prefs.CLIP_PLAIN, true)
+        edit(Fn.PASTE)
+        assertEquals("甲乙丙乙乙", text)
+        assertEquals(0, field.text.getSpans(4, 5, android.text.style.StyleSpan::class.java).size)
+        Selection.setSelection(field.text, 1, 2)
+        edit(Fn.COPY)
+        assertNull(manager.primaryClip!!.getItemAt(0).htmlText)
+        assertTrue(manager.primaryClip!!.getItemAt(0).text is String)
+    }
+
+    @Test fun htmlFromAnotherAppSurvivesQuickPasteWithoutChangingTheDisplayedBody() {
+        val manager = ctx.getSystemService(ClipboardManager::class.java)
+        Prefs(ctx).apply { put(Prefs.CLIP_PLAIN, false); put(Prefs.CLIP_SUGGEST, true) }
+        fieldHas("")
+        ime.onTool(Tool.QUICK); ime.onTool(Tool.QUICK)
+        manager.setPrimaryClip(ClipData.newHtmlText("rich", "一行🦈", "<p><b>一行</b>🦈</p>"))
+        idle()
+        ime.onClipChip("一行🦈")
+        assertEquals("一行🦈", text)
+        assertEquals(android.graphics.Typeface.BOLD, field.text.getSpans(0, 2, android.text.style.StyleSpan::class.java).single().style)
+        manager.setPrimaryClip(ClipData.newHtmlText("rich", "资料", "<p><a href='https://example.org'>资料</a></p>"))
+        ime.onFunction(Key(fn = Fn.PASTE))
+        assertEquals("一行🦈资料", text)
+        assertEquals("https://example.org", field.text.getSpans(4, 6, android.text.style.URLSpan::class.java).single().url)
+        manager.setPrimaryClip(ClipData.newHtmlText("rich", "预览", "<b>别的正文</b>"))
+        ime.onFunction(Key(fn = Fn.PASTE))
+        assertEquals("一行🦈资料预览", text)
+        assertEquals(0, field.text.getSpans(6, 8, android.text.style.StyleSpan::class.java).size)
+        Prefs(ctx).put(Prefs.CLIP_PLAIN, true)
+        manager.setPrimaryClip(ClipData.newHtmlText("rich", "纯", "<b>纯</b>"))
+        ime.onFunction(Key(fn = Fn.PASTE))
+        assertEquals("一行🦈资料预览纯", text)
+        assertEquals(0, field.text.getSpans(8, 9, android.text.style.StyleSpan::class.java).size)
+    }
+
+    @Test fun literalPasteAndDictationEachUndoOnlyTheirOwnSelection() {
+        field.exposeSelection = true
+        fieldHas("今天出发")
+        val manager = ctx.getSystemService(ClipboardManager::class.java)
+        manager.setPrimaryClip(ClipData.newPlainText("plain", "‸(🦈)\n"))
+        Selection.setSelection(field.text, 0, 2)
+        ime.onFunction(Key(fn = Fn.PASTE))
+        assertEquals("‸(🦈)\n出发", text)
+        assertTrue(ime.editor.toolUndo()!!.invoke())
+        assertEquals("今天出发", text)
+        Selection.setSelection(field.text, 0, 2)
+        assertTrue(ime.editor.commitVoice(0, "周四"))
+        assertEquals("周四出发", text)
+        assertTrue(ime.editor.toolUndo()!!.invoke())
+        assertEquals("今天出发", text)
+        Selection.setSelection(field.text, 2)
+        assertTrue(ime.editor.commitVoice(2, "明天"))
+        assertTrue(ime.editor.toolUndo()!!.invoke())
+        assertEquals("今天出发", text)
+    }
+
+    @Test fun cutUndoRejectsDifferentSurroundingsAndPrivateFieldsStayPrivate() {
+        field.exposeSelection = true
+        fieldHas("你今天出发")
+        Selection.setSelection(field.text, 1, 3)
+        ime.onFunction(Key(fn = Fn.CUT))
+        assertEquals("你出发", text)
+        val undo = ime.editor.toolUndo()!!
+        field.text.replace(0, 1, "我")
+        Selection.setSelection(field.text, 1)
+        assertTrue(!undo())
+        assertEquals("我出发", text)
+        ime.onStartInputView(EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            packageName = "test.app"
+        }, false)
+        assertTrue(ime.voiceLocalOnly)
+        Selection.setSelection(field.text, 0, 1)
+        ime.onFunction(Key(fn = Fn.COPY))
+        val clip = ctx.getSystemService(ClipboardManager::class.java).primaryClip!!
+        assertTrue(clip.description.extras!!.getBoolean("android.content.extra.IS_SENSITIVE"))
+        ime.editor.secret = true
+        assertTrue(!ime.editor.commitVoice(0, "秘密"))
+        assertNull(ime.editor.copySelection(true))
+        assertEquals("我出发", text)
+    }
+
     @Test fun toolUndoIsBoundToOneWriteAndOnePosition() {
         field.exposeSelection = true
         fieldHas("今天出发")

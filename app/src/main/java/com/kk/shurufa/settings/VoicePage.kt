@@ -36,7 +36,8 @@ import com.kk.shurufa.voice.VoiceEngine
 /** A downloadable model row: title, size, state, and 下载 / 停止 / 删除. */
 @Composable
 private fun ModelRow(title: String, note: String, installed: Boolean, selected: Boolean?, onSelect: (() -> Unit)?,
-                     download: ((progress: (Float) -> Unit, cancelled: () -> Boolean) -> Unit), delete: () -> Unit) {
+                     download: ((progress: (Float) -> Unit, cancelled: () -> Boolean) -> Unit), delete: () -> Unit,
+                     included: Boolean = false) {
     var progress by remember { mutableStateOf(-1f) }
     var have by remember { mutableStateOf(installed) }
     var cancel by remember { mutableStateOf(false) }
@@ -50,12 +51,14 @@ private fun ModelRow(title: String, note: String, installed: Boolean, selected: 
                 progress >= 0f -> "正在下载 ${(progress * 100).toInt()}%"
                 msg.isNotEmpty() -> msg
                 have -> "已下载 · $note"
+                included -> "离线可用 · 无需再次下载"
                 else -> note
             }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         when {
             progress >= 0f -> TextButton(onClick = { cancel = true }) { Text("停止") }
-            have -> TextButton(onClick = { delete(); have = false; msg = "已删除" }) { Text("删除") }
+            have -> TextButton(onClick = { delete(); have = false; msg = if (included) "" else "已删除" }) { Text("删除") }
+            included -> Text("已内置", color = MaterialTheme.colorScheme.primary)
             else -> TextButton(onClick = {
                 progress = 0f; cancel = false; msg = ""
                 Thread {
@@ -83,19 +86,23 @@ internal fun VoicePage(prefs: Prefs) {
         onDispose { owner.lifecycle.removeObserver(obs) }
     }
     val granted = remember(tick) { com.kk.shurufa.voice.PermissionActivity.granted(ctx) }
+    val bundled = remember { com.kk.shurufa.voice.VoiceModels.bundled(ctx) }
+    val streaming = remember { com.kk.shurufa.voice.VoiceModels.SenseVoiceModel.bundled(ctx) }
     Group("识别方式") {
+        if (streaming) Note("已内置 SenseVoice Small · 中英文边说边预览，停顿后写入。")
+        if (bundled) Note("已内置 Whisper Small · 中文、俄语、英文都能离线听写。首次使用 Whisper 另需约 181 MiB 空间。")
         run {
             var pick by remember { mutableStateOf(false) }
             var cur by remember { mutableStateOf(prefs.voiceEngine) }
             val engines = listOf(VoiceEngine.LOCAL to "本地模型（离线）", VoiceEngine.SYSTEM to "系统语音识别") + com.kk.shurufa.online.Llm.speechTargets(prefs)
-            PickRow("识别用", engines.firstOrNull { it.first == cur }?.second ?: com.kk.shurufa.online.Llm.targetLabel(prefs, cur)) { pick = true }
+            PickRow("识别用", engines.firstOrNull { it.first == cur }?.second ?: "本机离线（原服务已停用）") { pick = true }
             if (pick) PickerDialog("识别用", engines, cur, onPick = { cur = it; prefs.put(Prefs.VOICE_ENGINE, it) }, onClose = { pick = false })
-            Note("也可以用 AI 服务识别：OpenAI 格式的服务（OpenAI、硅基流动、Groq 等）需要先在 联网功能 里启用一个语音模型，如 whisper-1、gpt-4o-mini-transcribe、FunAudioLLM/SenseVoiceSmall、whisper-large-v3-turbo；Gemini 直接用它的对话模型听写。AI 识别要联网，每段说完才出字。语音面板上也能随时切换。")
+            Note("联网听写会把每段录音发给所选服务。配置 Gemini 后可选专用 Transcribe 模型。服务出错时，有离线模型就用它重听本句，接下来也留在本机，直到本次录音结束。系统识别是否联网取决于手机。")
         }
-        Note("本地模型在手机上离线识别，边说边出字。中文和英文都用 SenseVoice（专为中文训练，英文也很好，带标点）；俄语它不支持，用 Whisper。系统识别用手机自带的服务，准确度取决于手机。")
+        Note("说完轻点停止，或停顿片刻让它自动写入。Whisper 按句出字，SenseVoice 可预览中英文。取消会丢弃未写入的内容。临时模式只用本机听写，密码框关闭语音。")
         Choice(prefs, Prefs.VOICE_EN_MODEL, "英文用", listOf("sensevoice" to "SenseVoice（流式）", "whisper" to "Whisper"))
         Toggle(prefs, Prefs.VOICE_RETURN, "说完自动回到键盘", "自动结束收音后回到字母键盘", false)
-        Choice(prefs, Prefs.VOICE_LANG, "识别语言", listOf("follow" to "跟随键盘", "zh" to "中文", "en" to "英文", "ru" to "俄语"))
+        Choice(prefs, Prefs.VOICE_LANG, "识别语言", listOf("follow" to "跟随键盘", "auto" to "自动", "zh" to "中文", "en" to "英文", "ru" to "俄语"))
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
             Text(if (granted) "已允许使用麦克风" else "还没有麦克风权限", Modifier.weight(1f))
             if (!granted) Button(onClick = { com.kk.shurufa.voice.PermissionActivity.request(ctx) }) { Text("允许") }
@@ -109,22 +116,22 @@ internal fun VoicePage(prefs: Prefs) {
         IntSlider(prefs, Prefs.VOICE_COMMIT_PAUSE, "一段话说完的停顿", 2000, 1000..4000, "ms", "停顿超过这么久，这段话才算说完并定稿；想得慢可以调长")
         IntSlider(prefs, Prefs.VOICE_AUTO_STOP, "自动结束", 3, 0..10, "秒", "这么久没有说话就停止收音；0 为不自动结束")
     }
-    Group("模型") {
+    Group(if (bundled) "可选模型" else "离线模型") {
         Choice(prefs, Prefs.VOICE_SOURCE, "下载来源", listOf("hf" to "Hugging Face", "mirror" to "国内镜像"))
         Text("中文", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
         ModelRow("${com.kk.shurufa.voice.VoiceModels.SenseVoiceModel.TITLE} · ${com.kk.shurufa.voice.VoiceModels.SenseVoiceModel.SIZE_MB} MB",
             "阿里通义 SenseVoice-Small，中文准确率高，识别很快，自带标点和数字格式",
             remember(tick) { com.kk.shurufa.voice.VoiceModels.SenseVoiceModel.installed(ctx) }, null, null,
             { p, c -> com.kk.shurufa.voice.VoiceModels.downloadSenseVoice(ctx, prefs.voiceSource, p, c) },
-            { com.kk.shurufa.voice.VoiceModels.SenseVoiceModel.delete(ctx) })
-        Text("英文、俄语（Whisper，选一个）", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
+            { com.kk.shurufa.voice.VoiceModels.SenseVoiceModel.delete(ctx) }, included = streaming)
+        Text("多语言 Whisper（选一个）", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
         var selected by remember { mutableStateOf(prefs.voiceModel) }
         for (m in com.kk.shurufa.voice.VoiceModels.all) {
             ModelRow("${m.title} · ${m.sizeMb} MB", m.note, remember(tick) { com.kk.shurufa.voice.VoiceModels.installed(ctx, m) },
                 selected == m.id, { selected = m.id; prefs.put(Prefs.VOICE_MODEL, m.id) },
                 { p, c -> com.kk.shurufa.voice.VoiceModels.download(ctx, m, prefs.voiceSource, p, c) },
-                { com.kk.shurufa.voice.VoiceModels.file(ctx, m).delete() })
+                { com.kk.shurufa.voice.VoiceModels.file(ctx, m).delete() }, included = bundled && m.id == "small")
         }
-        Note("模型只存在手机里，录音不会上传。下载建议连 Wi-Fi。")
+        Note("本机离线识别不上传录音。若另选联网翻译，会向翻译服务发送识别出的文字。")
     }
 }

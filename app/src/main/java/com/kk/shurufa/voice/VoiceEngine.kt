@@ -10,7 +10,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
-import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -24,12 +23,12 @@ import kotlin.math.sqrt
 /**
  * 语音输入, streaming. The microphone runs continuously; Silero VAD finds where each sentence
  * starts and ends. While a sentence is being spoken it is recognized again every half second
- * ([Listener.onPartial], shown in the field as it grows); when the speaker pauses it is
+ * ([Listener.onPartial], previewed in the panel); when the speaker pauses it is
  * recognized once more and committed ([Listener.onSegment]). After a few seconds without
  * speech the engine stops by itself.
  *
- * Chinese (and mixed Chinese-English) goes to SenseVoice; English and Russian to Whisper,
- * which is slower, so it only shows the final text of each sentence. The [SYSTEM] engine uses
+ * SenseVoice shows streaming previews. Whisper, including the bundled multilingual model,
+ * shows the final text of each sentence. The [SYSTEM] engine uses
  * Android's recognizer instead, and an AI service ("id|model") hears each sentence once it ends. Callbacks arrive on the main thread.
  */
 class VoiceEngine(private val context: Context, private val prefs: Prefs) {
@@ -37,6 +36,7 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
         fun onLevel(level: Float) {}
         fun onState(state: State, detail: String = "") {}
         fun onPartial(text: String) {}
+        fun onFallback(detail: String) {}
         /** A finished sentence; [pauseMs] is the silence before it (0 for the first). */
         fun onSegment(text: String, pauseMs: Long) {}
     }
@@ -57,57 +57,80 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
         private set
 
     private val main = Handler(Looper.getMainLooper())
+    // AudioRecord and the stateful VAD stay on one worker. Capture can start while the decoder
+    // loads, and a quick cancel/restart cannot reset or release the VAD under the previous read.
+    private val micThread = HandlerThread("kk-mic").apply { start() }
+    private val mic = Handler(micThread.looper)
     private val decodeThread = HandlerThread("kk-voice").apply { start() }
     private val decode = Handler(decodeThread.looper)
-    @Volatile private var running = false
     @Volatile private var session = 0
+    private var capture: Capture? = null
     private var sense: SenseVoice? = null
     private var vad: SileroVad? = null
     private var whisper = 0L
     private var whisperModel = ""
     private var system: SpeechRecognizer? = null
-    @Volatile private var partialBusy = false
 
-    /** State changes from an older session (after a cancel or restart) are dropped. */
-    private fun post(s: State, detail: String = "", id: Int = session) { main.post { if (id == session) { state = s; listener?.onState(s, detail) } } }
-
-    /** Which recognizer [lang] uses with the local engine. */
-    fun usesWhisper(lang: String) = remote() == null && (lang == "ru" || (lang == "en" && prefs.voiceEnModel == "whisper"))
-
-    /** An AI service chosen for recognition ("id|model"), or null for the phone's own models. */
-    fun remote(): String? = prefs.voiceEngine.takeIf { it.contains('|') }?.let { com.kk.shurufa.online.Llm.resolve(prefs, it) }
-    @Volatile private var remoteTarget: String? = null
-
-    fun modelReady(lang: String): Boolean = when {
-        viaSystem -> true
-        prefs.voiceEngine.contains('|') -> remote() != null
-        usesWhisper(lang) -> VoiceModels.installed(context, VoiceModels.byId(prefs.voiceModel))
-        else -> VoiceModels.SenseVoiceModel.installed(context)
+    private class Capture(val id: Int, val lang: String, val route: VoiceRoute) {
+        @Volatile var listening = true
+        @Volatile var previews = false
+        @Volatile var partialBusy = false
+        @Volatile var error: String? = null
+        var whisper = false // decoder thread only
+        fun fail(message: String) { error = message; listening = false }
     }
 
-    fun start(lang: String) {
-        if (state == State.LISTENING || state == State.LOADING) return
+    /** State changes from an older session (after a cancel or restart) are dropped. */
+    private fun post(s: State, detail: String = "", id: Int = session) {
+        main.post {
+            if (id != session) return@post
+            state = s
+            listener?.onState(s, detail)
+        }
+    }
+
+    /** Which recognizer [lang] uses with the local engine. */
+    fun usesWhisper(lang: String, localOnly: Boolean = false) =
+        (localOnly || remote() == null) && VoiceModels.shouldUseWhisper(context, prefs, lang)
+
+    /** An AI service chosen for recognition ("id|model"), or null for the phone's own models. */
+    fun remote(): String? = com.kk.shurufa.online.Llm.resolveSpeech(prefs, prefs.voiceEngine)
+
+    fun modelReady(lang: String, localOnly: Boolean = false): Boolean = when {
+        !localOnly && (viaSystem || remote() != null) -> true
+        VoiceModels.shouldUseWhisper(context, prefs, lang) ->
+            VoiceModels.installed(context, VoiceModels.byId(prefs.voiceModel)) || VoiceModels.bundled(context)
+        else -> VoiceModels.SenseVoiceModel.available(context)
+    }
+
+    fun start(lang: String, localOnly: Boolean = false) {
+        if (state == State.LISTENING || state == State.LOADING || state == State.RECOGNIZING) return
         session++
-        if (viaSystem) startSystem(lang) else startLocal(lang)
+        state = State.LOADING
+        capture = null
+        if (!localOnly && viaSystem) {
+            try { startSystem(lang) } catch (_: RuntimeException) { post(State.ERROR, "无法启动系统语音识别") }
+        }
+        else startLocal(Capture(session, lang, VoiceRoute(localOnly, ::remote)))
     }
 
     /** Stops listening; what was said so far is still recognized and delivered. */
     fun stop() {
-        if (viaSystem) { system?.stopListening(); return }
-        if (!running) return
-        running = false
-        // the microphone closes within a chunk; what was said is recognized now, and the panel
-        // shows that at once instead of still looking like it listens
-        if (state == State.LISTENING) post(State.RECOGNIZING)
+        val c = capture
+        if (c == null) runCatching { system?.stopListening() }.onFailure { cancel() } else c.listening = false
     }
 
     /** Stops without delivering anything more. */
     fun cancel() {
         session++
-        running = false
-        system?.cancel()
+        capture?.listening = false
+        capture = null
+        runCatching { system?.cancel() }
+        runCatching { system?.destroy() }
+        system = null
         runCatching { WhisperBridge.cancel() }
-        main.post { state = State.IDLE; listener?.onState(State.IDLE) }
+        state = State.IDLE
+        post(State.IDLE)
     }
 
     /**
@@ -116,136 +139,218 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
      */
     fun releaseModels() {
         if (state == State.LISTENING || state == State.LOADING) return
-        decode.post {
-            if (running) return@post
-            sense?.close(); sense = null
-            vad?.close(); vad = null
-            if (whisper != 0L) { WhisperBridge.free(whisper); whisper = 0L; whisperModel = "" }
-        }
+        val id = session
+        mic.post { if (session == id) { vad?.close(); vad = null } }
+        decode.post { if (session == id) closeDecoder() }
+    }
+
+    private fun closeDecoder() {
+        sense?.close(); sense = null
+        if (whisper != 0L) { WhisperBridge.free(whisper); whisper = 0L; whisperModel = "" }
     }
 
     fun release() {
         cancel()
-        decode.post {
-            sense?.close(); sense = null
-            vad?.close(); vad = null
-            if (whisper != 0L) { WhisperBridge.free(whisper); whisper = 0L }
-        }
+        mic.post { vad?.close(); vad = null }
+        decode.post { closeDecoder() }
+        micThread.quitSafely()
         decodeThread.quitSafely()
-        system?.destroy(); system = null
     }
 
     // ---- local: VAD + SenseVoice / Whisper ----
 
-    private fun loadModels(lang: String) {
-        if (vad == null) vad = SileroVad(context.assets.open("data/silero_vad_v5.onnx").use { it.readBytes() })
-        if (remoteTarget != null) return
-        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
-        if (usesWhisper(lang)) {
-            val m = VoiceModels.byId(prefs.voiceModel)
-            if (whisper == 0L || whisperModel != m.id) {
-                WhisperBridge.ensureLoaded()
-                if (whisper != 0L) WhisperBridge.free(whisper)
-                whisper = WhisperBridge.init(VoiceModels.file(context, m).absolutePath)
-                whisperModel = m.id
-                if (whisper == 0L) error("外文模型加载失败，请在设置里重新下载")
-            }
+    /** Decoder worker only. Prefer the selected installed model, unpack the bundled one on demand. */
+    private fun loadLocal(c: Capture) {
+        c.whisper = VoiceModels.shouldUseWhisper(context, prefs, c.lang)
+        if (c.whisper) {
+            val bundled = VoiceModels.useBundled(context, prefs, c.lang)
+            val model = VoiceModels.byId(prefs.voiceModel)
+            val key = if (bundled) "bundled" else model.id
+            if (whisper != 0L && whisperModel == key) return
+            val file = if (bundled) VoiceModels.prepareBundled(context) else VoiceModels.file(context, model)
+            if (c.id != session) return
+            WhisperBridge.ensureLoaded()
+            closeDecoder()
+            whisper = WhisperBridge.init(file.absolutePath)
+            if (whisper == 0L) error("语音模型加载失败，请在设置里检查模型")
+            whisperModel = key
         } else if (sense == null) {
-            val d = VoiceModels.SenseVoiceModel.dir(context)
-            sense = SenseVoice(File(d, "model.int8.onnx"), File(d, "tokens.txt"), threads)
+            closeDecoder()
+            val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, if (prefs.powerSave()) 2 else 4)
+            try {
+                sense = VoiceModels.SenseVoiceModel.open(context, threads)
+            } catch (e: Exception) {
+                if (!VoiceModels.bundled(context) || c.id != session) throw e
+                // Older ONNX runtimes or memory-constrained devices may reject the direct mapping.
+                c.whisper = true
+                val file = VoiceModels.prepareBundled(context)
+                if (c.id != session) return
+                WhisperBridge.ensureLoaded()
+                whisper = WhisperBridge.init(file.absolutePath)
+                if (whisper == 0L) error("无法加载本机语音模型")
+                whisperModel = "bundled"
+                main.post { if (c.id == session) listener?.onFallback("已换用本机 Whisper 按句识别") }
+            }
         }
     }
 
-    @SuppressLint("MissingPermission")
-    private fun startLocal(lang: String) {
-        if (!modelReady(lang)) { post(State.ERROR, if (prefs.voiceEngine.contains('|')) "这个 AI 服务还没设置好" else if (usesWhisper(lang)) "还没有下载外文模型" else "还没有下载中文模型"); return }
-        remoteTarget = remote()
-        val id = session
-        running = true
-        post(State.LOADING)
-        Thread {
-            // models load first (about a second the first time); the microphone opens after
-            val loaded = CountDown()
-            decode.post { try { loadModels(lang); loaded.ok() } catch (e: Throwable) { loaded.fail(e.said("模型加载失败")) } }
-            loaded.await()?.let { post(State.ERROR, it, id); running = false; return@Thread }
-            if (id != session || !running) return@Thread
-            listen(id, lang)
-        }.apply { name = "kk-mic" }.start()
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun listen(id: Int, lang: String) {
-        val rate = 16000
-        val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_FLOAT)
-        val rec = try {
-            AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_FLOAT, maxOf(min, rate))
-        } catch (e: Exception) { post(State.ERROR, "无法打开麦克风", id); running = false; return }
-        if (rec.state != AudioRecord.STATE_INITIALIZED) { rec.release(); post(State.ERROR, "无法打开麦克风", id); running = false; return }
-        val v = vad!!
-        v.reset()
-        post(State.LISTENING, id = id)
-        val chunk = FloatArray(SileroVad.CHUNK)
-        // Whisper and AI services are too slow to re-run every half second: each utterance shows when done
-        val whisperMode = usesWhisper(lang) || remoteTarget != null
-        val seg = Segmenter({ v.probability(it) }, prefs.voicePauseMs, prefs.voiceCommitPauseMs, prefs.voiceAutoStopSec * 1000L,
-            partialEveryChunks = if (whisperMode) Int.MAX_VALUE else 16)
-        rec.startRecording()
-        try {
-            loop@ while (running && id == session) {
-                var got = 0
-                while (got < chunk.size) { val n = rec.read(chunk, got, chunk.size - got, AudioRecord.READ_BLOCKING); if (n <= 0) break; got += n }
-                if (got < chunk.size) continue
-                var sum = 0f
-                for (x in chunk) sum += x * x
-                val rms = sqrt(sum / chunk.size)
-                main.post { listener?.onLevel((rms * 12f).coerceIn(0f, 1f)) }
-                for (e in seg.feed(chunk)) when (e) {
-                    is Segmenter.Event.Partial -> if (!whisperMode && !partialBusy) partialSegment(id, lang, e.pcm)
-                    is Segmenter.Event.Final -> finalSegment(id, lang, e.pcm, e.pauseMs)
-                    Segmenter.Event.Stop -> break@loop
+    private fun startLocal(c: Capture) {
+        val online = c.route.online
+        if (!online && !modelReady(c.lang, localOnly = true)) {
+            post(State.ERROR, "没有可用的离线语音模型，请在设置里下载", c.id)
+            return
+        }
+        capture = c
+        post(State.LOADING, id = c.id)
+        // The decoder's queue keeps all audio captured during cold startup in order.
+        if (!online) decode.post {
+            if (c.id != session) return@post
+            try {
+                loadLocal(c)
+                c.previews = !c.whisper
+            } catch (e: Throwable) {
+                c.fail(e.said("模型加载失败"))
+            }
+        }
+        mic.post {
+            if (c.id != session) return@post
+            var recordingError: String? = null
+            try {
+                if (c.listening) listen(c)
+            } catch (_: Exception) {
+                recordingError = "录音中断，请检查麦克风权限和占用情况"
+            } finally {
+                c.listening = false
+                if (c.id == session) {
+                    post(State.RECOGNIZING, id = c.id)
+                    // Last in the queue, after all finals. Report exactly one terminal state.
+                    decode.post {
+                        val error = c.error ?: recordingError
+                        if (error == null) post(State.IDLE, id = c.id) else post(State.ERROR, error, c.id)
+                    }
                 }
             }
-            // whatever is still being said when stopped
-            if (id == session) seg.flush()?.let { finalSegment(id, lang, it.pcm, it.pauseMs) }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openMicrophone(): AudioRecord {
+        val mono = AudioFormat.CHANNEL_IN_MONO
+        for (encoding in intArrayOf(AudioFormat.ENCODING_PCM_FLOAT, AudioFormat.ENCODING_PCM_16BIT)) {
+            var rec: AudioRecord? = null
+            try {
+                val min = AudioRecord.getMinBufferSize(16000, mono, encoding)
+                if (min <= 0) continue
+                rec = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000, mono, encoding, maxOf(min, 16000))
+                if (rec.state == AudioRecord.STATE_INITIALIZED) {
+                    rec.startRecording()
+                    if (rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) return rec
+                }
+            } catch (_: RuntimeException) {
+                // Some devices only accept 16-bit PCM.
+            }
+            rec?.release()
+        }
+        error("无法打开麦克风")
+    }
+
+    private fun listen(c: Capture) {
+        val v = vad ?: SileroVad(context.assets.open("data/silero_vad_v5.onnx").use { it.readBytes() }).also { vad = it }
+        v.reset()
+        val chunk = FloatArray(SileroVad.CHUNK)
+        val seg = Segmenter(v::probability, prefs.voicePauseMs, prefs.voiceCommitPauseMs, prefs.voiceAutoStopSec * 1000L)
+        if (c.id != session || !c.listening) return
+        val rec = openMicrophone()
+        try {
+            val shorts = if (rec.audioFormat == AudioFormat.ENCODING_PCM_16BIT) ShortArray(chunk.size) else null
+            post(State.LISTENING, id = c.id)
+            var showLevel = true
+            loop@ while (c.listening && c.id == session) {
+                val got = readVoiceChunk(chunk) { offset, count ->
+                    if (shorts == null) rec.read(chunk, offset, count, AudioRecord.READ_BLOCKING)
+                    else {
+                        val n = rec.read(shorts, offset, count, AudioRecord.READ_BLOCKING)
+                        for (i in offset until offset + n) chunk[i] = shorts[i] / 32768f
+                        n
+                    }
+                }
+                if (got == 0) error("麦克风读取失败")
+                if (c.id != session) break
+                // 16 level updates/s are enough for the indicator. Don't post from cancelled sessions.
+                if (showLevel) {
+                    var sum = 0f
+                    for (x in chunk) sum += x * x
+                    val level = (sqrt(sum / chunk.size) * 12f).coerceIn(0f, 1f)
+                    main.post { if (c.id == session && c.listening) listener?.onLevel(level) }
+                }
+                showLevel = !showLevel
+                for (e in seg.feed(chunk, allowPartial = c.previews && !c.partialBusy && c.listening)) when (e) {
+                    is Segmenter.Event.Partial -> partialSegment(c, e.pcm)
+                    is Segmenter.Event.Final -> finalSegment(c, e)
+                    Segmenter.Event.Stop -> break@loop
+                }
+                if (got < chunk.size) error("麦克风读取中断")
+            }
         } finally {
-            runCatching { rec.stop() }; rec.release()
-            running = false
-            decode.post { post(State.IDLE, id = id) }
+            runCatching { rec.stop() }
+            rec.release()
+            if (c.id == session && c.error == null) seg.flush()?.let { finalSegment(c, it) }
         }
     }
 
-    private fun recognize(lang: String, pcm: FloatArray): String {
-        remoteTarget?.let { t ->
-            // counted with the keyboard's other AI requests (settings show today's total)
-            com.kk.shurufa.online.AiBudget.asked(prefs)
-            return simplified(com.kk.shurufa.online.Llm.transcribe(prefs, t, pcm, lang))
+    private fun recognizeLocal(c: Capture, pcm: FloatArray): String {
+        if (c.id != session) return ""
+        val text = if (c.whisper) {
+            val prompt = when (c.lang) {
+                "ru" -> "Это предложение на русском языке."
+                "en" -> "This is a sentence in English."
+                "zh" -> "这是中文语音输入。"
+                else -> "" // automatic language detection: avoid biasing toward one language
+            }
+            val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, if (prefs.powerSave()) 2 else 4)
+            WhisperBridge.transcribe(whisper, pcm, c.lang, threads, prompt).trim()
+        } else {
+            val lang = when (c.lang) { "zh", "en" -> c.lang; else -> "auto" }
+            checkNotNull(sense).recognize(pcm, lang = lang)
         }
-        if (usesWhisper(lang)) {
-            val prompt = if (lang == "ru") "Это предложение на русском языке." else "This is a sentence in English."
-            val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
-            return WhisperBridge.transcribe(whisper, pcm, lang, threads, prompt).trim()
-        }
-        val t = sense?.recognize(pcm, lang = when (lang) { "zh", "en" -> lang; else -> "auto" }).orEmpty()
-        return simplified(t)
+        return simplified(text)
     }
 
-    private fun partialSegment(id: Int, lang: String, pcm: FloatArray) {
-        partialBusy = true
+    private fun partialSegment(c: Capture, pcm: FloatArray) {
+        c.partialBusy = true
         decode.post {
             try {
-                if (id != session) return@post
-                val t = recognize(lang, pcm)
-                if (t.isNotEmpty() && id == session) main.post { if (id == session) listener?.onPartial(t) }
-            } catch (_: Throwable) {} finally { partialBusy = false }
+                if (c.id != session || !c.listening) return@post
+                val t = recognizeLocal(c, pcm)
+                if (t.isNotEmpty()) main.post { if (c.id == session && c.listening) listener?.onPartial(t) }
+            } catch (_: Exception) {
+                // An unfinished utterance can be too short to decode. Always try the final one.
+            } finally { c.partialBusy = false }
         }
     }
 
-    private fun finalSegment(id: Int, lang: String, pcm: FloatArray, pauseMs: Long) {
-        if (pcm.size < 16000 / 4) return
+    private fun finalSegment(c: Capture, event: Segmenter.Event.Final) {
         decode.post {
-            if (id != session) return@post
-            val t = try { recognize(lang, pcm) } catch (e: Throwable) { post(State.ERROR, "识别失败：${e.said("再说一次试试")}"); return@post }
-            main.post { if (id == session) listener?.onSegment(t, pauseMs) }
+            if (c.id != session || c.error != null) return@post
+            val pcm = event.recognitionAudio()
+            try {
+                val text = c.route.recognize(
+                    current = { c.id == session },
+                    remote = { target ->
+                        com.kk.shurufa.online.AiBudget.asked(prefs)
+                        simplified(com.kk.shurufa.online.Llm.transcribe(prefs, target, pcm, c.lang))
+                    },
+                    prepareFallback = {
+                        if (!modelReady(c.lang, localOnly = true)) error("在线识别失败，且没有可用的离线模型")
+                        loadLocal(c)
+                        main.post { if (c.id == session) listener?.onFallback("在线识别失败，已切换到本机识别") }
+                    },
+                    local = { recognizeLocal(c, pcm) },
+                )
+                main.post { if (c.id == session) listener?.onSegment(text, event.pauseMs) }
+            } catch (e: Throwable) {
+                c.fail("识别失败：" + e.said("再说一次试试"))
+            }
         }
     }
 
@@ -259,14 +364,16 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
     // ---- system recognizer ----
 
     private fun startSystem(lang: String) {
+        val id = session
         if (!SpeechRecognizer.isRecognitionAvailable(context)) { post(State.ERROR, "这台手机没有系统语音识别服务"); return }
-        val r = system ?: SpeechRecognizer.createSpeechRecognizer(context).also { system = it }
+        system?.destroy()
+        val r = SpeechRecognizer.createSpeechRecognizer(context).also { system = it }
         r.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) { post(State.LISTENING) }
+            override fun onReadyForSpeech(params: Bundle?) { post(State.LISTENING, id = id) }
             override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) { listener?.onLevel(((rmsdB + 2f) / 12f).coerceIn(0f, 1f)) }
+            override fun onRmsChanged(rmsdB: Float) { if (id == session) listener?.onLevel(((rmsdB + 2f) / 12f).coerceIn(0f, 1f)) }
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() { post(State.RECOGNIZING) }
+            override fun onEndOfSpeech() { post(State.RECOGNIZING, id = id) }
             override fun onError(error: Int) {
                 post(if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) State.IDLE else State.ERROR,
                     when (error) {
@@ -274,15 +381,17 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
                         SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "网络不可用"
                         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "没有麦克风权限"
                         else -> "识别出错（$error）"
-                    })
+                    }, id)
             }
             override fun onResults(results: Bundle?) {
+                if (id != session) return
                 val t = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
                 state = State.IDLE
                 if (t.isNotEmpty()) listener?.onSegment(t, 0)
                 listener?.onState(State.IDLE)
             }
             override fun onPartialResults(partial: Bundle?) {
+                if (id != session) return
                 partial?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let { listener?.onPartial(it) }
             }
             override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -294,23 +403,47 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, prefs.voiceAutoStopSec * 1000L)
             if (tag != null) putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
         }
-        post(State.LISTENING)
-        r.startListening(intent)
+        post(State.LOADING, id = id)
+        try { r.startListening(intent) } catch (_: RuntimeException) { post(State.ERROR, "无法启动系统语音识别", id) }
     }
+}
 
-    /** A one-shot result handed between threads. */
-    private class CountDown {
-        private val latch = java.util.concurrent.CountDownLatch(1)
-        @Volatile private var err: String? = null
-        fun ok() = latch.countDown()
-        fun fail(m: String) { err = m; latch.countDown() }
-        fun await(): String? { latch.await(); return err }
+/** Resolve once per recording. A private session never resolves a service. After a network
+ * failure, decode that same audio and every further sentence locally until the next start. */
+internal class VoiceRoute(localOnly: Boolean, resolve: () -> String?) {
+    private var target = if (localOnly) null else resolve()
+    val online get() = target != null
+
+    fun recognize(current: () -> Boolean, remote: (String) -> String, prepareFallback: () -> Unit, local: () -> String): String {
+        if (!current()) return ""
+        val service = target
+        if (service != null) {
+            try {
+                return remote(service)
+            } catch (_: Exception) {
+                if (!current()) return ""
+                target = null
+                prepareFallback()
+            }
+        }
+        return if (current()) local() else ""
     }
+}
+
+/** A blocking read can be short. Do not retry an error (or zero) forever or reuse stale samples. */
+internal inline fun readVoiceChunk(chunk: FloatArray, read: (Int, Int) -> Int): Int {
+    var got = 0
+    while (got < chunk.size) {
+        val n = read(got, chunk.size - got)
+        if (n <= 0) { chunk.fill(0f, got); break }
+        got += n
+    }
+    return got
 }
 
 /** A growable float buffer for recorded audio. */
 class FloatArrayBuilder {
-    private var data = FloatArray(16000 * 8)
+    private var data = FloatArray(16000)
     var size = 0
         private set
     @Synchronized fun add(src: FloatArray, n: Int) {
@@ -318,6 +451,21 @@ class FloatArrayBuilder {
         System.arraycopy(src, 0, data, size, n); size += n
     }
     @Synchronized fun toArray(from: Int = 0, to: Int = size): FloatArray = data.copyOfRange(from.coerceIn(0, size), to.coerceIn(0, size))
+    /** Search just the last two seconds at a forced split, preserving at least 250 ms of context. */
+    @Synchronized fun quietBoundary(): Int {
+        val frame = SileroVad.CHUNK
+        val end = size - 8 * frame
+        var best = end
+        var quietest = Float.POSITIVE_INFINITY
+        var at = end
+        while (at >= maxOf(size - 32000, size / 2)) {
+            var energy = 0f
+            for (i in at - frame until at) energy += data[i] * data[i]
+            if (energy < quietest) { quietest = energy; best = at }
+            at -= frame
+        }
+        return best
+    }
     /** Forgets the first [n] samples. */
     @Synchronized fun dropFront(n: Int) {
         val k = n.coerceIn(0, size)

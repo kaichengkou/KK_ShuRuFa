@@ -1,20 +1,86 @@
 package com.kk.shurufa.voice
 
 import android.content.Context
+import com.kk.shurufa.Prefs
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 /**
- * Whisper models for 语音输入. They are large, so none ships in the APK: the chosen one is
- * downloaded once (from Hugging Face, or its mirror for networks where it is slow) and kept
- * in the app's files.
+ * The offline edition ships a pinned multilingual Whisper model. Downloaded
+ * models take precedence and remain separate from the disposable bundle cache.
  */
 object VoiceModels {
+    private const val PACK = "small-q5.kkvoice"
+    private const val LENGTH = 190085487L
+    internal const val SHA256 = "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb"
+
+    private fun hasAsset(ctx: Context, name: String, size: Long): Boolean = try {
+        ctx.assets.openFd(name).use { it.length == size }
+    } catch (_: java.io.IOException) { false }
+
+    fun bundled(ctx: Context) = hasAsset(ctx, PACK, LENGTH)
+
+    fun shouldUseWhisper(ctx: Context, prefs: Prefs, lang: String): Boolean =
+        lang == "ru" || (lang == "en" && prefs.voiceEnModel == "whisper") ||
+            ((lang == "auto" || !SenseVoiceModel.available(ctx)) && (installed(ctx, byId(prefs.voiceModel)) || bundled(ctx)))
+
+    fun useBundled(ctx: Context, prefs: Prefs, lang: String): Boolean =
+        shouldUseWhisper(ctx, prefs, lang) && !installed(ctx, byId(prefs.voiceModel)) && bundled(ctx)
+
+    /** Called only by the decoder thread. A stopped first launch can never
+     * leave a partial model under the name the native loader expects. */
+    @Synchronized fun prepareBundled(ctx: Context): File {
+        val target = File(ctx.noBackupFilesDir, "whisper-" + SHA256.take(16) + ".bin")
+        if (target.isFile && target.length() == LENGTH) return target
+        val tmp = File(target.path + ".part")
+        try {
+            ctx.assets.open(PACK).use { input ->
+                verifyAndWrite(input, tmp, target, LENGTH, SHA256)
+            }
+        } finally { tmp.delete() }
+        return target
+    }
+
+    internal fun verifyAndWrite(input: java.io.InputStream, tmp: File, target: File, length: Long, hash: String) {
+        val digest = MessageDigest.getInstance("SHA-256")
+        tmp.outputStream().use { output ->
+            val block = ByteArray(256 * 1024)
+            while (true) {
+                val n = input.read(block)
+                if (n < 0) break
+                digest.update(block, 0, n)
+                output.write(block, 0, n)
+            }
+        }
+        check(tmp.length() == length && digest.digest().joinToString("") { "%02x".format(it) } == hash) {
+            "内置语音模型校验失败"
+        }
+        check(tmp.renameTo(target)) { "无法准备内置语音模型，请检查可用空间" }
+    }
+
     class Model(val id: String, val title: String, val sizeMb: Int, val file: String, val note: String)
 
     /** 中文模型: SenseVoice-Small (int8), from the sherpa-onnx export; two files. */
     object SenseVoiceModel {
+        private const val MODEL = "sense-int8.kkvoice"
+        private const val TOKENS = "sense-tokens.kkvoice"
+        fun bundled(ctx: Context) = hasAsset(ctx, MODEL, 239233841L) && hasAsset(ctx, TOKENS, 315894L)
+        fun available(ctx: Context) = installed(ctx) || bundled(ctx)
+
+        fun open(ctx: Context, threads: Int): SenseVoice {
+            if (installed(ctx)) {
+                val d = dir(ctx)
+                return SenseVoice(File(d, "model.int8.onnx"), File(d, "tokens.txt"), threads)
+            }
+            val model = ctx.assets.openFd(MODEL).use { fd ->
+                java.io.FileInputStream(fd.fileDescriptor).use { stream ->
+                    stream.channel.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.length)
+                }
+            }
+            return SenseVoice(model, ctx.assets.open(TOKENS), threads)
+        }
         const val TITLE = "SenseVoice（中文）"
         const val SIZE_MB = 240
         private const val REPO = "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/"

@@ -118,7 +118,24 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
     }
 
     /** Drops the selection to a caret at its end. */
-    fun collapseSelection() { dirty(); ic?.setSelection(selEnd, selEnd) }
+    fun collapseSelection() {
+        val end = extractedRange()?.second ?: selEnd
+        if (end >= 0) setRange(end, end)
+    }
+
+    /** The first offset is the anchor even when it is on the right. Only text replacement
+     * wants sorted offsets. Never sort offsets used for moving or restoring a selection. */
+    private fun extractedRange(): Pair<Int, Int>? {
+        val et = ic?.getExtractedText(ExtractedTextRequest().apply { hintMaxChars = 64 }, 0) ?: return null
+        if (et.selectionStart < 0 || et.selectionEnd < 0 || et.startOffset < 0) return null
+        return (et.startOffset + et.selectionStart) to (et.startOffset + et.selectionEnd)
+    }
+
+    private fun setRange(anchor: Int, end: Int): Boolean {
+        if (anchor < 0 || end < 0 || ic?.setSelection(anchor, end) != true) return false
+        onSelection(anchor, end)
+        return true
+    }
 
     /** A new field: nothing to undo, nothing selected on purpose, nothing known of how its app reports. */
     fun reset() {
@@ -204,8 +221,8 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
     fun selection(): Pair<Int, Int>? {
         // only the offsets are wanted: an editor that honours the hint sends a few characters, not
         // the whole document (a long one is a lot to send for each bracket typed)
-        val et = ic?.getExtractedText(ExtractedTextRequest().apply { hintMaxChars = 64 }, 0) ?: return null
-        return (et.startOffset + minOf(et.selectionStart, et.selectionEnd)) to (et.startOffset + maxOf(et.selectionStart, et.selectionEnd))
+        val (a, b) = extractedRange() ?: return null
+        return minOf(a, b) to maxOf(a, b)
     }
 
     /** All of the field's text, when the editor shares it. */
@@ -215,6 +232,34 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
     fun matchesBefore(text: String): Boolean = raw(text.length) == text
 
     // ---- writing ----
+
+    private fun selectedWithStyles(): CharSequence? {
+        val conn = ic ?: return null
+        val styled = runCatching { conn.getSelectedText(InputConnection.GET_TEXT_WITH_STYLES) }.getOrNull()
+        return (styled?.takeIf { it.isNotEmpty() } ?: conn.getSelectedText(0))?.let(ClipFormatting::clean)
+    }
+
+    /** Clipboard text is literal, including ‸ and brackets. A paste is one undo step even
+     * when it is a single character, and undo must restore a selection that it replaced. */
+    fun pasteLiteral(text: CharSequence): Boolean {
+        val connection = ic ?: return false
+        if (text.isEmpty()) return false
+        val old = if (secret) null else selectedWithStyles()
+        val unknownSelection = !caretStale && hasSelection && old.isNullOrEmpty()
+        dirty()
+        if (!connection.commitText(text, 1)) return false
+        composingShown = false
+        // Pasted text has no pronunciation history. Avoid copying long clips character by character.
+        charLog.clear()
+        deletedRun.clear()
+        if (secret || unknownSelection) history.clear()
+        else history.push(
+            if (old.isNullOrEmpty()) EditHistory.Op.Insert(text.toString()) else EditHistory.Op.Replace(old, text.toString()),
+            isolated = true,
+        )
+        if (!secret) record(text.toString(), TypingStats.Source.PASTE, words = false)
+        return true
+    }
 
     /**
      * Types [text]: commits it (pairing brackets when [pairable]) and records it for undo.
@@ -320,16 +365,29 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
 
     fun finishComposingText() { dirty(); composingShown = false; ic?.finishComposingText() }
 
-    /** Replaces the composing preview with a finished sentence, after deleting [deleteBefore] characters. */
-    fun commitVoice(deleteBefore: Int, text: String) { dirty();
-        val ic = ic ?: return
-        ic.setComposingText("", 1)
-        ic.beginBatchEdit()
-        if (deleteBefore > 0) ic.deleteSurroundingText(deleteBefore, 0)
-        ic.commitText(text, 1)
-        ic.endBatchEdit()
-        history.push(EditHistory.Op.Insert(text))
+    /** The preview lives in the panel. Only a final sentence may replace selected text. */
+    fun commitVoice(deleteBefore: Int, text: String): Boolean {
+        if (secret || text.isBlank()) return false
+        val connection = ic ?: return false
+        val selected = selectedWithStyles() ?: ""
+        val old = if (selected.isNotEmpty() || deleteBefore <= 0) selected else raw(deleteBefore)
+        val replacePrefix = selected.isEmpty() && old.isNotEmpty()
+        val end = if (replacePrefix) selection()?.second ?: return false else 0
+        dirty()
+        connection.beginBatchEdit()
+        try {
+            if (replacePrefix && !connection.setSelection(end - old.length, end)) return false
+            if (!connection.commitText(text, 1)) {
+                if (replacePrefix) connection.setSelection(end, end)
+                return false
+            }
+        } finally { connection.endBatchEdit() }
+        composingShown = false
+        charLog.clear()
+        deletedRun.clear()
+        history.push(if (old.isEmpty()) EditHistory.Op.Insert(text) else EditHistory.Op.Replace(old, text), isolated = true)
         record(text, TypingStats.Source.VOICE)
+        return true
     }
 
     /** Deletes [text] when it is right before the caret. */
@@ -465,6 +523,19 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
     fun toolUndo(): (() -> Boolean)? {
         val connection = ic ?: return null
         val op = history.peek()
+        if (op is EditHistory.Op.Delete) {
+            val at = selection()?.takeIf { it.first >= 0 && it.first == it.second } ?: return null
+            val left = raw(24)
+            val right = textAfter(24)
+            return restore@{
+                if (secret || ic !== connection || op !== history.peek() || selection() != at ||
+                    !selectedText().isNullOrEmpty() || raw(24) != left || textAfter(24) != right) return@restore false
+                dirty()
+                if (!connection.commitText(op.original ?: op.text, 1)) return@restore false
+                history.pop()
+                true
+            }
+        }
         val written = when (op) {
             is EditHistory.Op.Insert -> op.text
             is EditHistory.Op.Replace -> op.text
@@ -474,13 +545,13 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
         val end = position.second
         if (written.isEmpty() || position.first != end || end < written.length) return null
         return undo@{
-            if (ic !== connection || op !== history.peek() || selection() != position ||
+            if (secret || ic !== connection || op !== history.peek() || selection() != position ||
                 !matchesBefore(written) || !selectedText().isNullOrEmpty()) return@undo false
             dirty()
             connection.beginBatchEdit()
             try {
                 if (!connection.setSelection(end - written.length, end)) return@undo false
-                if (!connection.commitText((op as? EditHistory.Op.Replace)?.old.orEmpty(), 1)) {
+                if (!connection.commitText((op as? EditHistory.Op.Replace)?.old ?: "", 1)) {
                     connection.setSelection(end, end)
                     return@undo false
                 }
@@ -499,7 +570,7 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
                     (op.tail.isEmpty() || ic.getTextAfterCursor(op.tail.length, 0)?.toString() == op.tail)
                 if (ok) ic.deleteSurroundingText(op.text.length, op.tail.length) else ctrlZ()
             }
-            is EditHistory.Op.Delete -> ic.commitText(op.text, 1)
+            is EditHistory.Op.Delete -> ic.commitText(op.original ?: op.text, 1)
             is EditHistory.Op.Replace -> {
                 if (ic.getTextBeforeCursor(op.text.length, 0)?.toString() == op.text) {
                     ic.beginBatchEdit(); ic.deleteSurroundingText(op.text.length, 0); ic.commitText(op.old, 1); ic.endBatchEdit()
@@ -537,7 +608,7 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
         else -> "回车"
     }
 
-    fun contextMenu(id: Int)  { dirty(); ic?.performContextMenuAction(id) }
+    fun contextMenu(id: Int): Boolean { dirty(); return ic?.performContextMenuAction(id) == true }
 
     /** The field is a password: nothing is copied out of it. */
     var secret = false
@@ -545,25 +616,40 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
     var app = ""
 
     /** Reads where the selection is from the field itself (one that was there before the keyboard came). */
-    fun refreshSelection() { selection()?.let { (s, e) -> onSelection(s, e) } }
+    fun refreshSelection() { extractedRange()?.let { (s, e) -> onSelection(s, e) } }
 
     /**
      * 复制 / 剪切: the selected text onto the clipboard. The keyboard copies it itself: some apps
      * (web pages, chat apps) only copy from their own menu and ignore the request. Nothing is
      * copied out of a password field. Returns what was copied, or null when nothing was selected.
      */
-    fun copySelection(cut: Boolean): String? {
+    fun copySelection(cut: Boolean, sensitive: Boolean = false): String? {
         val ic = ic ?: return null
         if (secret) return null
-        val text = ic.getSelectedText(0)?.toString().orEmpty()
+        val original = selectedWithStyles() ?: ""
+        val text = original.toString()
         if (text.isEmpty()) {
             // no selection we can read: let the app try with its own
             ic.performContextMenuAction(if (cut) android.R.id.cut else android.R.id.copy)
             return null
         }
-        ime.getSystemService(android.content.ClipboardManager::class.java)
-            ?.setPrimaryClip(android.content.ClipData.newPlainText("KK输入法", text))
-        if (cut) { dirty(); history.push(EditHistory.Op.Delete(text)); ic.commitText("", 1) }
+        val manager = ime.getSystemService(android.content.ClipboardManager::class.java) ?: return null
+        val clip = ClipFormatting.clip(original, prefs.clipPlain)
+        if (sensitive) clip.description.extras = android.os.PersistableBundle().apply {
+            putBoolean("android.content.extra.IS_SENSITIVE", true)
+        }
+        try {
+            manager.setPrimaryClip(clip)
+            if (cut && manager.primaryClip?.getItemAt(0)?.text?.toString() != text) return null
+        } catch (_: RuntimeException) { return null }
+        if (cut) {
+            if (ic.getSelectedText(0)?.toString() != text) return null
+            dirty()
+            if (!ic.commitText("", 1)) return null
+            history.push(EditHistory.Op.Delete(text, original.takeIf { it is android.text.Spanned }), isolated = true)
+            charLog.clear()
+            deletedRun.clear()
+        }
         return text
     }
 
@@ -578,6 +664,47 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
 
     /** Shift for caret keys while selecting. */
     fun shiftMeta() = if (selectMode) KeyEvent.META_SHIFT_ON else 0
+
+    /** Home/End follow explicit line breaks. Some apps ignore synthesized key events.
+     * Inspect a bounded window first, falling back to native keys for truncated documents. */
+    fun lineEdge(end: Boolean) {
+        val conn = ic ?: return
+        fun native() = sendKey(if (end) KeyEvent.KEYCODE_MOVE_END else KeyEvent.KEYCODE_MOVE_HOME, shiftMeta())
+        if (secret) return native()
+        val range = extractedRange() ?: if (selStart >= 0 && selEnd >= 0) selStart to selEnd else return native()
+        val (anchor, moving) = range
+        // Android's before/after APIs measure from the OUTER edges of a selection.
+        // Include its contents on the side into which the moving end is travelling.
+        val crosses = if (end) moving < anchor else moving > anchor
+        val selected = if (crosses) {
+            val text = conn.getSelectedText(0) ?: return native()
+            if (text.length != abs(moving - anchor)) return native()
+            text.toString()
+        } else ""
+        val target = if (end) {
+            val after = conn.getTextAfterCursor(LINE_WINDOW, 0) ?: return native()
+            val right = selected + after
+            val stop = right.indexOfAny(BREAKS)
+            if (stop < 0 && after.length >= LINE_WINDOW) return native()
+            moving + (if (stop < 0) right.length else stop)
+        } else {
+            val before = conn.getTextBeforeCursor(LINE_WINDOW, 0) ?: return native()
+            val left = before.toString() + selected
+            val stop = left.lastIndexOfAny(BREAKS)
+            if (stop < 0 && left.length != moving) return native()
+            moving - left.length + stop + 1
+        }
+        if (!setRange(if (selectMode) anchor else target, target)) native()
+    }
+
+    fun selectAll() {
+        if (!secret) {
+            val et = ic?.getExtractedText(ExtractedTextRequest(), 0)
+            if (et != null && et.startOffset == 0 && et.partialStartOffset < 0 && et.text != null &&
+                setRange(0, et.text.length)) return
+        }
+        contextMenu(android.R.id.selectAll)
+    }
 
     fun moveBy(n: Int) { dirty();
         val ic = ic ?: return
@@ -631,8 +758,7 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
         }
         if (target == caret && (selectMode || anchor == caret)) return false
         val base = et.startOffset
-        if (selectMode) ic.setSelection(base + anchor, base + target) else ic.setSelection(base + target, base + target)
-        return true
+        return setRange(base + if (selectMode) anchor else target, base + target)
     }
 
     /**
@@ -732,6 +858,7 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
         private const val NEAR = 16
         /** How far a step up or down looks for a line break before it lets the editor decide. */
         private const val LINE_WINDOW = 2000
+        private val BREAKS = charArrayOf('\r', '\n', '\u2028', '\u2029')
         /** Edits and steps awaiting the app's report, at most; past that the app is taken not to report. */
         private const val MAX_AHEAD = 64
         /**
@@ -749,8 +876,8 @@ class EditHistory {
     sealed class Op {
         /** [text] went in before the caret, [tail] after it (the closing half of a pair). */
         data class Insert(val text: String, val tail: String = "") : Op()
-        data class Delete(val text: String) : Op()
-        data class Replace(val old: String, val text: String) : Op()
+        data class Delete(val text: String, val original: CharSequence? = null) : Op()
+        data class Replace(val old: CharSequence, val text: String) : Op()
         data class Clear(val text: String, val cursor: Int) : Op()
     }
 

@@ -55,12 +55,13 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         set(v) {
             if (field != v) lit.animateTo(if (v == Look.LISTENING) 1f else 0f, dur(Motion.SWAP + 60))
             if (field != v && (v == Look.WORKING || v == Look.LOADING)) workSince = Motion.now()
+            if (field != v) readerChanged()
             field = v
             if (v != Look.LISTENING) level.animateTo(0f, dur(200))
             invalidate()
         }
     var status = ""
-        set(v) { field = v; invalidate() }
+        set(v) { field = v; readerChanged(); invalidate() }
     var partial = ""
         set(v) { field = v; invalidate() }
     var language = "中文"
@@ -70,7 +71,7 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     var translating = false
         set(v) { field = v; invalidate() }
     var canUndo = false
-        set(v) { field = v; invalidate() }
+        set(v) { field = v; readerChanged(); invalidate() }
 
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
     private val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
@@ -88,7 +89,32 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private val chipRect = RectF()
 
     /** The voice level, 0..1, about thirty times a second while listening. */
-    fun setLevel(v: Float) { level.animateTo(v, if (Motion.on(prefs)) 90 else 0); invalidate() }
+    fun setLevel(v: Float) {
+        if (look != Look.LISTENING || !Motion.on(prefs) || SharkLife.saver) return
+        level.animateTo(v, 90)
+        invalidate()
+    }
+
+    init {
+        readable {
+            if (picking) {
+                val r = hits.rect("engine") ?: return@readable emptyList()
+                listOf(Readable("关闭识别方式", RectF(r)) { activate("engine") }) +
+                    pick.readables { id -> dismissPicker(); onEngine?.invoke(id); invalidate() }
+            } else hits.all().map { (id, rect) ->
+                val label = when (id) {
+                    "lang" -> "听写语言，$language"
+                    "engine" -> "识别方式，$engineName"
+                    "mode" -> "输入方式，$mode"
+                    "delete" -> "删除"
+                    "undo" -> "撤回上一句"
+                    "cancel" -> "取消未写入的语音"
+                    else -> status
+                }
+                Readable(label, rect) { if (id == "delete") onDelete?.invoke(false) else activate(id) }
+            }
+        }
+    }
 
     private val handler = Handler(Looper.getMainLooper())
     private var repeats = 0
@@ -150,36 +176,48 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val t = theme
         c.drawColor(t.background)
         hits.clear()
-        val m = dp(12f)
+        val m = dp(if (width < dp(340f)) 8f else 12f)
         val ch = dp(Ui.CHIP_H)
         val busy = look == Look.LISTENING || look == Look.WORKING || look == Look.LOADING
         // corners first: the middle takes the room they leave
-        var x = m
-        x = chip(c, "lang", language, ChipStyle.SOFT, x, m, icon = "language") + dp(Ui.CHIP_GAP)
-        chip(c, "engine", engineName, if (picking) ChipStyle.ACTIVE else ChipStyle.SOFT, x, m, chevron = true)
-        chip(c, "mode", mode, if (translating) ChipStyle.ACTIVE else ChipStyle.SOFT, width - m, m, alignRight = true, icon = if (translating) "translate" else null)
+        val gap = dp(Ui.CHIP_GAP)
+        val space = width - 2 * (m + gap)
+        val compact = chipWidth(language, "language") + chipWidth(engineName, chevron = true) +
+            chipWidth(mode, if (translating) "translate" else null) > space
+        val lang = if (compact) when (language) { "Русский" -> "俄语"; "English" -> "英语"; else -> language } else language
+        val target = if (compact) mode.replace("English", "英语").replace("Русский", "俄语") else mode
+        val x = chip(c, "lang", lang, ChipStyle.SOFT, m, m, icon = if (compact) null else "language", maxWidth = space * .3f) + gap
+        val end = chip(c, "mode", target, if (translating) ChipStyle.ACTIVE else ChipStyle.SOFT, width - m, m, alignRight = true,
+            icon = if (translating && !compact) "translate" else null, maxWidth = space * .34f)
+        chip(c, "engine", engineName, if (picking) ChipStyle.ACTIVE else ChipStyle.SOFT, x, m, chevron = true, maxWidth = end - x - gap)
         val bottomY = height - m - ch
         // waiting on the recognizer: 取消 is the way out, so it stands out
         val waiting = look == Look.WORKING || look == Look.LOADING
-        if (busy) chip(c, "cancel", "取消", if (waiting) ChipStyle.SOFT else ChipStyle.GHOST, m, bottomY, icon = if (waiting) "stop" else null)
+        val cancelEnd = if (busy) chip(c, "cancel", "取消", if (waiting) ChipStyle.SOFT else ChipStyle.GHOST, m, bottomY,
+            icon = if (waiting && width >= dp(340f)) "stop" else null) else m
         val del = chip(c, "delete", "", ChipStyle.SOFT, width - m, bottomY, alignRight = true, icon = "backspace")
-        if (canUndo) chip(c, "undo", "撤回上一句", ChipStyle.SOFT, del - dp(Ui.CHIP_GAP), bottomY, alignRight = true, icon = "undo")
+        if (canUndo) chip(c, "undo", if (width < dp(320f)) "撤回" else "撤回上一句", ChipStyle.SOFT,
+            del - gap, bottomY, alignRight = true, icon = "undo", maxWidth = del - cancelEnd - 2 * gap)
 
         // the button, and the line under it
         val lineY = bottomY - dp(16f)
         val top = m + ch
         val cy = (top + lineY - dp(12f)) / 2
         val room = min(cy - top - dp(4f), lineY - dp(12f) - cy)
-        val r = (room / 1.38f).coerceIn(dp(20f), min(width, height) * 0.17f)
+        val r = min((room / 1.38f).coerceAtLeast(dp(15f)), min(width, height) * 0.17f)
         val cx = width / 2f
         var again = lit.running
         // the waves and the level follow the microphone, which reports about 31 times a second:
         // that many frames show all there is, for as long as it listens
         var slow = level.running
         val l = lit.value
-        if (l > 0.01f) {
+        val motion = Motion.on(prefs) && !SharkLife.saver
+        if (l > 0.01f && motion) {
             drawWaves(c, cx, cy, r, l)
             slow = true
+        } else if (l > 0.01f) {
+            bg.color = t.accentSoft
+            c.drawCircle(cx, cy, r * 1.22f, bg)
         }
         val idle = if (pressed == "mic") t.softPressed else t.soft
         val on = if (pressed == "mic") t.accentPressed else t.accent
@@ -187,8 +225,8 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         c.drawCircle(cx, cy, r, bg)
         hits.add("mic", cx - r, cy - r, cx + r, cy + r, slop = dp(12f))
         if (look == Look.WORKING || look == Look.LOADING) {
-            if (!spin.running) { spin.set(0f); spin.animateTo(1f, 1000, Motion.LINEAR) }
-            again = true
+            if (motion && !spin.running) { spin.set(0f); spin.animateTo(1f, 1000, Motion.LINEAR) }
+            if (motion) slow = true else invalidateIn(1000L)
             // a sweep that grows and shrinks as it turns, with a faint track under it
             ip.style = Paint.Style.STROKE; ip.strokeWidth = dp(3.5f); ip.strokeCap = Paint.Cap.ROUND
             arc.set(cx - r - dp(7f), cy - r - dp(7f), cx + r + dp(7f), cy + r + dp(7f))
@@ -196,11 +234,14 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
             val s = spin.value
             val sweep = 40f + 140f * kotlin.math.sin(Math.PI.toFloat() * s)
             ip.color = t.accent
-            c.drawArc(arc, s * 360f - 90f + (Motion.now() % 3000) / 3000f * 360f, sweep, false, ip)
+            c.drawArc(arc, if (motion) s * 360f - 90f + (Motion.now() % 3000) / 3000f * 360f else -90f, if (motion) sweep else 100f, false, ip)
             ip.style = Paint.Style.FILL
         }
         ip.color = Colors.blend(t.ink, t.onAccent, l)
-        Icons.draw(c, "mic", cx, cy, r * 0.9f, ip)
+        if (look == Look.LISTENING) {
+            val s = r * .34f
+            c.drawRoundRect(cx - s, cy - s, cx + s, cy + s, r * .12f, r * .12f, ip)
+        } else Icons.draw(c, "mic", cx, cy, r * 0.9f, ip)
         // the sentence being heard, or else what is going on
         if (partial.isNotEmpty()) {
             tp.typeface = Ui.regular; tp.textSize = sp(Ui.TITLE); tp.color = if (translating) t.accent else t.ink
@@ -213,9 +254,9 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         } else if (waiting) {
             // what it is waiting for, for how long, and how to stop waiting
             val secs = (Motion.now() - workSince) / 1000f
-            val dots = ".".repeat(1 + ((Motion.now() - workSince) / 380 % 3).toInt())
+            val dots = if (motion) ".".repeat(1 + ((Motion.now() - workSince) / 380 % 3).toInt()) else "…"
             tp.typeface = Ui.medium; tp.textSize = sp(Ui.BODY); tp.color = t.accent
-            val head = status.trimEnd('…', '.') + dots + if (secs >= 1f) String.format("  %.1f 秒", secs) else ""
+            val head = status.trimEnd('…', '.') + dots + if (secs >= 1f) "  ${secs.toInt()} 秒" else ""
             drawText(c, head, cx, lineY - if (secs >= 2f) dp(9f) else 0f, tp)
             if (secs >= 2f) {
                 tp.typeface = Ui.regular; tp.textSize = sp(Ui.SMALL); tp.color = t.hint
@@ -224,7 +265,8 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
             tp.typeface = Ui.regular
         } else {
             tp.typeface = Ui.regular; tp.textSize = sp(Ui.BODY); tp.color = t.inkSoft
-            drawText(c, status, cx, lineY, tp)
+            ellipsizer.set(tp)
+            drawText(c, TextUtils.ellipsize(status, ellipsizer, width - 2 * m, TextUtils.TruncateAt.END).toString(), cx, lineY, tp)
         }
         if (picking) {
             // the list of recognizers, over the middle of the panel
@@ -236,12 +278,31 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     /** Draws a chip anchored at its left (or right) edge [x]; returns the opposite edge. */
     private fun chip(c: Canvas, id: String, label: String, style: ChipStyle, x: Float, y: Float,
-                     alignRight: Boolean = false, icon: String? = null, chevron: Boolean = false): Float {
-        val w = chipWidth(label, icon, chevron)
+                     alignRight: Boolean = false, icon: String? = null, chevron: Boolean = false,
+                     maxWidth: Float = width.toFloat()): Float {
+        val w = min(chipWidth(label, icon, chevron), maxWidth.coerceAtLeast(0f))
+        ellipsizer.textSize = sp(Ui.BODY)
+        ellipsizer.typeface = Ui.medium
+        val available = w - dp(2 * Ui.CHIP_PAD + (if (chevron) 12f else 0f) + (if (icon == null) 0f else Ui.CHIP_ICON + 4f))
+        val shown = if (label.isEmpty()) "" else TextUtils.ellipsize(label, ellipsizer, available.coerceAtLeast(0f), TextUtils.TruncateAt.END).toString()
         val r = chipRect.apply { if (alignRight) set(x - w, y, x, y + dp(Ui.CHIP_H)) else set(x, y, x + w, y + dp(Ui.CHIP_H)) }
-        drawChip(c, r, label, style, pressed = pressed == id, icon = icon, chevron = chevron)
-        hits.add(id, r, slop = dp(5f))
+        drawChip(c, r, shown, style, pressed = pressed == id, icon = icon, chevron = chevron)
+        hits.add(id, r.left - dp(Ui.CHIP_GAP / 2), r.top - dp(6f), r.right + dp(Ui.CHIP_GAP / 2), r.bottom + dp(6f))
         return if (alignRight) r.left else r.right
+    }
+
+    private fun activate(id: String?) {
+        when {
+            picking -> dismissPicker()
+            id == "engine" -> { picking = true; pick.reveal() }
+            id == "mic" -> onMic?.invoke()
+            id == "lang" -> onLanguage?.invoke()
+            id == "mode" -> onMode?.invoke()
+            id == "cancel" -> onCancel?.invoke()
+            id == "undo" -> onUndo?.invoke()
+        }
+        readerChanged()
+        invalidate()
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -259,19 +320,15 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 else if (pressed != null) onFeedback?.invoke()
                 invalidate()
             }
+            MotionEvent.ACTION_MOVE -> if (pressed == "delete" && hits.at(e.x, e.y) != "delete") {
+                handler.removeCallbacks(repeat)
+                pressed = null
+                invalidate()
+            }
             MotionEvent.ACTION_UP -> {
                 handler.removeCallbacks(repeat)
                 val p = pressed?.takeIf { it == hits.at(e.x, e.y) }
-                when {
-                    // while the list is open, anything but a choice (or the chip) just closes it
-                    picking -> dismissPicker()
-                    p == "engine" -> { picking = true; pick.reveal() }
-                    p == "mic" -> onMic?.invoke()
-                    p == "lang" -> onLanguage?.invoke()
-                    p == "mode" -> onMode?.invoke()
-                    p == "cancel" -> onCancel?.invoke()
-                    p == "undo" -> onUndo?.invoke()
-                }
+                activate(p)
                 pressed = null; invalidate()
             }
             MotionEvent.ACTION_CANCEL -> { handler.removeCallbacks(repeat); pressed = null; invalidate() }

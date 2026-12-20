@@ -51,7 +51,7 @@ object BabbleBank {
         phone?.let { return it }
         if (!looked) { looked = true; phone = load(ctx) }
         phone?.let { return it }
-        if (build && !building) { building = true; Thread({ make(ctx.applicationContext, tones) }, "kk-babble-bank").apply { priority = Thread.MIN_PRIORITY }.start() }
+        if (build && !building) { building = true; Thread({ runCatching { make(ctx.applicationContext, tones) } }, "kk-babble-bank").apply { priority = Thread.MIN_PRIORITY }.start() }
         val all = keys(tones, ctx)
         for (k in need) if (k in all) made.getOrPut(k) { Babble.Bank.Sound(Babble.madeUnit(k, RATE), Babble.MADE_HZ) }
         return Babble.Bank(RATE, need.mapNotNull { k -> made[k]?.let { k to it } }.toMap())

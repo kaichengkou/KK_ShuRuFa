@@ -202,7 +202,7 @@ class Prefs(context: Context) {
     /** Whether 小K sits on the space key too. */
     val kayOnSpace get() = b(KAY_SPACE, true)
     /** IP 属地 in the 小K panel's header. */
-    val kayShowIp get() = b(KAY_SHOW_IP, true)
+    val kayShowIp get() = b(KAY_SHOW_IP, false)
     /** 改写: the way last used. */
     val kayRewrite get() = s(KAY_REWRITE, "polish")
     /** 思考深度: "off" (the default: as little as each model allows), "low", "medium", "high". */
@@ -293,6 +293,7 @@ class Prefs(context: Context) {
 
     // Clipboard
     val clipKeep get() = i(CLIP_KEEP, 40)
+    val clipPlain get() = b(CLIP_PLAIN, false)
     val clipSuggest get() = b(CLIP_SUGGEST, true)
     val clipPrivateCodes get() = b(CLIP_PRIVATE_CODES, true)
     val clipMaxChars get() = i(CLIP_MAX_CHARS, 80)
@@ -530,6 +531,7 @@ class Prefs(context: Context) {
         const val DICT_FEEDS = "dict_feeds"
         const val TYPING_STATS = "typing_stats"
         const val CLIP_KEEP = "clip_keep"
+        const val CLIP_PLAIN = "clip_plain"
         const val CLIP_SUGGEST = "clip_suggest"
         const val CLIP_PRIVATE_CODES = "clip_private_codes"
         const val CLIP_MAX_CHARS = "clip_max_chars"

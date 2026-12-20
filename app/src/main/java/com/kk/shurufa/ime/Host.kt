@@ -31,6 +31,8 @@ interface Host {
     val kbTheme: KbTheme
     val haptics: Haptics
     val editor: Editor
+    val privateInput: Boolean get() = prefs.incognito || editor.secret
+    val voiceLocalOnly: Boolean get() = privateInput
     val overlay: PopupOverlay
     val panel: Panel
     /** The query typed while a [Sink] is open. */

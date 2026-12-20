@@ -32,18 +32,11 @@ class AiFeature(private val host: Host, private val kay: Kay) {
     @Volatile private var chatRun = 0
     private var rewriteBusy = false
     /** 小K reading its answers out or saying them as 咿呀 (设置 › 小K的声音), only when asked (the speaker key). */
-    private val reader by lazy { KayVoice(host.context).also { hook(it) } }
-    private val babbler by lazy { KayBabble(host.context, prefs).also { hook(it) } }
-    private val voice: KaySpeaker get() = if (prefs.kaySound == "read") reader else babbler
-    private val made = LinkedHashSet<KaySpeaker>()
-    private fun hook(v: KaySpeaker) {
-        made += v
-        v.onChange = {
-            v.failure?.let { v.failure = null; host.notice(it); setVoice(false) }
-            if (::home.isInitialized) home.invalidate()
-        }
+    private val playback = KayPlayback(host.context, prefs).apply {
+        notice = { host.notice(it) }
+        changed = { if (::home.isInitialized) home.invalidate() }
+        failed = { setVoice(false) }
     }
-    private val voiceMade get() = made.isNotEmpty()
     /**
      * 朗读 on 小K's page: on, what it says in its bubble is said out loud. Off each time the page
      * opens, so it never starts talking out of the blue.
@@ -58,8 +51,11 @@ class AiFeature(private val host: Host, private val kay: Kay) {
             theme = host.kbTheme
             onFeedback = { host.haptics.play(HapticEvent.FUNCTION) }
             onPoke = { host.haptics.play(HapticEvent.OPTION) }
-            onVoice = { setVoice(!voiceOn); if (voiceOn) home.voiceTurnedOn() }
-            speak = { words -> if (voiceOn) { made.forEach { if (it !== voice) it.stop() }; voice.speak(words) } }
+            onVoice = {
+                setVoice(!this@AiFeature.voiceOn)
+                if (this@AiFeature.voiceOn) voiceTurnedOn()
+            }
+            speak = { words -> if (this@AiFeature.voiceOn) playback.speak(words) }
             voiceAt = { words -> voiceIn(words) }
             onChoose = { id ->
                 when (id) {
@@ -126,8 +122,10 @@ class AiFeature(private val host: Host, private val kay: Kay) {
         home.aiReady = target() != null
         home.talks = kay.talk.size
         home.provider = target()?.let { Llm.targetName(prefs, it) }.orEmpty()
-        home.extraLines = kay.chatter()
-        kay.prefetchChatter { home.extraLines = kay.chatter() }
+        home.extraLines = if (host.privateInput) emptyList() else kay.chatter()
+        if (!host.privateInput && !prefs.powerSave()) kay.prefetchChatter {
+            if (!host.privateInput && host.panel == Panel.AI) home.extraLines = kay.chatter()
+        }
         showPlace(force = false)
         crossfade(panel, home, animate)
         if (animate) home.entered()
@@ -158,14 +156,16 @@ class AiFeature(private val host: Host, private val kay: Kay) {
 
     /** IP 属地: looked up when the page opens (at most every few minutes), or on a tap. */
     private fun showPlace(force: Boolean) {
-        if (!prefs.kayShowIp) { panel.place = null; home.place = null; return }
+        if (!prefs.kayShowIp || host.privateInput) { panel.place = null; home.place = null; return }
         fun put() {
             val l = com.kk.shurufa.online.IpPlace.label(); val ok = com.kk.shurufa.online.IpPlace.geminiOk()
             panel.place = l; panel.placeOk = ok; home.place = l; home.placeOk = ok
             panel.invalidate(); home.invalidate()
         }
         put()
-        com.kk.shurufa.online.IpPlace.refresh(force) { put() }
+        com.kk.shurufa.online.IpPlace.refresh(force) {
+            if (prefs.kayShowIp && !host.privateInput && host.panel == Panel.AI) put()
+        }
     }
 
     /** The service and model 小K uses ("id|model"), or null when none is set up. */
@@ -311,15 +311,14 @@ class AiFeature(private val host: Host, private val kay: Kay) {
 
     /** Where the voice is in [text] (what the bubble says), or null when it is not saying it. */
     private fun voiceIn(text: String): KayHome.Voice? {
-        if (!voiceMade || voice.text != text) return null
-        val n = voice.now() ?: return null
+        val n = playback.now(text) ?: return null
         return KayHome.Voice(n.upto, n.preparing, n.nextMs, n.voiced)
     }
 
     /** Quiet: the keyboard goes away, the conversation changes or is cleared. */
-    fun hush() = made.forEach { it.stop() }
+    fun hush() = playback.stop()
 
-    fun destroy() = made.forEach { it.destroy() }
+    fun destroy() = playback.destroy()
 
     fun cancelRewrite() {
         rewriteRun++

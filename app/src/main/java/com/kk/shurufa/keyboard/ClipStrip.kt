@@ -2,6 +2,8 @@ package com.kk.shurufa.keyboard
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
@@ -13,6 +15,7 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
+import android.util.LruCache
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.ViewConfiguration
@@ -50,12 +53,40 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
     var title = "最近"
     /** 清空 in the title line: the first tap asks (再点一次清空), a second within a few seconds clears. */
     var onClear: (() -> Unit)? = null
+    var clearLabel = "清空最近"
+        set(value) {
+            if (value == field) return
+            field = value
+            resetClear()
+            invalidate()
+            readerChanged()
+        }
+    var onUndo: (() -> Unit)? = null
+    private var undoCount = 0
+    fun setUndoCount(value: Int) {
+        if (value == undoCount) return
+        undoCount = value
+        resetClear()
+        invalidate()
+        readerChanged()
+    }
+
+    /** Look up pictures only for the cards actually on screen. */
+    var imageFor: ((String) -> Bitmap?)? = null
+    private val shaders = LruCache<Bitmap, BitmapShader>(6)
+    fun releaseImages() { shaders.evictAll(); invalidate() }
+
     private var clearAsked = 0L
     private val clearRect = RectF()
     private var clearDown = false
     private val clearAskMs = 2500L
     /** 清空 was tapped once a moment ago, and a second tap now clears (never before the first). */
     private val asking get() = clearAsked > 0L && android.os.SystemClock.uptimeMillis() - clearAsked < clearAskMs
+    private val actionLabel get() = when {
+        undoCount > 0 -> "已删 $undoCount 条 · 撤销"
+        asking -> "再点一次清空"
+        else -> clearLabel
+    }
     var emptyText = ""
     var overlay: PopupOverlay? = null
     var onTap: ((Int) -> Unit)? = null
@@ -83,11 +114,10 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
             if (menuFor >= 0) overlay?.hideOptions()
             menuFor = -1
             overlay?.dismissMenu(this)
-            clearAsked = 0L
-            handler.removeCallbacks(expireClear)
+            resetClear()
         }
         cards = list
-        layouts.clear(); shaders.clear()
+        layouts.clear(); shaders.evictAll()
         measureCards()
         if (!keepPosition) { scrollPos = 0f; scroller.forceFinished(true) }
         scrollPos = scrollPos.coerceIn(0f, maxScroll)
@@ -96,7 +126,7 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
         readerChanged()
     }
 
-    private val titleH get() = dp(20f)
+    private val titleH get() = dp(26f)
     private val pad get() = dp(10f)
     private val gap get() = dp(8f)
     /** The widest a card gets: room for a dozen characters a line, two and a half cards on screen. */
@@ -111,7 +141,8 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     override fun onThemeChanged() { layouts.clear(); fadeL = null; fadeR = null }
 
-    private fun shown(t: String) = t.replace(Regex("\\s+"), " ").trim().let { if (it.length > prefs.clipMaxChars) it.take(prefs.clipMaxChars) + "…" else it }
+    private val spaces = Regex("\\s+")
+    private fun shown(t: String) = t.clipPrefix(prefs.clipMaxChars).replace(spaces, " ").trim()
 
     private fun measureCards() {
         lefts = FloatArray(cards.size); widths = FloatArray(cards.size)
@@ -157,10 +188,12 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val a = appear.value
         if (appear.running) postInvalidateOnAnimation()
         tp.textAlign = Paint.Align.LEFT; tp.textSize = sp(Ui.SMALL); tp.color = theme.hint; tp.typeface = Ui.medium
-        c.drawText(if (cards.isEmpty()) title else "$title ${cards.size}", pad + dp(2f), dp(15f), tp)
+        drawText(c, if (cards.isEmpty()) title else "$title ${cards.size}", pad + dp(2f), titleH / 2, tp)
         tp.typeface = Ui.regular
         if (cards.isEmpty()) {
+            drawClear(c, 1f)
             tp.textAlign = Paint.Align.CENTER; tp.textSize = sp(Ui.BODY)
+            tp.color = theme.hint
             drawText(c, emptyText, width / 2f, (titleH + height) / 2f, tp)
             return
         }
@@ -180,14 +213,15 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     private fun drawClear(c: Canvas, a: Float) {
-        if (onClear == null) { clearRect.setEmpty(); return }
-        val label = if (asking) "再点一次清空" else "清空"
-        tp.textAlign = Paint.Align.RIGHT; tp.textSize = sp(Ui.SMALL); tp.typeface = if (asking) Ui.medium else Ui.regular
-        tp.color = Colors.fade(if (asking) theme.accent else theme.hint, a * (if (clearDown) 0.5f else 1f))
+        if (undoCount == 0 && (onClear == null || cards.isEmpty())) { clearRect.setEmpty(); return }
+        val label = actionLabel
+        val active = asking || undoCount > 0
+        tp.textAlign = Paint.Align.RIGHT; tp.textSize = sp(Ui.SMALL); tp.typeface = if (active) Ui.medium else Ui.regular
+        tp.color = Colors.fade(if (active) theme.accent else theme.hint, a * (if (clearDown) 0.5f else 1f))
         val right = width - pad - dp(2f)
-        c.drawText(label, right, dp(15f), tp)
+        drawText(c, label, right, titleH / 2, tp)
         val w = tp.measureText(label)
-        clearRect.set(right - w - dp(10f), 0f, right + dp(6f), titleH + dp(2f))
+        clearRect.set(right - w - dp(10f), 0f, width.toFloat(), titleH)
         tp.textAlign = Paint.Align.LEFT; tp.typeface = Ui.regular
         if (asking) invalidateIn(clearAskMs - (android.os.SystemClock.uptimeMillis() - clearAsked) + 20)
     }
@@ -201,7 +235,8 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
         if (m <= 0f) return
         val trackW = dp(40f); val h = dp(2.5f)
         val right = (if (clearRect.isEmpty) width - pad - dp(2f) else clearRect.left - dp(4f)); val left = right - trackW
-        val cy = dp(15f) - sp(Ui.SMALL) * 0.33f
+        if (left < pad + tp.measureText("$title ${cards.size}") + dp(10f)) return
+        val cy = titleH / 2
         val total = m + width
         val thumbW = (trackW * width / total).coerceAtLeast(dp(8f))
         val x = left + (trackW - thumbW) * (scrollPos / m).coerceIn(0f, 1f)
@@ -223,7 +258,6 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     private val imgMatrix = android.graphics.Matrix()
-    private val shaders = HashMap<android.graphics.Bitmap, android.graphics.BitmapShader>()
 
     private fun drawCard(c: Canvas, i: Int, r: RectF, a: Float) {
         val card = cards[i]
@@ -243,9 +277,7 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val lay = layouts.getOrPut(i) {
             body.textSize = sp(Ui.BODY)
             body.color = theme.ink
-            val text = card.text.replace(Regex("\\s+"), " ").trim().let { t ->
-                if (t.length > prefs.clipMaxChars) t.take(prefs.clipMaxChars) + "…" else t
-            }
+            val text = shown(card.text)
             val lineH = body.fontSpacing * 1.08f
             val lines = ((r.bottom - inner - top) / lineH).toInt().coerceAtLeast(1)
             StaticLayout.Builder.obtain(text, 0, text.length, body, w)
@@ -261,7 +293,7 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     /** A picture card: the thumbnail filling it (cropped to its shape), dimmed while pressed. */
     private fun drawImage(c: Canvas, card: Card, r: RectF, rad: Float, a: Float) {
-        val b = card.image
+        val b = card.image ?: imageFor?.invoke(card.key)
         if (b == null) {
             tp.textAlign = Paint.Align.CENTER; tp.textSize = sp(Ui.CAPTION); tp.color = theme.hint; tp.alpha = (255 * a).toInt()
             drawText(c, "图片", r.centerX(), r.centerY(), tp)
@@ -270,7 +302,7 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val scale = max(r.width() / b.width, r.height() / b.height)
         imgMatrix.setScale(scale, scale)
         imgMatrix.postTranslate(r.centerX() - b.width * scale / 2, r.centerY() - b.height * scale / 2)
-        val shader = shaders.getOrPut(b) { android.graphics.BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP) }
+        val shader = shaders.get(b) ?: BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).also { shaders.put(b, it) }
         shader.setLocalMatrix(imgMatrix)
         bg.shader = shader; bg.alpha = (255 * a * if (cards.indexOf(card) == pressed) 0.8f else 1f).toInt()
         c.drawRoundRect(r, rad, rad, bg)
@@ -303,11 +335,30 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
         readerChanged()
     }
 
+    private fun resetClear() {
+        clearDown = false
+        clearAsked = 0L
+        clearRect.setEmpty()
+        handler.removeCallbacks(expireClear)
+    }
+
+    private fun moved(e: MotionEvent) = abs(e.x - downX) > slop || abs(e.y - downY) > slop
+
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
+        close()
+    }
+
+    fun close() {
         handler.removeCallbacks(longRunnable)
-        handler.removeCallbacks(expireClear)
-        clearAsked = 0L
+        scroller.forceFinished(true)
+        if (menuFor >= 0) overlay?.hideOptions()
+        overlay?.dismissMenu(this)
+        dragging = false; vDrag = false
+        resetClear()
+        vt?.recycle(); vt = null
+        pressed = -1; menuFor = -1
+        shaders.evictAll()
     }
 
     private fun hit(x: Float, y: Float): Int {
@@ -340,7 +391,9 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
     /** 清空 was tapped: the first tap asks, a second soon after clears. */
     private fun clearTapped() {
         handler.removeCallbacks(expireClear)
-        if (asking) {
+        if (undoCount > 0) {
+            onUndo?.invoke()
+        } else if (asking) {
             clearAsked = 0L
             onClear?.invoke()
         } else {
@@ -357,13 +410,13 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
         readable {
             val out = ArrayList<Readable>()
             if (!clearRect.isEmpty) {
-                out += Readable(if (asking) "再点一次清空" else "清空$title", RectF(clearRect)) { clearTapped() }
+                out += Readable(actionLabel, RectF(clearRect)) { clearTapped() }
             }
             for (i in cards.indices) {
                 val r = RectF(rectOf(i))
                 if (r.right <= 0f || r.left >= width) continue
                 val c = cards[i]
-                val what = if (c.isImage) "图片" else listOf(c.tag, c.text.take(120)).filter { it.isNotEmpty() }.joinToString("，")
+                val what = if (c.isImage) "图片" else listOf(c.tag, c.text.clipPrefix(120)).filter { it.isNotEmpty() }.joinToString("，")
                 out += Readable(if (c.starred) "$what，已收藏" else what, r) { onTap?.invoke(i) }
             }
             out
@@ -373,29 +426,39 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (clearDown) {
-            if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) {
+            if (moved(e) || e.actionMasked == MotionEvent.ACTION_CANCEL || e.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+                resetClear()
+                invalidate()
+                readerChanged()
+            } else if (e.actionMasked == MotionEvent.ACTION_UP) {
                 clearDown = false
-                if (e.actionMasked == MotionEvent.ACTION_UP && clearRect.contains(e.x, e.y)) clearTapped()
+                if (clearRect.contains(e.x, e.y)) clearTapped()
                 invalidate()
             }
             return true
         }
-        if (vt == null) vt = VelocityTracker.obtain()
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+            downX = e.x; downY = e.y
+            parent?.requestDisallowInterceptTouchEvent(true)
+            if (clearRect.contains(e.x, e.y)) {
+                clearDown = true; invalidate()
+                return true
+            }
+            if (clearAsked != 0L) { resetClear(); readerChanged() }
+            vt?.recycle()
+            vt = VelocityTracker.obtain()
+        } else if (vt == null) return true
         vt?.addMovement(e)
         when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> if (cards.isNotEmpty() && clearRect.contains(e.x, e.y)) {
-                // the 清空 words: a button of their own, nothing scrolls or pastes
-                clearDown = true; invalidate()
-                parent?.requestDisallowInterceptTouchEvent(true)
-                return true
-            } else {
+            MotionEvent.ACTION_DOWN -> {
+                val stopping = !scroller.isFinished
                 scroller.forceFinished(true)
-                downX = e.x; downY = e.y; lastX = e.x; dragging = false; menuFor = -1; vDrag = false
+                scrollPos = scrollPos.coerceIn(0f, maxScroll)
+                lastX = e.x; dragging = false; menuFor = -1; vDrag = false
                 downAt = android.os.SystemClock.uptimeMillis()
-                pressed = hit(e.x, e.y)
+                pressed = if (stopping) -1 else hit(e.x, e.y)
                 tickIndex = nearest(scrollPos)
                 if (pressed >= 0) { onFeedback?.invoke(Feel.PRESS); handler.postDelayed(longRunnable, LongPress.delay(420)) }
-                parent?.requestDisallowInterceptTouchEvent(true)
                 invalidate()
             }
             MotionEvent.ACTION_MOVE -> {
@@ -410,7 +473,8 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
                     onVerticalDrag?.invoke(0, e.rawY - (e.y - downY), 0f); onVerticalDrag?.invoke(1, e.rawY, 0f)
                     return true
                 }
-                if (!dragging && abs(e.x - downX) > slop) { dragging = true; pressed = -1; handler.removeCallbacks(longRunnable) }
+                if (pressed >= 0 && moved(e)) { pressed = -1; handler.removeCallbacks(longRunnable); invalidate() }
+                if (!dragging && abs(e.x - downX) > slop) dragging = true
                 if (dragging) {
                     var p = scrollPos - (e.x - lastX)
                     // rubber band at both ends
@@ -449,13 +513,14 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
                         postInvalidateOnAnimation()
                     }
                     // only a clean tap pastes: no slide, not held for long
-                    pressed >= 0 && (prefs.holdCancelMs <= 0 || held < prefs.holdCancelMs) -> onTap?.invoke(pressed)
+                    pressed >= 0 && !moved(e) && hit(e.x, e.y) == pressed &&
+                        (prefs.holdCancelMs <= 0 || held < prefs.holdCancelMs) -> onTap?.invoke(pressed)
                 }
                 pressed = -1
                 vt?.recycle(); vt = null
                 invalidate()
             }
-            MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> {
                 handler.removeCallbacks(longRunnable)
                 if (vDrag) { onVerticalDrag?.invoke(2, e.rawY, 0f); vDrag = false }
                 if (menuFor >= 0) { overlay?.hideOptions(); menuFor = -1 }

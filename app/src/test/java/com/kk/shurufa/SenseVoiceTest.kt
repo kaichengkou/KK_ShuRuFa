@@ -29,6 +29,21 @@ class SenseVoiceTest {
         }
     }
 
+    @Test fun recognizesChineseFromAMappedSlice() {
+        val dir = System.getenv("KK_SENSEVOICE_DIR")?.let { File(it) }
+        assumeTrue("KK_SENSEVOICE_DIR not set", dir != null && File(dir, "model.int8.onnx").isFile)
+        val mapped = File(dir!!, "model.int8.onnx").inputStream().use {
+            it.channel.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, 0, it.channel.size())
+        }
+        SenseVoice(mapped, File(dir, "tokens.txt").inputStream(), 4).use { sv ->
+            val sample = wav(File(res, "zh.wav"))
+            val t = System.nanoTime()
+            val result = sv.recognize(sample, lang = "zh")
+            println("mapped SenseVoice ${sample.size / 16} ms audio, inference ${(System.nanoTime() - t) / 1_000_000} ms")
+            assertEquals("开饭时间早上9点至下午5点。", result)
+        }
+    }
+
     @Test fun vadFindsSpeech() {
         val model = File("src/main/assets/data/silero_vad_v5.onnx").readBytes()
         val a = FloatArray(8000) + wav(File(res, "zh.wav")) + FloatArray(16000)

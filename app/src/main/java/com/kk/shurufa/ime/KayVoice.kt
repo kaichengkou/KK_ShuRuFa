@@ -72,7 +72,7 @@ class KayVoice(context: Context) : KaySpeaker {
     private var livePieces: List<IntRange> = emptyList()
 
     private val audio = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT)
+    private val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
     private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
         .setAudioAttributes(attrs)
@@ -91,7 +91,8 @@ class KayVoice(context: Context) : KaySpeaker {
         withTts { t ->
             if (my != gen) return@withTts
             if (t == null) return@withTts end(my, "手机里没有可用的语音引擎（系统设置 → 文字转语音）")
-            audio.requestAudioFocus(focus)
+            runCatching { audio.requestAudioFocus(focus) }
+            runCatching { t.setAudioAttributes(attrs) }
             start(my, t, say)
         }
     }
@@ -99,15 +100,16 @@ class KayVoice(context: Context) : KaySpeaker {
     /** Quiet, now. */
     override fun stop() {
         gen++
+        waiting.clear()
         val was = text != null
         text = null
         synth?.interrupt(); synth = null
         player?.interrupt(); player = null
         synchronized(lock) { track?.let { runCatching { it.pause(); it.flush(); it.stop() } } }
-        if (live) runCatching { tts?.stop() }
+        if (live || was) runCatching { tts?.stop() }
         live = false; liveSeg = -1
         segs.clear()
-        audio.abandonAudioFocusRequest(focus)
+        runCatching { audio.abandonAudioFocusRequest(focus) }
         if (was) onChange?.invoke()
     }
 
@@ -187,13 +189,16 @@ class KayVoice(context: Context) : KaySpeaker {
                         lastLang = lang
                     }
                     val id = "kay$my:$i"
-                    val f = File(dir, "$i.wav")
+                    val f = File.createTempFile("kay-", ".wav", dir)
                     val latch = CountDownLatch(1).also { done[id] = it }
-                    val ok = t.synthesizeToFile(words, Bundle(), f, id) == TextToSpeech.SUCCESS &&
-                        latch.await(20, TimeUnit.SECONDS) && id !in failed
-                    done.remove(id); failed.remove(id)
-                    val wav = if (ok) runCatching { SpeechText.readWav(f.readBytes()) }.getOrNull() else null
-                    f.delete()
+                    val wav = try {
+                        val ok = t.synthesizeToFile(words, Bundle(), f, id) == TextToSpeech.SUCCESS &&
+                            latch.await(8, TimeUnit.SECONDS) && id !in failed
+                        if (ok) runCatching { SpeechText.readWav(f.readBytes()) }.getOrNull() else null
+                    } finally {
+                        done.remove(id); failed.remove(id)
+                        f.delete()
+                    }
                     if (wav == null) {
                         // this engine will not write sound out: let it say the rest itself
                         if (i == 0) return@Thread post(my) { speakLive(my, t, say, pieces) }
@@ -233,7 +238,7 @@ class KayVoice(context: Context) : KaySpeaker {
                 var o = 0
                 while (o < pcm.size && my == gen && tr != null) {
                     val n = tr.write(pcm, o, minOf(rate / 10, pcm.size - o))
-                    if (n <= 0) break
+                    check(n > 0) { "音轨写入失败" }
                     o += n
                 }
                 written += pcm.size
@@ -281,7 +286,10 @@ class KayVoice(context: Context) : KaySpeaker {
             val words = SpeechText.said(say, p)
             val lang = SpeechText.language(words)
             if (lang != lastLang) { voiceFor(t, lang); lastLang = lang }
-            t.speak(words.ifBlank { " " }, TextToSpeech.QUEUE_ADD, Bundle(), "live$my:$i")
+            if (t.speak(words.ifBlank { " " }, TextToSpeech.QUEUE_ADD, Bundle(), "live$my:$i") == TextToSpeech.ERROR) {
+                end(my, "系统朗读不可用")
+                return
+            }
         }
         onChange?.invoke()
     }
@@ -292,6 +300,7 @@ class KayVoice(context: Context) : KaySpeaker {
         val i = id.substringAfter(':').toIntOrNull() ?: return
         main.post {
             if (my != gen || !live) return@post
+            if (!started && failed.remove(id)) { end(my, "系统朗读出错"); return@post }
             if (started) { liveSeg = i; liveAt = SystemClock.uptimeMillis(); onChange?.invoke() }
             else if (i == livePieces.size - 1) end(my, null)
             else if (liveSeg == i) { liveSeg = i + 1; liveAt = SystemClock.uptimeMillis(); onChange?.invoke() }
@@ -304,10 +313,11 @@ class KayVoice(context: Context) : KaySpeaker {
         if (my != gen) return
         failure = why
         gen++
+        if (live && why != null) runCatching { tts?.stop() }
         synth?.interrupt(); synth = null
         player?.interrupt(); player = null
         text = null; live = false; segs.clear()
-        audio.abandonAudioFocusRequest(focus)
+        runCatching { audio.abandonAudioFocusRequest(focus) }
         onChange?.invoke()
     }
 

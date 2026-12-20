@@ -189,13 +189,14 @@ private fun EmojiGroup(prefs: Prefs) {
 @Composable
 internal fun ClipboardPage(prefs: Prefs) {
     Group {
+        Toggle(prefs, Prefs.CLIP_PLAIN, "复制和粘贴只用纯文本", "也能在文字编辑面板切换。关闭后，支持富文本的应用可保留常见字形、颜色和链接。剪贴板历史只保存文字和图片。", false)
         Toggle(prefs, Prefs.CLIP_SUGGEST, "复制后在候选栏提示粘贴", "复制后 5 秒内显示，最多出现两次", true)
         Toggle(prefs, Prefs.CLIP_PRIVATE_CODES, "验证码不进历史", "只在候选栏短暂提示。也适用于单独复制的 4 至 8 位数字，不影响已有记录", true)
         IntSlider(prefs, Prefs.CLIP_KEEP, "保留的条数", 40, 10..200, "条", "收藏的条目不算在内")
     }
     Group("面板") {
         IntSlider(prefs, Prefs.CLIP_COLUMNS, "收藏的列数", 2, 2..4, "列", "列越多，一屏看到的越多，每条显示得越短")
-        IntSlider(prefs, Prefs.CLIP_MAX_CHARS, "每条最多显示", 80, 20..300, "字", "更长的内容截断显示，粘贴时仍是完整的")
+        IntSlider(prefs, Prefs.CLIP_MAX_CHARS, "每条最多显示", 80, 20..300, "字", "只调整预览。单条历史最多保存 2 万个 UTF-16 单元，超长原文请用系统粘贴。")
         FloatSlider(prefs, Prefs.CLIP_FRICTION, "滑动阻尼", 0.8f, 0.4f..2.5f, "×", "越大越“沉”，甩一下滑过的条数越少")
         Note("最近：横向滑动，停下时总有一条对齐左边。收藏：竖向滑动。点按粘贴，其余操作在长按菜单里。拖动工具栏或顶部横条可以拉高面板。")
     }

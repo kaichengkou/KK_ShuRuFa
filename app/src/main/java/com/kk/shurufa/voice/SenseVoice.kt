@@ -4,6 +4,7 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import java.io.File
+import java.nio.ByteBuffer
 import java.nio.FloatBuffer
 import java.nio.IntBuffer
 
@@ -12,15 +13,25 @@ import java.nio.IntBuffer
  * punctuation and number formatting built in. One pass over a few seconds of audio takes tens
  * of milliseconds, which is what makes the live partial results possible.
  */
-class SenseVoice(modelFile: File, tokensFile: File, threads: Int) : AutoCloseable {
+class SenseVoice private constructor(private val tokens: List<String>, threads: Int,
+    open: (OrtEnvironment, OrtSession.SessionOptions) -> OrtSession) : AutoCloseable {
+    constructor(modelFile: File, tokensFile: File, threads: Int) :
+        this(tokensFile.readLines().map { it.substringBeforeLast(' ') }, threads,
+            { env, options -> env.createSession(modelFile.absolutePath, options) })
+
+    /** A direct read-only mapping of an uncompressed APK entry, no model-sized byte array. */
+    internal constructor(model: ByteBuffer, tokens: java.io.InputStream, threads: Int) :
+        this(tokens.bufferedReader().useLines { lines -> lines.map { it.substringBeforeLast(' ') }.toList() },
+            threads, { env, options -> env.createSession(model, options) })
+
     private val env = OrtEnvironment.getEnvironment()
-    private val session: OrtSession = env.createSession(modelFile.absolutePath, OrtSession.SessionOptions().apply {
-        setIntraOpNumThreads(threads)
-        setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-    })
+    private val session = OrtSession.SessionOptions().use {
+        it.setIntraOpNumThreads(threads)
+        it.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+        open(env, it)
+    }
     private val meta = session.metadata.customMetadata
     private val fbank = Fbank(floats("neg_mean"), floats("inv_stddev"))
-    private val tokens: List<String> = tokensFile.readLines().map { it.substringBeforeLast(' ') }
 
     private fun floats(k: String) = meta[k]!!.split(',').map { it.trim().toFloat() }.toFloatArray()
     private fun id(k: String, def: Int) = meta[k]?.toIntOrNull() ?: def

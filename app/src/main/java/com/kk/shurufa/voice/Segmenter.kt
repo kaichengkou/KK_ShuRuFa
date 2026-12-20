@@ -3,9 +3,9 @@ package com.kk.shurufa.voice
 /**
  * Turns a live 16 kHz stream into utterances. A pause for thinking does not end anything: the
  * utterance keeps growing across pauses and is recognized again as a whole, so the model, seeing
- * the full context, decides where commas and full stops go. Only a long pause ([commitPauseMs])
- * or the end of the stream finishes it ([Event.Final]). Silences inside an utterance are shortened
- * to [keepGapMs] before recognition, so thinking time costs no extra work.
+ * the full context, decides where commas and full stops go. A long pause ([commitPauseMs])
+ * finishes it ([Event.Final]). As the model's length limit approaches, prefer a short natural
+ * break to cutting off a word. When shortening a pause, keep audio from both ends of the gap.
  *
  * Fed 512-sample chunks; time is counted in samples, so results do not depend on the clock.
  */
@@ -20,17 +20,26 @@ class Segmenter(
 ) {
     sealed class Event {
         class Partial(val pcm: FloatArray) : Event()
-        class Final(val pcm: FloatArray, val pauseMs: Long) : Event()
+        class Final(val pcm: FloatArray, val pauseMs: Long) : Event() {
+            /** A confirmed short reply stopped by hand still gets a decoder-sized input. */
+            internal fun recognitionAudio(): FloatArray = if (pcm.size < 4000) pcm.copyOf(4000) else pcm
+        }
         object Stop : Event()
     }
 
     private val chunkMs = SileroVad.CHUNK / 16L
     /** A pause this long refreshes the text (the model may now place a comma). */
-    private val pauseChunks = (pauseMs / chunkMs).toInt().coerceAtLeast(6)
-    private val commitChunks = (commitPauseMs / chunkMs).toInt().coerceAtLeast(pauseChunks + 1)
-    private val keepGapChunks = (keepGapMs / chunkMs).toInt()
-    private val preRollChunks = 10
-    private val pre = ArrayDeque<FloatArray>()
+    private fun chunks(ms: Int) = ((ms + chunkMs - 1) / chunkMs).toInt()
+    private val pauseChunks = chunks(pauseMs).coerceAtLeast(6)
+    private val commitChunks = chunks(commitPauseMs).coerceAtLeast(pauseChunks + 1)
+    private val gap = chunks(keepGapMs).coerceAtLeast(0)
+    private val leading = gap / 2
+    private val trailing = gap - leading
+    private val limit = maxUtteranceSec.coerceAtLeast(1) * 16000
+    private val nearLimit = limit - limit / 6
+    private val pre = Array(maxOf(10, trailing)) { FloatArray(SileroVad.CHUNK) }
+    private var next = 0
+    private var buffered = 0
     private val audio = FloatArrayBuilder()
     private var inUtterance = false
     private var voiced = 0
@@ -42,48 +51,86 @@ class Segmenter(
     private var utteranceStart = 0L
     private var heardAny = false
 
-    fun feed(chunk: FloatArray): List<Event> {
+    // AudioRecord reuses its array. Keep a rolling history without allocating a copy per frame.
+    private fun remember(chunk: FloatArray, count: Int) {
+        chunk.copyInto(pre[next])
+        next = (next + 1) % pre.size
+        buffered = (buffered + 1).coerceAtMost(count)
+    }
+
+    private fun appendHistory() {
+        while (buffered > 0) {
+            val c = pre[(next + pre.size - buffered) % pre.size]
+            audio.add(c, c.size)
+            buffered--
+        }
+    }
+
+    fun feed(chunk: FloatArray, allowPartial: Boolean = true): List<Event> {
+        require(chunk.size == SileroVad.CHUNK)
         now += chunkMs
         val p = vad(chunk)
-        val speech = p > 0.5f
         if (!inUtterance) {
-            pre.addLast(chunk.copyOf()); if (pre.size > preRollChunks) pre.removeFirst()
-            voiced = if (speech) voiced + 1 else 0
+            remember(chunk, 10)
+            voiced = if (p > 0.5f) voiced + 1 else 0
             if (voiced >= 2) {
                 inUtterance = true; silence = 0; sinceLast = 0; refreshedAtPause = false
                 utteranceStart = now - voiced * chunkMs
-                audio.clear()
-                for (c in pre) audio.add(c, c.size)
-                pre.clear()
-                return emptyList()
+                appendHistory()
             }
+            if (voiced > 0) return emptyList()
             val idle = now - (if (heardAny) lastSpeechEnd else 0L)
             // before anything was said, allow a few seconds more to start
-            return if (autoStopMs > 0 && idle > autoStopMs + (if (heardAny) 0 else 4000)) listOf(Event.Stop) else emptyList()
+            return if (autoStopMs > 0 && idle >= autoStopMs + (if (heardAny) 0 else 4000)) listOf(Event.Stop) else emptyList()
         }
         silence = if (p < 0.35f) silence + 1 else 0
-        // thinking time is not kept beyond a short gap
-        if (silence <= keepGapChunks) audio.add(chunk, chunk.size)
-        if (silence == 0) refreshedAtPause = false
-        val events = ArrayList<Event>(1)
-        when {
-            silence >= commitChunks || audio.size > maxUtteranceSec * 16000 -> events += finish()
-            silence >= pauseChunks && !refreshedAtPause -> { refreshedAtPause = true; sinceLast = 0; events += Event.Partial(audio.toArray()) }
-            // each refresh recognizes the whole utterance again: as it grows the refreshes come less
-            // often (when it has grown by a fifth), so a long sentence costs about as much as it is long
-            silence == 0 && ++sinceLast >= maxOf(partialEveryChunks, audio.size / SileroVad.CHUNK / 5) -> {
-                sinceLast = 0; events += Event.Partial(audio.toArray())
-            }
+        if (silence == 0) {
+            // The first consonant after a thinking pause often precedes the VAD trigger.
+            appendHistory()
+            refreshedAtPause = false
+            sinceLast++
         }
-        return events
+        if (silence <= leading) audio.add(chunk, chunk.size) else remember(chunk, trailing)
+        if (autoStopMs > 0 && silence * chunkMs >= autoStopMs) return listOf(finish(), Event.Stop)
+        if (silence >= commitChunks || (audio.size >= nearLimit && silence >= 5)) return listOf(finish())
+        if (silence == 0 && audio.size >= limit) return listOf(split())
+
+        // The entire utterance is copied for each preview. Skip even pause previews for final-only
+        // recognizers, and wait until the worker has finished its previous decode.
+        if (!allowPartial || partialEveryChunks == Int.MAX_VALUE) return emptyList()
+        val atPause = silence >= pauseChunks && !refreshedAtPause
+        if (atPause || (silence == 0 && sinceLast >= maxOf(partialEveryChunks, audio.size / SileroVad.CHUNK / 5))) {
+            refreshedAtPause = atPause
+            sinceLast = 0
+            return listOf(Event.Partial(audio.toArray()))
+        }
+        return emptyList()
     }
 
     /** The utterance still open when the stream ends, if any. */
-    fun flush(): Event.Final? = if (inUtterance) finish() else null
+    fun flush(): Event.Final? {
+        if (!inUtterance) return null
+        appendHistory()
+        return finish()
+    }
+
+    private fun pause() = if (heardAny) (utteranceStart - lastSpeechEnd).coerceAtLeast(0L) else 0L
+
+    /** Continuous speech: split at a quiet frame and keep the following samples already voiced.
+     * No duplicated overlap and no second onset threshold for the continuation. */
+    private fun split(): Event.Final {
+        val cut = audio.quietBoundary()
+        val e = Event.Final(audio.toArray(to = cut), pause())
+        audio.dropFront(cut)
+        heardAny = true
+        lastSpeechEnd = now - audio.size / 16L
+        utteranceStart = lastSpeechEnd
+        sinceLast = 0
+        return e
+    }
 
     private fun finish(): Event.Final {
-        val pause = if (heardAny) (utteranceStart - lastSpeechEnd).coerceAtLeast(0L) else 0L
-        val e = Event.Final(audio.toArray(), pause)
+        val e = Event.Final(audio.toArray(), pause())
         heardAny = true
         lastSpeechEnd = now - silence * chunkMs
         inUtterance = false; voiced = 0
