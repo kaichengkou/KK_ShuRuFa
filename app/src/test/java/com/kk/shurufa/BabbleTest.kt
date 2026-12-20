@@ -100,7 +100,7 @@ class BabbleTest {
     /** A line in the made-up voice as a WAV (build/screens/babble.wav), to listen to. */
     @Test fun aSample() {
         val p = Prefs(ctx)
-        val (_, pcm) = KayBabble(ctx, p).make("你好呀！我是小K，住在你的键盘里。今天想写点什么？", build = false)
+        val (_, pcm) = KayBabble(ctx, p).make("你好呀！我是小K，住在你的键盘里。今天想写点什么？")
         File("build/screens").mkdirs()
         val data = ByteBuffer.allocate(pcm.size * 2).order(ByteOrder.LITTLE_ENDIAN).also { b -> pcm.forEach { b.putShort(it) } }.array()
         val h = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)

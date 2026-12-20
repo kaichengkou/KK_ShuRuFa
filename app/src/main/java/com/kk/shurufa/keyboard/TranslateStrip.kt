@@ -230,8 +230,7 @@ class TranslateStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
             val engineL = drawEngine(c, moreX - dp(18f), cy, (cardR - cardL) * 0.30f)
             val sharkX = cardL + dp(23f)
             val pose = when {
-                busy -> Shark.Pose(Shark.Face.LOOKUP, extra = Shark.Extra.BUBBLES,
-                    phase = if (Motion.on(prefs)) ((Motion.now() / 530) % 4).toInt() else 0)
+                busy -> Shark.Pose(Shark.Face.LOOKUP)
                 chat.hasMessages -> Shark.Pose(Shark.Face.HAPPY)
                 else -> Shark.Pose()
             }

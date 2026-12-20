@@ -214,6 +214,44 @@ class KeyboardRenderTest {
         assertEquals(listOf(3), preeditTaps)
     }
 
+    @Test fun namedEmojiHoldsReleaseOnTheKeyAndCancelFarOutside() {
+        val data = com.kk.shurufa.ime.EmojiData(ctx).apply { load() }
+        assertEquals("嘿嘿", data.displayName("😀"))
+        val grid = com.kk.shurufa.keyboard.GridPanel(ctx, prefs).apply {
+            columns = 4
+            rowHeightDp = 44f
+            overlay = this@KeyboardRenderTest.overlay
+            holdCaption = { data.displayName("😀") }
+            longOptionRows = { listOf(listOf(Output.of("😀"))) }
+            setItems(listOf("😀", "😀", "😀", "😀"))
+            onItem = { events += "base" }
+            onLongOption = { _, o -> events += o.text }
+        }
+        root.removeAllViews()
+        val d = ctx.resources.displayMetrics.density
+        root.addView(grid, FrameLayout.LayoutParams(-1, (100 * d).toInt()).apply { topMargin = (90 * d).toInt() })
+        root.addView(overlay, FrameLayout.LayoutParams(-1, -1))
+        layoutRoot()
+        fun event(action: Int, x: Float) {
+            val t = SystemClock.uptimeMillis()
+            val e = MotionEvent.obtain(t, t, action, x * d, 22f * d, 0)
+            try { grid.dispatchTouchEvent(e) } finally { e.recycle() }
+        }
+        event(MotionEvent.ACTION_DOWN, 50f)
+        idle(650)
+        shot("emoji_named_hold")
+        event(MotionEvent.ACTION_MOVE, 350f)
+        event(MotionEvent.ACTION_UP, 350f)
+        assertTrue(events.isEmpty() && !overlay.sticky)
+        event(MotionEvent.ACTION_DOWN, 50f)
+        idle(650)
+        event(MotionEvent.ACTION_UP, 50f)
+        assertEquals(listOf("base"), events)
+        event(MotionEvent.ACTION_DOWN, 50f)
+        event(MotionEvent.ACTION_UP, 350f)
+        assertEquals(listOf("base"), events)
+    }
+
     @Test fun functionMenuWaitsForAnExplicitChoice() {
         kb.setRows(LayoutRepo(ctx).keyboard("zh").rows)
         layoutRoot()
@@ -221,6 +259,7 @@ class KeyboardRenderTest {
         fun openMenu() {
             touch(MotionEvent.ACTION_DOWN, x, y)
             idle(600)
+            assertTrue("menu opens before lift", overlay.sticky)
             touch(MotionEvent.ACTION_UP, x, y)
             assertTrue(overlay.sticky)
             assertTrue(events.isEmpty())

@@ -46,6 +46,15 @@ class ClipboardFeature(private val host: Host) {
     private var appearances = 0
     private var visible = false
     private val handler = Handler(Looper.getMainLooper())
+    private var waitingForReturn = false
+    private var visibleUntil = 0L
+    private val endVisit = Runnable {
+        if (visible) {
+            hidePreview()
+            waitingForReturn = true
+            host.syncBar()
+        }
+    }
     private val expire = Runnable { dismissChip(); host.syncBar() }
 
     private val manager get() = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -125,10 +134,10 @@ class ClipboardFeature(private val host: Host) {
             if (clips.add(text)) pruneImages()
             if (built && host.panel == Panel.CLIPBOARD) refresh()
         }
-        val left = copiedAt + PREVIEW_MS - SystemClock.elapsedRealtime()
+        val left = copiedAt + COPY_TTL_MS - SystemClock.elapsedRealtime()
         if (prefs.clipSuggest && copy == currentCopy && left > 0) {
             val paste = if (match?.kind == ClipKind.CODE) match.value else text
-            pending = Preview(paste, match?.kind?.title.orEmpty(), match?.kind == ClipKind.IMAGE, copiedAt + PREVIEW_MS, currentCopy,
+            pending = Preview(paste, match?.kind?.title.orEmpty(), match?.kind == ClipKind.IMAGE, copiedAt + COPY_TTL_MS, currentCopy,
                 if (paste == text) currentStyle else null)
             appearances = 0
             visible = false
@@ -151,14 +160,19 @@ class ClipboardFeature(private val host: Host) {
 
     /** A repaint does not spend an appearance; leaving and coming back to the chip does. */
     fun hasPreview(): Boolean = !host.privateInput && prefs.clipSuggest && pending?.let {
-        SystemClock.elapsedRealtime() < it.expiresAt && (visible || appearances < MAX_APPEARANCES)
+        val now = SystemClock.elapsedRealtime()
+        !waitingForReturn && now < it.expiresAt && (if (visible) now < visibleUntil else appearances < MAX_APPEARANCES)
     } == true
 
-    fun hidePreview() { visible = false }
+    fun hidePreview() {
+        handler.removeCallbacks(endVisit)
+        visible = false
+        waitingForReturn = false
+    }
 
     fun dismissChip() {
         pending = null
-        visible = false
+        hidePreview()
         handler.removeCallbacks(expire)
     }
 
@@ -169,7 +183,12 @@ class ClipboardFeature(private val host: Host) {
     fun chip(): Chip? {
         if (!hasPreview()) return null
         val preview = pending ?: return null
-        if (!visible) { appearances++; visible = true }
+        if (!visible) {
+            appearances++
+            visible = true
+            visibleUntil = minOf(preview.expiresAt, SystemClock.elapsedRealtime() + PREVIEW_MS)
+            handler.postDelayed(endVisit, PREVIEW_MS)
+        }
         return Chip(if (preview.image) "" else preview.text.clipPrefix(96), preview.kind, preview.copy)
     }
 
@@ -413,6 +432,7 @@ class ClipboardFeature(private val host: Host) {
 
     private companion object {
         val SPACES = Regex("\\s+")
+        const val COPY_TTL_MS = 300_000L
         const val PREVIEW_MS = 5_000L
         const val UNDO_MS = 6_000L
         const val SENSITIVE = "android.content.extra.IS_SENSITIVE"

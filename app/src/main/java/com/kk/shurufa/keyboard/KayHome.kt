@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.RectF
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -17,11 +16,11 @@ import kotlin.math.sin
 
 /**
  * 小K's page, where the keyboard was when the 小K key is tapped: 小K on the left, large and
- * alive, its words in a bubble over it; on the right, small, the three things it does (改写,
+ * alive, its words in an unframed caption above it; on the right, small, the three things it does (改写,
  * 翻译, 聊天). Picking one brings the keyboard back with 小K's strip above it.
  *
  * It breathes, leans into a turn, crouches before a hop and squashes when it lands. Tap the
- * shark to talk, or pop its bubble for a silent wink. After a little while it settles to sleep.
+ * shark to talk, or hold for a fortune. After a little while it settles to sleep.
  */
 @SuppressLint("ViewConstructor")
 class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
@@ -77,6 +76,7 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private val tp = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val ip = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
     private val rnd = java.util.Random()
+    internal var hour: () -> Int = { java.time.LocalTime.now().hour }
     private val animated get() = Motion.on(prefs) && !SharkLife.saver && !prefs.powerSave()
     private val privatePage get() = SharkLife.privateInput || prefs.incognito
     private val canChatter get() = animated && !privatePage
@@ -86,7 +86,6 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
             hits.all().map { (id, rect) ->
                 val label = when (id) {
                     "poke" -> if (Motion.now() < bubbleUntil) "$kayName，$bubble，摸摸头" else "摸摸$kayName 的头"
-                    "pop" -> "戳破小泡泡"
                     "all" -> "查看对话，共 $talks 句"
                     "voice" -> if (voiceOn) "关闭朗读" else "开启朗读"
                     else -> cards.first { it.id == id }.let { card ->
@@ -125,7 +124,8 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private var activeAt = 0L
     /** Dialogue can keep it breathing for a few seconds. Only the person can renew playtime. */
     private var touchedAt = 0L
-    private var popAt = -1L
+    private val rhythm = PatRhythm()
+    private val recoverAt get() = rhythm.recoverAt
     private var bubblePop = 0L
     private var thread: List<String> = emptyList()
     private var threadAt = 0
@@ -141,8 +141,8 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         if (animated) { appear.set(0f); appear.animateTo(1f, dur(520), Motion.LINEAR) } else appear.set(1f)
         posX.set(0f); posY.set(0f); act = null; homeAt = 0L; facingLeft = false
         thread = emptyList(); threadAt = 0; threads = 0; joking = false; pokes = 0
-        bubble = ""; voiced = ""; bubbleUntil = 0L; pokeTimes.clear(); override = null
-        lastFrame = 0L; lean = 0f; popAt = -1L; dozing = false; turned = false
+        bubble = ""; voiced = ""; bubbleUntil = 0L; lastPat = 0L; override = null
+        lastFrame = 0L; lean = 0f; rhythm.reset(); dozing = false; turned = false
         activeAt = Motion.now(); touchedAt = activeAt
         if (animated) after(380) { say(opener(), 4200) } else say(opener(), 4200)
         quietAgain(9000)
@@ -162,10 +162,11 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         st.edit().putLong(LAST_OPEN, now).apply()
         if (line.isNotEmpty() && st.getString(LINE_SAID, "") != today) { st.edit().putString(LINE_SAID, today).apply(); return line }
         mood = SharkTalk.MOODS.keys.random()
-        if (now - last < 15 * 60_000L && rnd.nextInt(10) < 6) return SharkTalk.deal(SharkTalk.AGAIN)
+        if (now - last in 1..90_000L || (now - last in 1..900_000L && rnd.nextInt(10) < 4)) return SharkTalk.deal(SharkTalk.AGAIN)
+        if (hour() in 0..4) return SharkTalk.deal(SharkTalk.NIGHT)
         return when (rnd.nextInt(10)) {
             in 0..3 -> SharkTalk.deal(SharkTalk.MOODS.getValue(mood))
-            in 4..7 -> SharkTalk.deal(when (java.time.LocalTime.now().hour) { in 5..10 -> SharkTalk.MORNING; in 11..13 -> SharkTalk.NOON; in 14..17 -> SharkTalk.AFTERNOON; in 18..22 -> SharkTalk.EVENING; else -> SharkTalk.NIGHT })
+            in 4..7 -> SharkTalk.deal(when (hour()) { in 5..10 -> SharkTalk.MORNING; in 11..13 -> SharkTalk.NOON; in 14..17 -> SharkTalk.AFTERNOON; in 18..22 -> SharkTalk.EVENING; else -> SharkTalk.NIGHT })
             8 -> if (line.isNotEmpty()) "今天的一言：$line" else SharkTalk.deal(SharkTalk.AGAIN)
             else -> SharkTalk.deal(SharkTalk.THREADS).first()
         }
@@ -250,6 +251,10 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
             quietAgain(1000)
             return
         }
+        if (hour() in 0..4 && threadAt >= thread.size) {
+            hold(Shark.Pose(Shark.Face.SLEEP, extra = Shark.Extra.Z), 5400)
+            return
+        }
         if (threadAt < thread.size) {
             // the thread goes on: the next line follows the last after a breath
             val l = thread[threadAt++]
@@ -286,7 +291,7 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         }
     }
 
-    /** Something it does by itself: a sneeze, a doze, a bubble, a stretch. */
+    /** Something it does by itself: a sneeze, a doze, a wave, a stretch. */
     private fun chance() {
         when (rnd.nextInt(4)) {
             0 -> {
@@ -304,8 +309,8 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 quietAgain(12000)
             }
             2 -> {
-                hold(Shark.Pose(Shark.Face.LOOKUP, extra = Shark.Extra.BUBBLES, phase = 3), 2200)
-                say(SharkTalk.deal(SharkTalk.BUBBLE)); quietAgain(7000)
+                hold(Shark.Pose(Shark.Face.LOOKUP, wave = true), 2200)
+                say(SharkTalk.deal(SharkTalk.WAVE)); quietAgain(7000)
             }
             else -> {
                 hold(Shark.Pose(Shark.Face.HAPPY, squash = true), 300); move("hop")
@@ -334,10 +339,11 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         } else say(result, 5200)
         quietAgain(10000)
     }
-    private val pokeTimes = ArrayDeque<Long>()
+    private var lastPat = 0L
 
     /** Poked: something to do, and an answer that knows how often it was poked. */
     private fun poke() {
+        if (Motion.now() < recoverAt) { quietAgain(6500); return }
         val inThread = threadAt in 1 until thread.size
         thread = emptyList(); threadAt = 0
         hold(Shark.Pose(Shark.Face.PAT, blush = true), 620)
@@ -345,19 +351,39 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         if (dozing) { dozing = false; override = null; move("hop"); say(SharkTalk.deal(SharkTalk.WOKE)); onPoke?.invoke(); quietAgain(6500); return }
         // poked fast, again and again: dizzy
         val t = Motion.now()
-        pokeTimes.addLast(t); while (pokeTimes.isNotEmpty() && t - pokeTimes.first() > 2200) pokeTimes.removeFirst()
-        if (pokeTimes.size >= 4) {
-            pokeTimes.clear(); pokes++
-            hold(Shark.Pose(Shark.Face.SURPRISED, extra = Shark.Extra.BANG), 1600); move("dizzy")
-            say(SharkTalk.deal(SharkTalk.DIZZY), 2600); onPoke?.invoke(); quietAgain(6500); return
+        val beat = rhythm.tap(t)
+        if (beat == 0) { quietAgain(6500); return }
+        val fast = t - lastPat < 400L
+        lastPat = t
+        if (beat == 5) {
+            move("dizzy")
+            say(SharkTalk.deal(SharkTalk.DIZZY), 1550)
+            onPoke?.invoke()
+            quietAgain(7100)
+            return
+        }
+        // Let the first line finish instead of restarting audio on every tap.
+        if (beat > 1 && fast) {
+            move(if (beat == 2) "wiggle" else "shake")
+            onPoke?.invoke(); quietAgain(6500); return
         }
         // a rare line, now and then
-        if (rnd.nextInt(100) < 4) { pokes++; move("dance"); say(SharkTalk.deal(SharkTalk.RARE), 3000); onPoke?.invoke(); quietAgain(6500); return }
+        if (hour() !in 0..4 && rnd.nextInt(100) < 4) { pokes++; move("dance"); say(SharkTalk.deal(SharkTalk.RARE), 3000); onPoke?.invoke(); quietAgain(6500); return }
         pokes++
         joking = false
-        move(listOf("wiggle", "hop", "roam", "turn", "shake", "dance").random())
         val tier = SharkTalk.POKED[(pokes - 1).coerceAtMost(SharkTalk.POKED.size - 1)]
         val l = if (inThread && rnd.nextInt(10) < 6) SharkTalk.deal(SharkTalk.INTERRUPTED) else SharkTalk.deal(tier)
+        // Let the gesture agree with the words, and keep late-night visits quiet.
+        val late = hour() in 0..4
+        when {
+            "鳍" in l || "碰" in l -> {
+                hold(Shark.Pose(Shark.Face.WINK, blush = true, wave = true), 1050)
+                move("wiggle")
+            }
+            "听" in l || "慢慢" in l || late -> hold(Shark.Pose(Shark.Face.CALM, blush = true), 1450)
+            "雨" in l || "云" in l -> hold(Shark.Pose(Shark.Face.LOOKUP), 1300)
+            else -> move(SharkTalk.deal(PAT_MOVES))
+        }
         // a line and its follow-up: the second goes on after the first
         val first = l.substringBefore('|'); val then = l.substringAfter('|', "")
         say(first, if (then.isEmpty()) 2800 else 1000)
@@ -370,7 +396,7 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         if (!animated) return
         val now = Motion.now()
         act = kind; actAt = now
-        actMs = when (kind) { "wiggle" -> 760L; "hop" -> 640L; "turn" -> 620L; "shake" -> 640L; "dance" -> 1200L; "home" -> 820L; "dizzy" -> 1500L; else -> 820L }
+        actMs = when (kind) { "wiggle" -> 760L; "hop" -> 640L; "turn" -> 620L; "shake" -> 640L; "dance" -> 1200L; "home" -> 820L; "dizzy" -> 2200L; else -> 820L }
         when (kind) {
             "roam" -> {
                 // somewhere else in its corner, facing where it goes, back home in a while
@@ -395,43 +421,6 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private fun stage(i: Int): Float {
         val p = ((appear.value - i * 0.12f) / 0.55f).coerceIn(0f, 1f)
         return Motion.ENTER.getInterpolation(p)
-    }
-
-    /** A little air bubble off its fin. It shares the breathing clock and never ticks on its own. */
-    private fun drawPearl(c: Canvas, cx: Float, cy: Float, alpha: Float, now: Long, animate: Boolean) {
-        val age = now - popAt
-        val popping = animate && popAt >= 0L && age in 0L until POP_MS
-        val ink = theme.accent
-        val radius = dp(if (pressed == "pop") 9f else 11f)
-        if (popping && age < 400L) {
-            val p = age / 400f
-            ip.strokeWidth = dp(1.6f)
-            ip.color = Colors.fade(ink, alpha * 0.7f * (1f - p))
-            c.drawCircle(cx, cy, radius * (1f + p * 0.65f), ip)
-            c.save()
-            c.rotate(18f, cx, cy)
-            repeat(6) {
-                val distance = radius * (1.1f + p * 0.82f)
-                c.drawLine(cx, cy - distance, cx, cy - distance - dp(4f) * (1f - p), ip)
-                c.rotate(60f, cx, cy)
-            }
-            c.restore()
-            return
-        }
-        val scale = if (popping) Motion.ENTER.getInterpolation((age - 400L) / (POP_MS - 400L).toFloat()) else 1f
-        c.save()
-        c.scale(scale, scale, cx, cy + radius)
-        bg.color = Colors.fade(ink, 0.11f * alpha)
-        c.drawCircle(cx, cy, radius, bg)
-        ip.strokeWidth = dp(1.45f)
-        ip.color = Colors.fade(ink, 0.57f * alpha)
-        c.drawCircle(cx, cy, radius, ip)
-        c.drawCircle(cx - dp(12f), cy + dp(16f), dp(3f), ip)
-        val edge = radius * 0.66f
-        ip.color = Colors.fade(if (theme.dark) ink else theme.surface, alpha)
-        ip.strokeWidth = dp(2.2f)
-        c.drawArc(cx - edge, cy - edge, cx + edge, cy + edge, 202f, 62f, false, ip)
-        c.restore()
     }
 
     override fun onDraw(c: Canvas) {
@@ -530,7 +519,14 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 "shake" -> { x += dp(7f) * sin(2 * PI.toFloat() * 3.5f * p) * (1 - p); rot = -4f * sin(2 * PI.toFloat() * 3.5f * p) * (1 - p) }
                 "dance" -> { hop((p * 2f) % 1f, dp(12f)); rot = 9f * sin(2 * PI.toFloat() * 2 * p) }
                 "roam", "home" -> y -= dp(6f) * sin(PI.toFloat() * p)
-                "dizzy" -> { rot = 18f * sin(2 * PI.toFloat() * 3 * p) * (1 - p * 0.6f); x += dp(5f) * sin(2 * PI.toFloat() * 1.5f * p) }
+                "dizzy" -> {
+                    val fall = ((p - .20f) / .20f).coerceIn(0f, 1f)
+                    val rise = ((p - .68f) / .32f).coerceIn(0f, 1f)
+                    val slump = Motion.ENTER.getInterpolation(fall) - Motion.POP.getInterpolation(rise)
+                    rot = 13f * sin(PI.toFloat() * 8 * p) * (1 - fall) + 32f * slump
+                    sy *= 1f - .15f * slump
+                    y += dp(4f) * slump
+                }
             }
             if (p >= 1f) { act = null; turned = false }
         }
@@ -543,7 +539,7 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val (pose0, poseWait) = when {
             !animate -> Shark.Pose() to Long.MAX_VALUE
             resting -> Shark.Pose(Shark.Face.SLEEP, extra = Shark.Extra.Z, phase = 2) to Long.MAX_VALUE
-            else -> SharkLife.frame(now, java.time.LocalTime.now().hour, still = true)
+            else -> SharkLife.frame(now, hour(), still = true)
         }
         // said out loud: the words come out with the voice, and the bubble stays while it talks
         val vo = if (voiced.isNotEmpty()) voiceAt?.invoke(voiced) else null
@@ -553,7 +549,11 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val held = override?.takeIf { now < overrideUntil }
         if (held == null) override = null
         val gesture = when {
-            pressed == "pop" -> Shark.Pose(Shark.Face.LOOKUP, look = if (facingLeft) -1 else 1)
+            now < recoverAt -> when {
+                recoverAt - now > 1750 -> Shark.Pose(Shark.Face.SURPRISED, extra = Shark.Extra.BANG)
+                recoverAt - now > 800 -> Shark.Pose(Shark.Face.SLEEP)
+                else -> Shark.Pose(Shark.Face.WINK, blush = true, wave = true)
+            }
             pressed == "poke" && !longFired -> Shark.Pose(Shark.Face.PAT, blush = true, squash = animate)
             else -> held ?: pose0
         }
@@ -561,21 +561,16 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         // talking, the mouth opens and closes; a card pressed, it looks over there
         if (typing && pose.face == Shark.Face.CALM) pose = pose.copy(face = if ((now / 150) % 2 == 0L) Shark.Face.HAPPY else Shark.Face.CALM)
         if (pressed != null && pressed != "poke" && pose.look == 0) pose = pose.copy(look = if (facingLeft) -1 else 1)
-        // Its shadow stays on the seabed as it hops. The air bubble has a fixed touch target.
+        // Its shadow stays on the seabed as it hops.
         val shadow = face * 0.41f * (1f - ((homeY - y) / face.coerceAtLeast(1f)).coerceIn(0f, 0.38f))
         bg.color = Colors.fade(t.accent, 0.11f * s0)
         c.drawOval(x - shadow, area.bottom - dp(6f), x + shadow, area.bottom + dp(1f), bg)
-        val pearlX = area.right - dp(21f)
-        val pearlY = homeY - face * 0.16f
-        val pearlVisible = area.width() >= dp(148f) && x + face * 0.54f < pearlX - dp(12f)
-        if (pearlVisible) drawPearl(c, pearlX, pearlY - breath * dp(3f), s0, now, animate)
         c.save()
         c.translate(x, y + face * 0.4f); c.rotate(rot); c.scale(sx, sy); c.translate(0f, -face * 0.4f)
         Shark.drawCrisp(c, 0f, 0f, face, pose, alpha = (255 * s0).toInt())
         c.restore()
         if (s0 > 0f) {
             hits.add("poke", x - face * 0.7f, y - face * 0.65f, x + face * 0.7f, y + face * 0.6f)
-            if (pearlVisible) hits.add("pop", pearlX - dp(22f), pearlY - dp(22f), pearlX + dp(22f), pearlY + dp(22f))
         }
         // 朗读, in the corner below 小K: crossed out (quiet) until it is turned on
         val vs = dp(Ui.CHIP_H)
@@ -583,7 +578,7 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         drawChip(c, r, "", if (voiceOn) ChipStyle.ACTIVE else ChipStyle.SOFT, pressed = pressed == "voice",
             icon = if (voiceOn) "speaker" else "mute", alpha = s0)
         hits.add("voice", r, slop = dp(6f))
-        // the bubble, its words a character at a time
+        // the caption, one character at a time
         if (bubble.isNotEmpty() && now < bubbleUntil) {
             var shown = (when {
                 vo != null -> bubbleFrom + (if (vo.preparing) 0 else vo.upto)
@@ -608,23 +603,14 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
                     .setMaxLines(4).setEllipsize(TextUtils.TruncateAt.END).build()
             }
             val lay = partLay!!
-            val bw = lw + dp(20f); val bh = full.height + dp(12f)
+            val bh = full.height + dp(12f)
             val fade = if (animate) ((bubbleUntil - now) / 260f).coerceIn(0f, 1f) else 1f
-            val pop = if (animate) Motion.POP.getInterpolation(((now - bubblePop) / 220f).coerceIn(0f, 1f)) else 1f
-            val minX = area.left
-            val bx = (x - bw / 2).coerceIn(minX, maxOf(minX, area.right - bw))
-            val by = (y - face * 0.6f - dp(10f) - bh).coerceAtLeast(dp(24f))
-            val inset = minOf(dp(12f), bw / 2)
-            val tailX = x.coerceIn(bx + inset, bx + bw - inset)
+            val enter = if (animate) Motion.ENTER.getInterpolation(((now - bubblePop) / 170f).coerceIn(0f, 1f)) else 1f
+            val by = (homeY - face * .60f - dp(10f) - bh).coerceAtLeast(dp(24f))
             c.save()
-            c.scale(0.8f + 0.2f * pop, 0.8f + 0.2f * pop, tailX, by + bh)
-            bg.color = t.surface; bg.alpha = (255 * fade * pop.coerceAtMost(1f)).toInt()
-            r.set(bx, by, bx + bw, by + bh)
-            c.drawRoundRect(r, Ui.radiusLarge(dp(prefs.keyRadiusDp), dp(1f)), Ui.radiusLarge(dp(prefs.keyRadiusDp), dp(1f)), bg)
-            tail.rewind(); tail.moveTo(tailX - dp(5f), r.bottom - 0.5f); tail.lineTo(tailX, r.bottom + dp(6f)); tail.lineTo(tailX + dp(5f), r.bottom - 0.5f); tail.close()
-            c.drawPath(tail, bg)
-            tp.alpha = (255 * fade).toInt()
-            c.translate(bx + dp(10f), by + dp(6f)); lay.draw(c)
+            tp.alpha = (255 * fade * enter).toInt().coerceIn(0, 255)
+            c.translate(area.centerX() - lw / 2f, by + dp(6f + 4f * (1f - enter)))
+            lay.draw(c)
             c.restore()
             tp.alpha = 255
         }
@@ -636,31 +622,23 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         var wait = poseWait
         if (vo != null) wait = minOf(wait, if (vo.nextMs > 0) vo.nextMs else 250L)
         else if (typing) wait = minOf(wait, CHAR_MS)
+        if (now < recoverAt) wait = minOf(wait, when (val left = recoverAt - now) { in 1..800 -> left; in 801..1750 -> left - 800; else -> left - 1750 })
         if (bubble.isNotEmpty() && now < bubbleUntil) wait = minOf(wait, bubbleUntil - now - if (animate) 260L else 0L)
         if (held != null) wait = minOf(wait, overrideUntil - now)
         if (homeAt > now) wait = minOf(wait, homeAt - now)
         if (calm > 0f) wait = minOf(wait, 66L)
         if (animate && !resting) {
             wait = minOf(wait, PLAY_MS - (now - touchedAt))
-            if (popAt >= 0L && now - popAt < POP_MS) wait = minOf(wait, 32L)
         }
         if (wait != Long.MAX_VALUE) invalidateIn(wait.coerceIn(16L, 60_000L))
     }
     private var turned = false
     private var fullFor = ""; private var fullW = 0; private var fullLay: StaticLayout? = null; private var fullLineW = 0f
     private var partFor = -1; private var partLay: StaticLayout? = null
-    private val tail = Path()
 
     private fun choose(id: String) {
         when (id) {
             "poke" -> poke()
-            "pop" -> {
-                dozing = false
-                popAt = Motion.now()
-                hold(Shark.Pose(Shark.Face.WINK, blush = true, wave = true), 1050)
-                move("wiggle")
-                quietAgain(9500)
-            }
             "voice" -> {
                 onVoice?.invoke()
                 if (!voiceOn) quietAgain(9000)
@@ -679,7 +657,7 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
             MotionEvent.ACTION_DOWN -> {
                 touchStarted()
                 pressed = hits.at(e.x, e.y)
-                if (pressed == "poke") postDelayed(longPress, LongPress.delay(520))
+                if (pressed == "poke" && Motion.now() >= recoverAt) postDelayed(longPress, LongPress.delay(520))
                 if (pressed != null) {
                     onFeedback?.invoke()
                     if (cards.any { pressed == it.id }) {
@@ -727,8 +705,8 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         /** How long after the last thing on the page 小K keeps breathing, and how long it takes to settle. */
         const val BREATH_MS = 6_000L
         const val BREATH_FADE_MS = 2_000L
-        const val POP_MS = 860L
         const val PLAY_MS = 42_000L
+        val PAT_MOVES = listOf("wiggle", "hop", "turn", "dance")
         const val THREADS_BEFORE_JOKES = 3
         const val LAST_OPEN = "kay_home_last_open"
         const val LINE_SAID = "kay_home_line_said"

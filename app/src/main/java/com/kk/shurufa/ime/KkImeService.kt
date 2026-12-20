@@ -664,7 +664,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         previewWindowActive = true
         // a selection already in the field (made before the keyboard came) counts from the start
         editor.onSelection(info.initialSelStart.coerceAtLeast(0), info.initialSelEnd.coerceAtLeast(0))
-        tempLang = null
+        if (!restarting) tempLang = null
         insertionLanguage = null
         pinyinCaret = null
         predictions = emptyList()
@@ -1061,7 +1061,9 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
                 clipPending = previewWindowActive && clipboard.hasPreview(), incognito = prefs.incognito,
             ),
         )
-        if (mode != BarMode.CLIP) clipboard.hidePreview()
+        // A timeout returns to the toolbar. Only leaving that bar rearms the next visit.
+        if (mode != BarMode.CLIP && (mode != BarMode.TOOLBAR || panel != Panel.LETTERS || !previewWindowActive))
+            clipboard.hidePreview()
         when (mode) {
             BarMode.MATH -> bar.showMath(prefs.mathFormat, simple = false)
             BarMode.NUM -> bar.showMath(prefs.mathFormat, simple = true)
@@ -1626,6 +1628,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     }
 
     override fun onFunction(key: Key) {
+        punct.interruptPeriod()
         if (built) bar.dismissUndo()
         // what is known of the field serves this key too, unless it may be out of date
         editor.nextKey()
@@ -1727,12 +1730,20 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
 
     /** 长按选项: a function key's own list, or what [LetterKeys.longOptionRows] offers for a key that types. */
     override fun longOptionRows(key: Key): List<List<Output>> {
-        key.fn?.let { return listOf(fnOptions(it, key)) }
+        key.fn?.let {
+            val options = fnOptions(it, key)
+            if (it == Fn.LANGUAGE || it == Fn.VOICE)
+                return listOf(options.dropLast(2), options.takeLast(2))
+            return listOf(options)
+        }
         return letterKeys.longOptionRows(key, panel, shift, curLang) { lettersRows() }
     }
 
     private fun fnOptions(fn: Fn, key: Key): List<Output> = when (fn) {
-        Fn.LANGUAGE, Fn.VOICE -> prefs.languages.map { Output(layout(it).label, "§lang:$it") } +
+        Fn.LANGUAGE, Fn.VOICE -> (prefs.languages + listOf("zh", "en", "ru")).distinct().map {
+            val label = layout(it).label
+            Output(if (it in prefs.languages) label else "$label·临时", "§lang:$it")
+        } +
             listOf(Output("切换输入法", "§picker"), Output("设置", "§settings"))
         Fn.SYMBOLS -> listOf(Output("数字", "§num"), Output("符号", "§sym"), Output("学术键盘", "§sci"), Output("文字编辑", "§cursor"), Output("剪贴板", "§clip"))
         Fn.MORE_SYMBOLS -> listOf(Output("全部符号", "§sym"), Output("数学", "§math"))
@@ -1798,6 +1809,10 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
 
     private fun switchLanguage(direction: Int) {
         val langs = prefs.languages
+        if (curLang !in langs && langs.isNotEmpty()) {
+            setLanguage(lang.takeIf { it in langs } ?: langs.first(), direction)
+            return
+        }
         if (langs.size < 2) return
         val i = langs.indexOf(curLang).coerceAtLeast(0)
         setLanguage(langs[(i + direction + langs.size) % langs.size], direction)
@@ -1806,14 +1821,18 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     /** [direction] is where the new language comes from (the swipe's or the globe key's); 0 for none. */
     private fun setLanguage(id: String, direction: Int = 0) {
         finishComposing()
-        tempLang = null
-        lang = id
+        val temporary = id !in prefs.languages
+        tempLang = id.takeIf { temporary }
+        if (!temporary) lang = id
+        resetAutoEdits()
         shift = Shift.OFF; autoShift = false
         predictions = emptyList()
-        currentInputEditorInfo?.packageName?.let { if (learnHere && prefs.perAppLanguage) prefs.setAppLanguage(it, id) }
-        // the whole keyboard moves with the finger, as the space label does: swiped left, the
-        // old keys leave to the left and the new ones come in from the right
-        if (panel != Panel.LETTERS) showPanel(Panel.LETTERS) else { keyboard.setRows(lettersRows(), slide = direction.coerceIn(-1, 1)); syncBar() }
+        if (!temporary && learnHere && prefs.perAppLanguage)
+            currentInputEditorInfo?.packageName?.let { prefs.setAppLanguage(it, id) }
+        if (panel != Panel.LETTERS) showPanel(Panel.LETTERS) else {
+            keyboard.setRows(lettersRows(), slide = if (direction < 0) -1 else 1)
+            syncBar()
+        }
         updateAutoCap()
     }
 

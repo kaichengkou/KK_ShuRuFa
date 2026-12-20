@@ -25,6 +25,16 @@ class SharkLifeTest {
 
     private fun pose(offset: Long) = life.frame(start + offset, 13, still = true).first
 
+    @Test fun fiveFastPatsCauseOneUninterruptedRecovery() {
+        repeat(5) { life.pat(start + it * 210) }
+        assertEquals(Shark.Face.SURPRISED, pose(900).face)
+        repeat(5) { life.pat(start + 1050 + it * 130) }
+        assertEquals(Shark.Face.SLEEP, pose(1800).face)
+        assertEquals(Shark.Face.WINK, pose(2500).face)
+        life.pat(start + 3400)
+        assertEquals(Shark.Extra.HEART, pose(3600).extra)
+    }
+
     @Test fun rapidPatsGetDifferentSilentAnswersAndThenReset() {
         life.pat(start)
         assertEquals(Shark.Extra.HEART, pose(200).extra)

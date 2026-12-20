@@ -77,6 +77,7 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
                 return true
             }
         }
+        if (start != selStart || end != selEnd) generated.clear()
         ahead.clear()
         selStart = start; selEnd = end; beforeCache = null; caretStale = false
         return false
@@ -140,6 +141,7 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
     /** A new field: nothing to undo, nothing selected on purpose, nothing known of how its app reports. */
     fun reset() {
         dirty(); ahead.clear(); reporting = false
+        generated.clear()
         history.clear(); selectMode = false; charLog.clear(); deletedRun.clear()
     }
 
@@ -261,11 +263,68 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
         return true
     }
 
+    /** Opening offsets belong to this input session only. Never infer ownership from
+     * two matching characters in a document the user opened. */
+    private val generated = linkedMapOf<Int, String>()
+    private fun rememberPair(at: Int, opening: String) {
+        if (at < 0) return
+        generated[at] = opening
+        if (generated.size > 24) generated.remove(generated.keys.first())
+    }
+
+    private fun mayPair(text: String): Boolean {
+        if (secret || text.length !in 1..2) return false
+        if (text !in CLOSERS && text.take(1) !in PAIRS) return false
+        if (!prefs.autoPair) return false
+        val info = ime.currentInputEditorInfo ?: return true
+        return Fields.kind(info) == null && !Fields.asciiOnly(info)
+    }
+
+    /** Existing prose to the right probably already contains the intended contents.
+     * An explicit two-character key always requests both halves. */
+    private fun pairAtBoundary(open: String, right: String?): Boolean {
+        if (right == null) return false
+        val next = right.firstOrNull() ?: return true
+        if (next.isWhitespace() || next in "，。、；：！？…,.!?;:") return true
+        if (right !in CLOSERS) return false
+        val left = raw(1)
+        return PAIRS[left] == right && (right != PAIRS[open] || left == open)
+    }
+
     /**
      * Types [text]: commits it (pairing brackets when [pairable]) and records it for undo.
      * [syllables] are the pinyin that produced its Chinese characters (for 删除后联想).
      */
     fun type(text: String, pairable: Boolean = true, syllables: List<String>? = null, source: TypingStats.Source = TypingStats.Source.TYPED) {
+        if (pairable && (hasSelection || caretStale) && mayPair(text)) {
+            val opening = text.take(1)
+            val closing = PAIRS[opening]
+            if (closing != null && (text == opening || text == opening + closing)) {
+                val old = selectedWithStyles()
+                if (!old.isNullOrEmpty()) {
+                    val conn = ic ?: return
+                    val range = selection()
+                    if (range != null && range.second - range.first != old.length) return
+                    if (range == null && !hasSelection) return
+                    val start = range?.first ?: minOf(selStart, selEnd)
+                    val wrapped = android.text.SpannableStringBuilder(opening).append(old).append(closing)
+                    dirty()
+                    conn.beginBatchEdit()
+                    try {
+                        if (!conn.commitText(wrapped, 1)) return
+                        val pos = start + opening.length + old.length
+                        val inside = conn.setSelection(pos, pos)
+                        val end = if (inside) pos else pos + closing.length
+                        onSelection(end, end)
+                        history.push(EditHistory.Op.Insert(if (inside) opening + old else wrapped.toString(),
+                            if (inside) closing else "", old), isolated = true)
+                    } finally { conn.endBatchEdit() }
+                    record(opening + closing, source)
+                    return
+                }
+                if (hasSelection && !caretStale) return
+            }
+        }
         // (what was read of the field is let go in commit, which knows what it becomes)
         val tail = commit(text, pairable, syllables, source) ?: return
         history.push(EditHistory.Op.Insert(tail.first, tail.second))
@@ -285,17 +344,15 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
         val ic = ic ?: return null
         logChars(text.replace("‸", ""), syllables)
         var t = text
-        if (pairable && prefs.autoPair) {
-            val cps = t.codePointCount(0, t.length)
-            // typing a closer that is already there just steps over it
-            if (cps == 1 && t in CLOSERS && ic.getTextAfterCursor(1, 0)?.toString() == t) { moveBy(1); return null }
-            if (cps == 1 && PAIRS.containsKey(t)) {
-                val selected = ic.getSelectedText(0)?.toString().orEmpty()
-                t = t + selected + "‸" + PAIRS[t]
-            } else if (cps == 2) {
-                val a = t.substring(0, t.offsetByCodePoints(0, 1))
-                val b = t.substring(a.length)
-                if (PAIRS[a] == b) t = "$a‸$b"
+        var paired = false
+        if (pairable && !hasSelection && mayPair(text)) {
+            val right = ic.getTextAfterCursor(1, 0)?.toString()
+            if (t in CLOSERS && right == t) { moveBy(1); return null }
+            val opening = t.take(1)
+            val closing = PAIRS[opening]
+            if (closing != null && (t == opening + closing || (t == opening && pairAtBoundary(opening, right)))) {
+                t = opening + "‸" + closing
+                paired = true
             }
         }
         val idx = t.indexOf('‸')
@@ -308,12 +365,16 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
             return clean to ""
         }
         // read the position before the edit: inside a batch edit the editor may report stale values
-        val start = selection()?.first
+        val start = selection()?.first ?: at.takeIf { paired && it >= 0 }
         ic.beginBatchEdit()
-        ic.commitText(clean, 1)
-        if (start != null) ic.setSelection(start + idx, start + idx)
-        else repeat(clean.length - idx) { ime.sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT) }
-        ic.endBatchEdit()
+        try {
+            if (!ic.commitText(clean, 1)) return null
+            composingShown = false
+            if (start != null && ic.setSelection(start + idx, start + idx)) {
+                expect(start, start + idx)
+                if (paired) rememberPair(start, clean.take(idx))
+            } else repeat(clean.length - idx) { ime.sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT) }
+        } finally { ic.endBatchEdit() }
         return clean.substring(0, idx) to clean.substring(idx)
     }
 
@@ -452,11 +513,16 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
         // at the start, as far as the field says: the key still goes, for what it cannot show
         if (before.isEmpty()) { ime.sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL); return false }
         val last = before.substring(before.offsetByCodePoints(before.length, -1))
-        history.push(EditHistory.Op.Delete(last))
-        // an empty bracket pair goes together
-        val pair = prefs.autoPair && PAIRS.containsKey(last) && ic.getTextAfterCursor(1, 0)?.toString() == PAIRS[last]
+        val close = PAIRS[last]
+        val pos = if (close != null && generated.isNotEmpty() && prefs.autoPair && !secret)
+            selection()?.takeIf { it.first == it.second }?.first ?: at else -1
+        val pair = pos > 0 && generated[pos - last.length] == last && textAfter(1) == close && raw(last.length) == last
         val ok = if (pair) ic.deleteSurroundingText(last.length, 1)
             else ic.deleteSurroundingTextInCodePoints(1, 0) || ic.deleteSurroundingText(last.length, 0)
+        if (ok && pair) {
+            generated.remove(pos - last.length)
+            history.push(EditHistory.Op.Delete(last, tail = close), isolated = true)
+        } else history.push(EditHistory.Op.Delete(last))
         if (!ok) ime.sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
         // what is before the caret now: what was, without what went (one fewer known, so a run of
         // deletes reads the field again when what was read runs out)
@@ -524,6 +590,7 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
         val connection = ic ?: return null
         val op = history.peek()
         if (op is EditHistory.Op.Delete) {
+            if (op.tail.isNotEmpty()) return null
             val at = selection()?.takeIf { it.first >= 0 && it.first == it.second } ?: return null
             val left = raw(24)
             val right = textAfter(24)
@@ -537,7 +604,7 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
             }
         }
         val written = when (op) {
-            is EditHistory.Op.Insert -> op.text
+            is EditHistory.Op.Insert -> if (op.tail.isEmpty() && op.original == null) op.text else return null
             is EditHistory.Op.Replace -> op.text
             else -> return null
         }
@@ -568,9 +635,29 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
             is EditHistory.Op.Insert -> {
                 val ok = ic.getTextBeforeCursor(op.text.length, 0)?.toString() == op.text &&
                     (op.tail.isEmpty() || ic.getTextAfterCursor(op.tail.length, 0)?.toString() == op.tail)
-                if (ok) ic.deleteSurroundingText(op.text.length, op.tail.length) else ctrlZ()
+                if (!ok) ctrlZ() else {
+                    val start = selection()?.first?.minus(op.text.length)
+                    ic.beginBatchEdit()
+                    try {
+                        if (ic.deleteSurroundingText(op.text.length, op.tail.length)) {
+                            if (start != null) generated.remove(start)
+                            op.original?.let { ic.commitText(it, 1) }
+                        }
+                    } finally { ic.endBatchEdit() }
+                }
             }
-            is EditHistory.Op.Delete -> ic.commitText(op.original ?: op.text, 1)
+            is EditHistory.Op.Delete -> if (op.tail.isEmpty()) ic.commitText(op.original ?: op.text, 1)
+                else {
+                    val start = selection()?.first
+                    ic.beginBatchEdit()
+                    try {
+                        if (ic.commitText(op.text + op.tail, 1)) {
+                            if (start != null && ic.setSelection(start + op.text.length, start + op.text.length))
+                                rememberPair(start, op.text)
+                            else ime.sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT)
+                        }
+                    } finally { ic.endBatchEdit() }
+                }
             is EditHistory.Op.Replace -> {
                 if (ic.getTextBeforeCursor(op.text.length, 0)?.toString() == op.text) {
                     ic.beginBatchEdit(); ic.deleteSurroundingText(op.text.length, 0); ic.commitText(op.old, 1); ic.endBatchEdit()
@@ -875,8 +962,8 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
 class EditHistory {
     sealed class Op {
         /** [text] went in before the caret, [tail] after it (the closing half of a pair). */
-        data class Insert(val text: String, val tail: String = "") : Op()
-        data class Delete(val text: String, val original: CharSequence? = null) : Op()
+        data class Insert(val text: String, val tail: String = "", val original: CharSequence? = null) : Op()
+        data class Delete(val text: String, val original: CharSequence? = null, val tail: String = "") : Op()
         data class Replace(val old: CharSequence, val text: String) : Op()
         data class Clear(val text: String, val cursor: Int) : Op()
     }

@@ -47,9 +47,13 @@ class WaitRenderTest {
 
     @Test fun waits() {
         val prefs = Prefs(ctx).apply { put(Prefs.ANIMATIONS, true) }
-        val vp = VoicePanel(ctx, prefs).apply { engineName = "Gemini"; mode = "转文字"; look = VoicePanel.Look.LISTENING; status = "正在听…" }
+        val vp = VoicePanel(ctx, prefs).apply { engineName = "本机识别"; mode = "转文字"; look = VoicePanel.Look.LISTENING; status = "正在听…" }
+        listOf(.05f, .22f, .43f, .11f, .08f, .52f, .87f, .21f, .08f, .07f, .64f, 1f, .46f, .1f, .12f, .25f).forEach(vp::setLevel)
         vp.setLevel(0.7f); shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
         save(vp, 220, "voice_listening")
+        org.junit.Assert.assertTrue(vp.magnitude(0) > vp.magnitude(1))
+        vp.setLevel(Float.NaN)
+        org.junit.Assert.assertTrue(vp.magnitude(0).isFinite())
         // the waves through a phrase: quiet, speaking, loud, then settling
         for ((i, lv) in listOf(0f, 0.35f, 0.7f, 1f, 0.6f, 0.1f).withIndex()) {
             vp.setLevel(lv)
@@ -57,6 +61,7 @@ class WaitRenderTest {
             save(vp, 220, "voice_wave_$i")
         }
         vp.look = VoicePanel.Look.WORKING; vp.status = "正在识别…"; since(vp, "workSince", 2600)
+        org.junit.Assert.assertTrue((0..39).all { vp.magnitude(it) == 0f })
         save(vp, 220, "voice_waiting")
         val ap = AiPanel(ctx, prefs).apply { doneTitle = "润色"; running = "polish" }
         since(ap, "runSince", 3200)

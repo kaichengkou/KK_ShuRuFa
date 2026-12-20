@@ -57,6 +57,8 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     var overlay: PopupOverlay? = null
     var longOptions: ((Int) -> List<Output>)? = null
     /** Like [longOptions], in rows (row 0 nearest the finger). Takes precedence when set. */
+    /** Named emoji use release-to-commit, including a deliberate drag-away cancellation. */
+    var holdCaption: ((Int) -> String?)? = null
     var longOptionRows: ((Int) -> List<List<Output>>)? = null
     var onLongOption: ((Int, Output) -> Unit)? = null
     /** Touch feedback: "press" when a cell is touched, "popup" when its menu opens. */
@@ -133,7 +135,7 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         if (shown.bottom <= headerH() || shown.top >= height) return@mapNotNull null
         // a correction mark (p→o) says nothing aloud; a reading (nǐ) does
         val note = notes.getOrNull(i).orEmpty().takeUnless { '→' in it || '⇄' in it }.orEmpty()
-        val name = listOf(tags.getOrNull(i).orEmpty(), items[i], note).filter { it.isNotEmpty() }.joinToString("，")
+        val name = listOf(tags.getOrNull(i).orEmpty(), items[i], holdCaption?.invoke(i).orEmpty(), note).filter { it.isNotEmpty() }.joinToString("，")
         Readable(name, shown) { onItem?.invoke(i) }
     }
 
@@ -147,7 +149,11 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val flat = cellStyle == CellStyle.FLAT
         val pad = if (flat) 0f else dp(cellPadDp ?: 6f)
         val g = if (flat) 0f else dp(cellGapDp ?: 6f)
-        val rh = dp(rowHeightDp)
+        val rh = if (holdCaption != null && height > 0) {
+            val available = height - 2 * pad + g
+            val rows = kotlin.math.round(available / (dp(rowHeightDp) + g)).toInt().coerceAtLeast(1)
+            (available / rows - g).coerceIn(dp(34f), dp(54f))
+        } else dp(rowHeightDp)
         tp.textSize = sp(textSp)
         val cw = (width - 2 * pad - g * (columns - 1)) / columns
         if (flat) {
@@ -448,7 +454,7 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         if (rows.isNullOrEmpty() && opts.isEmpty()) return@Runnable
         locateIn(overlay)
         val r = RectF(cells[i]).apply { offset(layerOffset[0], -scrollPos + layerOffset[1]) }
-        if (!rows.isNullOrEmpty()) overlay?.showOptionRows(r, dp(44f), rows, downX + layerOffset[0], selectFirst = false)
+        if (!rows.isNullOrEmpty()) overlay?.showOptionRows(r, dp(44f), rows, downX + layerOffset[0], selectFirst = false, caption = holdCaption?.invoke(i))
         else overlay?.showOptions(r, dp(44f), opts, downX + layerOffset[0], selectFirst = false)
         menuFor = i
         onFeedback?.invoke(Feel.POPUP)
@@ -484,7 +490,8 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
             MotionEvent.ACTION_MOVE -> {
                 if (menuFor >= 0) {
                     locateIn(overlay)
-                    overlay?.moveSelection(e.x + layerOffset[0], e.y + layerOffset[1])
+                    if (holdCaption != null) overlay?.hoverOption(e.x + layerOffset[0], e.y + layerOffset[1])
+                    else overlay?.moveSelection(e.x + layerOffset[0], e.y + layerOffset[1])
                     return true
                 }
                 if (gapDrag) { onGapDrag?.invoke(1, e.rawY, 0f); return true }
@@ -519,7 +526,16 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
                     menuFor >= 0 -> {
                         val idx = menuFor
                         menuFor = -1
-                        overlay?.finishMenu(this) { onLongOption?.invoke(idx, it) }
+                        if (holdCaption == null) overlay?.finishMenu(this) { onLongOption?.invoke(idx, it) }
+                        else {
+                            locateIn(overlay)
+                            val pick = overlay?.hoverOption(e.x + layerOffset[0], e.y + layerOffset[1])
+                            overlay?.hideOptions()
+                            when {
+                                pick != null -> onLongOption?.invoke(idx, pick)
+                                hit(e.x, e.y) == idx -> onItem?.invoke(idx)
+                            }
+                        }
                     }
                     dragging -> {
                         vt?.computeCurrentVelocity(1000)
@@ -529,13 +545,13 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
                         postInvalidateOnAnimation()
                     }
                     // held far longer than a tap (with no menu to open): a change of mind
-                    pressed >= 0 && (prefs.holdCancelMs <= 0 || held < prefs.holdCancelMs) -> onItem?.invoke(pressed)
+                    pressed >= 0 && (holdCaption == null || hit(e.x, e.y) == pressed) && (prefs.holdCancelMs <= 0 || held < prefs.holdCancelMs) -> onItem?.invoke(pressed)
                 }
                 pressed = -1
                 vt?.recycle(); vt = null
                 invalidate()
             }
-            MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> {
                 handler.removeCallbacks(longRunnable)
                 if (gapDrag) { onGapDrag?.invoke(2, e.rawY, 0f); gapDrag = false }
                 if (menuFor >= 0) { overlay?.hideOptions(); menuFor = -1 }

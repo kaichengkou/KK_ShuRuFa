@@ -33,6 +33,7 @@ class KayHomeTest {
         val w = act.resources.displayMetrics.widthPixels; val h = (250 * d).toInt()
         act.setContentView(FrameLayout(act).apply { addView(home, FrameLayout.LayoutParams(w, h)) })
         shadowOf(Looper.getMainLooper()).idle()
+        home.hour = { 13 }
         home.entered()
         val dir = File("build/screens/kay_home_frames").apply { deleteRecursively(); mkdirs() }
         var n = 0
@@ -67,6 +68,12 @@ class KayHomeTest {
         assertEquals("back in its place", 0f, px.value, 0.5f)
         // left alone: threads, then jokes; a joke's answer is typed after its set-up, not again from the start
         field("threads").setInt(home, 3); field("thread").set(home, emptyList<String>())
+        home.hour = { 2 }
+        idle.run()
+        assertTrue("quiet hours do not start a joke", !field("joking").getBoolean(home))
+        assertEquals(com.kk.shurufa.keyboard.Shark.Face.SLEEP,
+            (field("override").get(home) as com.kk.shurufa.keyboard.Shark.Pose).face)
+        home.hour = { 13 }
         idle.run()
         step(5000)
         assertTrue("jokes now", field("joking").getBoolean(home))

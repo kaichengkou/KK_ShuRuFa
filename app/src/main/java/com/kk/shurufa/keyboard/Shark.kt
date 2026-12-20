@@ -12,7 +12,7 @@ private typealias F = Shark.Face
  * (╥ω╥) (☆ω☆) (￣▽￣) (˘ω˘)zZ (/ω＼) — and whose few moves are made of whole pixels. Its own
  * colours (shark blue, white belly) never follow the theme: it is a character, not a control.
  *
- * The sprite is 14 × 13 on a 18 × 17 grid (room above for !, z, bubbles and what it wears on a
+ * The sprite is 14 × 13 on a 18 × 17 grid (room above for !, z and what it wears on a
  * festival or a solar term), drawn in whole pixels so it stays crisp at any size.
  */
 object Shark {
@@ -21,7 +21,7 @@ object Shark {
         STAR("(☆ω☆)"), SMUG("(￣▽￣)"), SLEEP("(˘ω˘)zZ"), COVER("(/ω＼)"), YAWN("(´ρ`)"), LOOKUP("(・ω・)?"),
         CHOMP("(>▽<)嗷"), BITE("(>ω<)"), DOWN("(・ω・)…"), SING("(ˊoˋ)♪"), COOL("(⌐■_■)"), WINK("(^ω・)")
     }
-    enum class Extra { NONE, BANG, HEART, Z, BUBBLES }
+    enum class Extra { NONE, BANG, HEART, Z }
     /** What it holds or has on for a longer act. */
     enum class Prop { NONE, LAPTOP, NOTES, SHADES, FISH, DUMBBELL }
 
@@ -44,7 +44,6 @@ object Shark {
     private const val STAR = 0xFFFFE27A.toInt()
     private const val RED = 0xFFE6505A.toInt()
     private const val ZZZ = 0xFFAAB4C4.toInt()
-    private const val BUBBLE = 0xFFBFE3F5.toInt()
 
     private val SPRITE = arrayOf(
         "......h.......",
@@ -212,12 +211,6 @@ object Shark {
                 val rise = pose.phase % 3
                 for ((x, y) in ZED) px(x, y + 2 - rise, ZZZ)
             }
-            Extra.BUBBLES -> {
-                // two bubbles rising in turn: thinking
-                val p = pose.phase % 4
-                px(13, 3 - p / 2, BUBBLE)
-                if (p >= 1) { px(15, 1 - (p - 1) / 2, BUBBLE); px(16, 1 - (p - 1) / 2, BUBBLE) }
-            }
             Extra.NONE -> {}
         }
         // worn on the head, beside the fin
@@ -360,11 +353,11 @@ object Shark {
  * - typing fast: (￣▽￣), keeping up; a run of deletes: fins over its eyes (/ω＼), then a peek
  * - held (摸摸头): squished, (>ω<), a heart; the message sent: a jump, (☆ω☆)
  * - the keyboard after a long while: woken with a start (ﾟдﾟ)!; the line of the day: rising up, a wave
- * - thinking (the AI on its way): looking up, bubbles; nothing typed for a while: (˘ω˘)zZ, and after
+ * - thinking (the AI on its way): looking up; nothing typed for a while: (˘ω˘)zZ, and after
  *   five minutes it sinks a pixel lower, asleep; late at night, a yawn now and then
  *
  * And when typing stops for a moment, now and then something of its own: it looks left and right,
- * swims over and nibbles the language's name (which shakes), blows a bubble, turns to look the
+ * swims over and nibbles the language's name (which shakes), waves a fin, turns to look the
  * other way, stretches, or says a small odd thing in place of the name. Never while typing.
  *
  * Nothing here is stored. Between frames nothing is redrawn: [frame] says when the next change is.
@@ -382,6 +375,7 @@ object SharkLife {
     private var anim: List<Pair<Shark.Pose, Int>> = emptyList()
     private var animAt = 0L
     private var animMs = 0L
+    private val rhythm = PatRhythm()
     private var patAt = 0L
     private var pats = 0
     private var blinkAt = 0L
@@ -418,7 +412,7 @@ object SharkLife {
     private fun settle() {
         keys.fill(0L); dels.fill(0L)
         keyAt = 0; delAt = 0; lastKey = 0L; lastCover = 0L
-        patAt = 0L; pats = 0
+        patAt = 0L; pats = 0; rhythm.reset()
         anim = emptyList(); animMs = 0L; long = false; pushFrames = emptySet()
         sayText = null; sayUntil = 0L; lastSay = 0L
         nextAct = 0L; nextSay = 0L
@@ -495,7 +489,7 @@ object SharkLife {
                     P(F.HAPPY, dx = 1, blush = true) to 360, P() to 150), own = true)
                 if (canSay(now) && rnd.nextInt(3) == 0) say(now + 900, SharkWords.NIBBLE.random(rnd.asKotlin()), sayMs())
             }
-            in 50..64 -> play(now, (0 until 4).map { P(F.LOOKUP, extra = Shark.Extra.BUBBLES, phase = it) to 300 } + (P() to 150), own = true)
+            in 50..64 -> play(now, listOf(P(F.LOOKUP) to 400, P(F.WINK, wave = true) to 650, P() to 150), own = true)
             in 65..79 -> play(now, listOf(P(flip = true) to 650, P(F.BLINK, flip = true) to 110, P(flip = true, look = 1) to 450, P() to 150), own = true)
             in 80..89 -> play(now, listOf(P(squash = true) to 160, P(F.BLINK, dy = -1) to 260, P(F.HAPPY) to 260, P() to 120), own = true)
             else -> play(now, listOf(P(F.HAPPY) to 300, P(F.BLINK) to 120, P(F.HAPPY, blush = true) to 600, P() to 300), own = true)
@@ -584,11 +578,16 @@ object SharkLife {
     fun pat(now: Long) {
         if (privateInput) return
         typing(now)
+        val beat = rhythm.tap(now)
+        if (beat == 0) return
         pushFrames = emptySet()
         pats = if (patAt != 0L && now - patAt in 1..3000L) (pats + 1) % 3 else 0
-        patAt = now
+        patAt = if (beat == 5) 0L else now
         val answer = when {
             saver -> listOf(P(F.HAPPY, blush = true) to 900)
+            beat == 5 -> listOf(P(F.SURPRISED, extra = Shark.Extra.BANG, dy = -1) to 220,
+                P(F.BLINK, dy = 1) to 140, P(F.SLEEP, dy = 2, squash = true) to 1040,
+                P(F.BLINK, dy = 1) to 180, P(F.WINK, wave = true) to 470, P(F.HAPPY, blush = true) to 350)
             pats == 1 -> listOf(P(F.BLINK, squash = true) to 100, P(F.WINK, wave = true, blush = true) to 580,
                 P(F.HAPPY, blush = true, flick = true) to 360)
             pats == 2 -> listOf(P(F.PAT, squash = true) to 130, P(F.STAR, wave = true, waveLeft = true, dy = -1) to 260,
@@ -637,7 +636,7 @@ object SharkLife {
         if (anim.isNotEmpty()) { anim = emptyList(); pushFrames = emptySet() }
         // 省电模式: it still answers a pat or a message sent (above), and otherwise keeps still
         if (saver) return P() to REST
-        if (thinking) return Shark.Pose(Shark.Face.LOOKUP, extra = Shark.Extra.BUBBLES, phase = ((now / 380) % 4).toInt()) to (380 - now % 380)
+        if (thinking) return Shark.Pose(Shark.Face.LOOKUP, look = if (now / 820 % 2 == 0L) -1 else 1) to (820 - now % 820)
         val idle = if (lastKey == 0L) 0L else now - lastKey
         // asleep: the z rises a step every few seconds; after five minutes it sinks a pixel
         if (idle >= 90_000) {
@@ -688,5 +687,22 @@ object SharkLife {
             sayUntil - sayMs - now,
         ).filter { it > 0 }
         return pose to (events.minOrNull() ?: 1000L).coerceIn(16L, 60_000L)
+    }
+}
+
+/** Shared by the space key and home. Count real taps in a rolling window, then
+ * allow a complete recovery even if the finger keeps tapping. */
+internal class PatRhythm {
+    private val taps = ArrayDeque<Long>()
+    var recoverAt = 0L
+        private set
+    fun reset() { taps.clear(); recoverAt = 0L }
+    fun tap(now: Long): Int {
+        if (now < recoverAt || taps.lastOrNull()?.let { now - it < 65 } == true) return 0
+        while (taps.isNotEmpty() && now - taps.first() > 1450) taps.removeFirst()
+        taps.addLast(now)
+        val count = taps.size
+        if (count == 5) { recoverAt = now + 2400; taps.clear() }
+        return count
     }
 }

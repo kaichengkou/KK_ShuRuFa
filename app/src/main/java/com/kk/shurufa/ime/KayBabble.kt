@@ -38,22 +38,14 @@ class KayBabble(context: Context, private val prefs: Prefs) : KaySpeaker {
         .build()
 
     /** The plan and sound for [say] in the voice set in 设置 (off the main thread). */
-    fun make(say: String, build: Boolean = true): Pair<Babble.Plan, ShortArray> {
+    fun make(say: String): Pair<Babble.Plan, ShortArray> {
         val voice = Babble.Voice(prefs.kayPitch.toFloat(), prefs.kayTalkSpeed.toFloat())
         val all = BabbleBank.keys(tones, app)
         val units = Babble.resolve(Babble.units(say) { tones.reading(it) }) { it in all }
         val keys = units.map { it.key }.toSet()
-        val bank = runCatching { BabbleBank.bankFor(app, tones, keys, build && !prefs.powerSave()) }.getOrNull()
-        fun render(sounds: Babble.Bank): Pair<Babble.Plan, ShortArray> {
-            val plan = Babble.plan(say, units, voice, { sounds.length(it) }, { sounds.hz(it) })
-            return plan to Babble.render(plan, sounds, BabbleBank.RATE)
-        }
-        // A missing or silent phone bank must not leave the speaker lit with no samples.
-        if (bank != null && keys.all { it in bank.units }) {
-            val made = render(bank)
-            if (audible(made.second)) return made
-        }
-        return render(Babble.madeBank(keys, BabbleBank.RATE))
+        val sounds = BabbleBank.sounds(keys)
+        val plan = Babble.plan(say, units, voice, sounds::length, sounds::hz)
+        return plan to Babble.render(plan, sounds, BabbleBank.RATE)
     }
 
     override fun speak(say: String) {
@@ -67,7 +59,7 @@ class KayBabble(context: Context, private val prefs: Prefs) : KaySpeaker {
         Thread({
             if (my != gen) return@Thread
             val made = runCatching {
-                make(say).takeIf { audible(it.second) } ?: make("嗯哼！", build = false)
+                make(say).takeIf { audible(it.second) } ?: make("嗯哼！")
             }.getOrNull()
             main.post {
                 if (my != gen) return@post

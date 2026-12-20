@@ -40,6 +40,13 @@ class VoiceTextTest {
         assertEquals(0 to "嗯，明天吧。", f("嗯，明天吧。", "", false, fillers = false))
     }
 
+    @Test fun userControlsSpacingAcrossTheDictationBoundary() {
+        assertEquals(0 to " iPhone", f("iPhone", "用", false, pangu = true))
+        assertEquals(0 to "iPhone", f("iPhone", "用", false))
+        assertEquals(0 to " 张", f("张", "3", false, pangu = true))
+        assertEquals(0 to "张", f("张", "3", false))
+    }
+
     @Test fun latinAndSpacing() {
         assertEquals(0 to "Hello there.", f("hello there.", "", false))
         assertEquals(0 to " How are you?", f("how are you?", "Hello there.", true))

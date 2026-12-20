@@ -20,10 +20,18 @@ class EmojiData(private val context: Context) {
         private set
     var groups: List<Pair<String, List<String>>> = emptyList()
         private set
+    fun displayName(emoji: String): String? {
+        val item = names[emoji] ?: return null
+        return item.zh.firstOrNull() ?: item.en.firstOrNull()
+    }
+
     private var names: Map<String, Item> = emptyMap()
     /** Skin-tone and man/woman forms of an emoji, for its long-press menu. */
     var variants: Map<String, List<String>> = emptyMap()
         private set
+
+    private var baseByVariant: Map<String, String> = emptyMap()
+    fun base(emoji: String): String = if (emoji in variants) emoji else baseByVariant[emoji] ?: emoji
 
     private val dir get() = File(context.filesDir, "emoji")
 
@@ -35,6 +43,9 @@ class EmojiData(private val context: Context) {
         version = if (useLocal) local else shipped
         groups = parseGroups(read("emoji.txt"))
         variants = parseGroups(read("emoji_variants.txt")).toMap()
+        baseByVariant = buildMap {
+            for ((base, forms) in variants) for (form in forms) putIfAbsent(form, base)
+        }
         names = read("emoji_names.txt").lineSequence().mapNotNull { l ->
             val p = l.split('\t')
             if (p.size < 3) null else Item(p[0], p[1].split('|').filter { it.isNotEmpty() }, p[2].split('|').filter { it.isNotEmpty() })

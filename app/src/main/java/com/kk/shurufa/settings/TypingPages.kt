@@ -66,7 +66,7 @@ internal fun LanguagesPage(prefs: Prefs) {
         }
         var enabled by remember { mutableStateOf(prefs.languages.toSet()) }
         fun save() = prefs.put(Prefs.LANGUAGES, order.filter { it in enabled }.joinToString(","))
-        Note("顺序就是空格左右滑切换的顺序。")
+        Note("滑动空格按下方顺序切换。长按地球键可临时用未勾选的语言，再点一下回到常用键盘。")
         order.forEachIndexed { i, id ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = id in enabled, onCheckedChange = {
@@ -83,7 +83,6 @@ internal fun LanguagesPage(prefs: Prefs) {
     Group("俄语和英语") {
         Toggle(prefs, Prefs.AUTO_CAP, "句首自动大写", "输入框开头、句号问号感叹号之后", true)
         Toggle(prefs, Prefs.DOUBLE_SPACE, "双击空格输入句号", null, true)
-        Toggle(prefs, Prefs.DOUBLE_PERIOD, "双击句号输入省略号", "中文「。」点两下变成「……」，俄语和英语「.」点两下变成「…」", true)
         Toggle(prefs, Prefs.STRESS_MODE, "重音模式", "俄语元音上滑输入带重音的字母（а́ е́ и́ …）；不开时长按也有", false)
         Toggle(prefs, Prefs.WORD_AUTOCORRECT, "自动纠错", "按空格或标点时，改掉明显按错一个键的词（teh → the），以及 i → I、dont → don't。词库里的词、用过的词和名字不改；紧接着按删除键退回原样", true)
     }
@@ -117,7 +116,7 @@ internal fun ChinesePage(prefs: Prefs, openDict: () -> Unit) {
         }
         Toggle(prefs, Prefs.ZH_CORRECTION, "按键纠错", "错按邻键、颠倒、漏按或重复按键时补充整词候选。保留原始拼音，按空格仍选首项。切换后重新部署", true)
         Toggle(prefs, Prefs.ZH_MIXED, "中文键盘混输英俄语", "按启用的语言提示完整单词。输入 latex 可点选 LaTeX，输入 ghbdtn 可点选 привет，空格照常选中文首项", true)
-        Toggle(prefs, Prefs.PANGU, "中英文之间自动加空格", "盘古之白：汉字和英文字母、数字相邻时自动隔开，如「用 iPhone 拍了 3 张」", false)
+        Toggle(prefs, Prefs.PANGU, "盘古之白 · 自动加空格", "汉字和英文字母、数字相邻时自动隔开，如「用 iPhone 拍了 3 张」", false)
         Toggle(prefs, Prefs.TONE_FILTER, "声调筛选", "展开候选后按声调筛选，多个字时可以逐字挑声调", true)
         Toggle(prefs, Prefs.TYPO_MARK, "纠错批注", "纠错得到的候选后面用小字标出改了哪里，比如 p→o、no⇄on", true)
         Toggle(prefs, Prefs.RARE_ANNOTATE, "生僻字注音", "常用 3500 字以外的字，在候选后面标出读音", true)
@@ -139,7 +138,8 @@ internal fun ChinesePage(prefs: Prefs, openDict: () -> Unit) {
 @Composable
 internal fun SymbolsPage(prefs: Prefs) {
     Group("符号") {
-        Toggle(prefs, Prefs.AUTO_PAIR, "括号和引号自动配对", "输入（ 时补上 ），光标停在中间", true)
+        Toggle(prefs, Prefs.DOUBLE_PERIOD, "双击句号输入省略号", "中文「。」点两下变成「……」，俄语和英语「.」点两下变成「…」", true)
+        Toggle(prefs, Prefs.AUTO_PAIR, "括号和引号自动配对", "句末、空白或标点前补齐，选中文字时包住它。正文前只打左半边，空对可一起退格", true)
         Toggle(prefs, Prefs.SYMBOL_RETURN, "输入符号后回到字母键盘", "符号面板里的锁可以临时关掉", true)
         Toggle(prefs, Prefs.SMART_PUNCT, "数字后的标点保持半角", "3.14 不会变成 3。14", true)
     }
@@ -190,7 +190,7 @@ private fun EmojiGroup(prefs: Prefs) {
 internal fun ClipboardPage(prefs: Prefs) {
     Group {
         Toggle(prefs, Prefs.CLIP_PLAIN, "复制和粘贴只用纯文本", "也能在文字编辑面板切换。关闭后，支持富文本的应用可保留常见字形、颜色和链接。剪贴板历史只保存文字和图片。", false)
-        Toggle(prefs, Prefs.CLIP_SUGGEST, "复制后在候选栏提示粘贴", "复制后 5 秒内显示，最多出现两次", true)
+        Toggle(prefs, Prefs.CLIP_SUGGEST, "复制后在候选栏提示粘贴", "5 分钟内最多出现两次，每次 5 秒。点过或关闭后不再提示", true)
         Toggle(prefs, Prefs.CLIP_PRIVATE_CODES, "验证码不进历史", "只在候选栏短暂提示。也适用于单独复制的 4 至 8 位数字，不影响已有记录", true)
         IntSlider(prefs, Prefs.CLIP_KEEP, "保留的条数", 40, 10..200, "条", "收藏的条目不算在内")
     }

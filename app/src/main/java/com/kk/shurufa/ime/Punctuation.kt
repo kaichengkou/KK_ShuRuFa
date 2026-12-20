@@ -16,13 +16,14 @@ class Punctuation(private val editor: Editor, private val prefs: Prefs, private 
      * Off by default; never in 拼音模式, which spaces its own syllables.
      */
     fun pangu(t: String): String {
-        if (!prefs.pangu || prefs.pinyinMode || t.isEmpty() || !wordsHere()) return t
+        if (!prefs.pangu || editor.hasSelection || prefs.pinyinMode || t.isEmpty() || !wordsHere()) return t
         val prev = editor.textBefore(1).firstOrNull() ?: return t
         val first = t[0]
         fun latin(c: Char) = c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9'
         return if ((isCjk(prev) && latin(first)) || (latin(prev) && isCjk(first))) " $t" else t
     }
 
+    private var period = ""
     private var lastPeriodAt = 0L
     /** When the last ellipsis was made from periods: a third tap right after it is taken into it. */
     private var ellipsisAt = 0L
@@ -33,22 +34,34 @@ class Punctuation(private val editor: Editor, private val prefs: Prefs, private 
      * Returns the ellipsis and the periods typed for it when the tap was used up, else null.
      */
     fun ellipsis(t: String): Pair<String, String>? {
-        val now = SystemClock.uptimeMillis()
-        val quick = lastPeriodAt != 0L && now - lastPeriodAt < DOUBLE_PERIOD_MS
-        val third = ellipsisAt != 0L && now - ellipsisAt < DOUBLE_PERIOD_MS
-        lastPeriodAt = if (wordsHere() && (t == "。" || t == ".")) now else 0L
+        val now = SystemClock.uptimeMillis().coerceAtLeast(1L)
+        val quick = period == t && lastPeriodAt != 0L && now - lastPeriodAt < DOUBLE_PERIOD_MS
+        val third = period == t && ellipsisAt != 0L && now - ellipsisAt < DOUBLE_PERIOD_MS
+        period = if (t == "." || t == "。") t else ""
+        lastPeriodAt = if (!editor.hasSelection && wordsHere() && (t == "。" || t == ".")) now else 0L
         ellipsisAt = 0L
         if (lastPeriodAt == 0L || !prefs.doublePeriodEllipsis) return null
         val made = if (t == "。") "……" else "…"
+        if (third && t == "." && editor.textBefore(2) == "… ") {
+            lastPeriodAt = 0L
+            return "… " to "... "
+        }
         if (third && editor.textBefore(made.length) == made) {
             lastPeriodAt = 0L
             return made to t + t + t
         }
-        if (!quick || editor.textBefore(1) != t) return null
+        if (!quick) return null
+        // A picked English word can leave an automatic space after its period.
+        val spaced = t == "." && editor.textBefore(2) == ". "
+        val afterNumber = t == "。" && halfAfterDigit == ("." to "。")
+        val original = when { spaced -> ". "; afterNumber -> "."; else -> t }
+        if (editor.textBefore(original.length) != original) return null
+        val replacement = if (spaced) "$made " else made
         lastPeriodAt = 0L
+        if (!editor.replaceBefore(original.length, replacement, expected = original)) return null
+        halfAfterDigit = null
         ellipsisAt = now
-        editor.replaceBefore(1, made)
-        return made to t + t
+        return replacement to (if (spaced) ".. " else t + t)
     }
 
     /** A mark made half-width after a digit (",", "，"), until something else is typed after it. */
@@ -57,9 +70,10 @@ class Punctuation(private val editor: Editor, private val prefs: Prefs, private 
     private var halfUndone: String? = null
     private var halfUndoneAt = 0L
 
+    fun interruptPeriod() { period = ""; lastPeriodAt = 0L; ellipsisAt = 0L }
+
     fun reset() {
-        lastPeriodAt = 0L
-        ellipsisAt = 0L
+        interruptPeriod()
         halfAfterDigit = null
         halfUndone = null
     }
@@ -100,6 +114,6 @@ class Punctuation(private val editor: Editor, private val prefs: Prefs, private 
         /** 3。 deleted and typed again within this long: the full-width mark stays. */
         const val HALF_RETYPE_MS = 4000L
         /** Two taps of the period within this make an ellipsis. */
-        const val DOUBLE_PERIOD_MS = 400L
+        const val DOUBLE_PERIOD_MS = 450L
     }
 }

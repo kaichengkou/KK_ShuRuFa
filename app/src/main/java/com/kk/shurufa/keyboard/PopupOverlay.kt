@@ -111,7 +111,11 @@ class PopupOverlay(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private val pad get() = dp(5f)
 
     /** [fingerY]: where the finger really is, when the menu is not anchored on it (the candidate bar). */
-    fun showOptionRows(key: RectF, keyH: Float, options: List<List<Output>>, fingerX: Float, fingerY: Float? = null, selectFirst: Boolean = true) {
+    private val captionPaint = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+    private var menuCaption: String? = null
+    private var captionHeight = 0f
+
+    fun showOptionRows(key: RectF, keyH: Float, options: List<List<Output>>, fingerX: Float, fingerY: Float? = null, selectFirst: Boolean = true, caption: String? = null) {
         val all = options.flatten()
         if (all.isEmpty() || width <= dp(20f)) return
         words = all.any { it.text.startsWith("§") || glyphs(it.label) > 3 }
@@ -145,9 +149,12 @@ class PopupOverlay(context: Context, prefs: Prefs) : KbView(context, prefs) {
             widths = rows.map { r -> r.map { cw } }
         }
         minCellW = widths.flatten().min()
-        val inner = widths.maxOf { it.sum() }
+        captionPaint.textSize = sp(Ui.LABEL)
+        menuCaption = caption?.let { android.text.TextUtils.ellipsize(it, captionPaint, (avail - dp(12f)).coerceAtLeast(1f), android.text.TextUtils.TruncateAt.END).toString() }
+        captionHeight = if (caption == null) 0f else dp(24f)
+        val inner = max(widths.maxOf { it.sum() }, menuCaption?.let { (captionPaint.measureText(it) + dp(12f)).coerceAtMost(avail) } ?: 0f)
         val w = inner + 2 * pad
-        val h = rows.size * cellH + 2 * pad
+        val h = rows.size * cellH + 2 * pad + captionHeight
         val first = widths[0][0]
         var left = if (mirror) key.centerX() + first / 2 + pad - w else key.centerX() - first / 2 - pad
         left = left.coerceIn(dp(4f), width - w - dp(4f))
@@ -157,6 +164,7 @@ class PopupOverlay(context: Context, prefs: Prefs) : KbView(context, prefs) {
         cells = rows.indices.map { r ->
             val y = opRect.bottom - pad - (r + 1) * cellH
             var x = if (mirror) opRect.right - pad else opRect.left + pad
+            if (caption != null) x += (inner - widths[r].sum()) * (if (mirror) -.5f else .5f)
             widths[r].map { cw ->
                 val rect = if (mirror) RectF(x - cw, y, x, y + cellH) else RectF(x, y, x + cw, y + cellH)
                 x += if (mirror) -cw else cw
@@ -267,8 +275,27 @@ class PopupOverlay(context: Context, prefs: Prefs) : KbView(context, prefs) {
         }
     }
 
+    /** The language menu is already interactive before the finger lifts. */
+    internal fun endLanguageHold(owner: View) {
+        if (menuOwner !== owner || !sticky) return
+        if (pickedByDrag()) closeSticky(selected())
+        else { selRow = -1; invalidate() }
+    }
+
     internal fun dismissMenu(owner: View) {
         if (menuOwner === owner) dismissSticky()
+    }
+
+    internal fun hoverOption(x: Float, y: Float): Output? {
+        val hit = optionAt(x, y)
+        val r = hit?.first ?: -1
+        val col = hit?.second ?: -1
+        if (r != selRow || col != selCol) {
+            selRow = r; selCol = col
+            if (r >= 0) { moveSel(r, col, false); onTick?.invoke() }
+            invalidate()
+        }
+        return selected()
     }
 
     private fun optionAt(x: Float, y: Float): Pair<Int, Int>? {
@@ -434,6 +461,10 @@ class PopupOverlay(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val s = 0.92f + 0.08f * show
         c.scale(s, s, opRect.centerX(), opRect.bottom)
         bubble(c, opRect, show)
+        menuCaption?.let {
+            captionPaint.color = Colors.fade(theme.inkSoft, show)
+            drawText(c, it, opRect.centerX(), opRect.top + pad + captionHeight / 2f, captionPaint)
+        }
         val alpha = (255 * show).toInt()
         val inset = dp(1.5f)
         // the highlight's corners follow the card's (concentric), for words and characters alike

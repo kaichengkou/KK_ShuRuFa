@@ -492,10 +492,10 @@ class ImeServiceTest {
     }
 
     /** 换语言 with animations on: halfway, the old keys are leaving and the new ones arriving. */
-    @Test fun languageSlide() {
+    @Test fun languageFade() {
         Prefs(ctx).put(Prefs.LANGUAGES, "zh,ru,en")
         val (ime, view) = start("light")
-        // in a window, as on the phone: the slide only runs for keys that are on screen
+        // in a window, as on the phone: the transition only runs for keys that are on screen
         val host = Robolectric.buildActivity(android.app.Activity::class.java).setup().get()
         (view.parent as? ViewGroup)?.removeView(view)
         host.setContentView(view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -503,14 +503,15 @@ class ImeServiceTest {
         Prefs(ctx).put(Prefs.ANIMATIONS, true)
         ime.onSwitchLanguage(1)
         val kb0 = KkImeService::class.java.getDeclaredField("keyboard").apply { isAccessible = true }.get(ime)
-        // swiped left (the next language): the keys leave to the left, like the space label
-        assertEquals(1, kb0.javaClass.getDeclaredField("swapDir").apply { isAccessible = true }.get(kb0))
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(110))
+        assertEquals("ru", ime.language)
+        assertEquals(0f, (kb0 as View).translationX, .01f)
+        assertTrue(kb0.javaClass.getDeclaredField("ghost").apply { isAccessible = true }.get(kb0) != null)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(52))
         shot(view, "lang_slide_mid")
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(600))
         shot(view, "lang_slide_end")
         val kb = KkImeService::class.java.getDeclaredField("keyboard").apply { isAccessible = true }.get(ime)
-        assertNull("the snapshot is let go once the slide ends",
+        assertNull("the snapshot is let go once the fade ends",
             kb.javaClass.getDeclaredField("ghost").apply { isAccessible = true }.get(kb))
         ime.onDestroy()
         Prefs(ctx).sp.edit().remove(Prefs.LANGUAGES).apply()

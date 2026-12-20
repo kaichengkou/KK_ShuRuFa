@@ -133,10 +133,8 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     // ---- layout -------------------------------------------------------------------------
 
-    /**
-     * 换语言: the new keyboard enters from the side [slide] (−1 left, 1 right). Keep the
-     * alphabets on adjacent surfaces, so two sets of letters never overlap.
-     */
+    /** Keep the board anchored while the new alphabet settles into place. */
+    private val fadePaint = Paint()
     private var ghost: android.graphics.Bitmap? = null
     private var takingSnapshot = false
     private var paintedSpaceLabel: String? = null
@@ -156,7 +154,6 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         tappedKey = k; keyTapT.set(0f); keyTapT.animateTo(1f, dur(KEY_TAP_MS), Motion.LINEAR); postShortFrame()
     }
     private fun tapOf(k: Key) = if (k === tappedKey) keyTapT.value else 1f
-    private var swapDir = 0
 
     private fun finishSwap() {
         val old = ghost ?: return
@@ -180,8 +177,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 try { draw(Canvas(b)) } finally { takingSnapshot = false }
                 b
             }.getOrNull()
-            swapDir = slide.coerceIn(-1, 1)
-            swap.set(0f); swap.animateTo(1f, dur(Motion.PANEL), Motion.MOVE)
+            swap.set(0f); swap.animateTo(1f, dur(148), Motion.ENTER)
         } else if (newRows !== rows) finishSwap()
         val changed = newRows !== rows
         rows = newRows
@@ -296,13 +292,11 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         if (paper) Paper.grain(c, width, height, t.dark)
         val g = ghost
         val sp = swap.value
-        val travel = width.toFloat()
         if (g != null) {
-            val incoming = (swapDir * (1f - sp) * travel).roundToInt().toFloat()
-            c.drawBitmap(g, incoming - swapDir * travel, 0f, null)
-            c.save()
-            c.translate(incoming, 0f)
-            c.clipRect(0, 0, width, height)
+            fadePaint.alpha = ((1f - sp) * (1f - sp) * 255).toInt().coerceIn(0, 255)
+            c.drawBitmap(g, 0f, 0f, fadePaint)
+            c.saveLayerAlpha(0f, 0f, width.toFloat(), height.toFloat(), (sp * 255).toInt().coerceIn(0, 255))
+            c.translate(0f, dp(3f) * (1f - sp))
         }
         val r = dp(prefs.keyRadiusDp)
         val borders = prefs.keyBorders
@@ -471,10 +465,11 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val single = label.codePointCount(0, label.length) <= 1
         val mode = look.hintMode
         // 只第一排数字: a key's corner shows its digit only
-        val hints = mode == "all" || (mode == "digits" && k.flicks[Dir.UP]?.label?.singleOrNull()?.isDigit() == true)
+        val clean = label == "。" || label == "." || label == "…" || label == "……"
+        val hints = !clean && (mode == "all" || (mode == "digits" && k.flicks[Dir.UP]?.label?.singleOrNull()?.isDigit() == true))
         val fl = k.flicks
         val up = hints && fl.containsKey(Dir.UP)
-        val fourWay = look.showAllHints && mode == "all"
+        val fourWay = hints && look.showAllHints && mode == "all"
         val down = fourWay && fl.containsKey(Dir.DOWN)
         // Respect both size sliders. On compact keys give upper/lower hints separate bands,
         // then fit the main character between them rather than shrinking only by width.
@@ -1092,6 +1087,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 overlay?.hidePreview()
                 locateIn(overlay)
                 overlay?.showOptionRows(onLayer(activeRect!!), keyH, opts, lastX + layerOffset[0], selectFirst = k.fn == null)
+                if (k.fn == Fn.LANGUAGE) overlay?.finishMenu(this) { listener?.onOption(k, it) }
                 listener?.onFeedback(Feel.POPUP)
             }
         }
@@ -1118,6 +1114,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
             Mode.POPUP -> {
                 val popup = overlay
                 if (k.fn == null) popup?.selected()?.let { listener?.onOption(k, it) }
+                else if (k.fn == Fn.LANGUAGE) popup?.endLanguageHold(this)
                 else popup?.finishMenu(this) { listener?.onOption(k, it) }
             }
             Mode.SPACE_SWIPE -> {
@@ -1142,6 +1139,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
             else -> {}
         }
         bsArmed = null
+        if (mode == Mode.POPUP && !commit) overlay?.dismissMenu(this)
         if (mode == Mode.POPUP && (!commit || k?.fn == null)) overlay?.hideOptions()
         // the label springs home from wherever the finger left it
         spaceOffset.enabled = Motion.on(prefs)

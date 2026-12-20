@@ -53,6 +53,11 @@ class EllipsisTest {
         assertEquals("好。。", typing("zh") { _, tap -> tap("好"); tap("。"); pause(500); tap("。") })
     }
 
+    @Test fun doubleTapAfterNumberAndOrdinaryDecimals() {
+        assertEquals("3……", typing("zh") { _, tap -> tap("3"); tap("。"); tap("。") })
+        assertEquals("3.14", typing("zh") { _, tap -> tap("3"); tap("。"); tap("1"); tap("4") })
+    }
+
     @Test fun russian() {
         assertEquals("Да…", typing("ru,zh") { _, tap -> tap("Да"); tap("."); tap(".") })
     }

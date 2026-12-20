@@ -161,7 +161,7 @@ private fun KayGroups(prefs: Prefs) {
         Toggle(prefs, Prefs.KAY_AI_GREET, "这句话让 AI 来写", "每天傍晚请 AI 写好第二天的那一句（一天一次，只发日期、节日、节气和字数，不发你写的内容）。没有 AI 服务时用它自己的话", true)
     }
     Group("小K的声音") {
-        Note("在小K的页面上点喇叭，它说的话就有声音。咿呀：像 Coopanion 的 Coo、动物森友会的居民那样，每个字一个短短的音节，跟着字一个个冒出来，听得出语气，听不出字。第一次说话时，会在后台用手机自带的中文语音把三百多个音节各念一遍存起来，之后就是这个声音；手机没有中文语音时用它自己合成的声音。")
+        Note("点亮喇叭，小K就会陪你说话。咿呀用一串短音节跟着字走，问句会扬起尾音。想听清每一个字，可以选朗读。")
         // 试听: what 小K sounds like now; each slider says a line when let go, so the voice is tuned by ear
         var feedback by remember { mutableStateOf("") }
         val playback = remember { com.kk.shurufa.ime.KayPlayback(ctx, prefs).apply { notice = { feedback = it } } }

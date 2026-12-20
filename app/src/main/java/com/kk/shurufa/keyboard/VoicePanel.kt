@@ -14,7 +14,7 @@ import com.kk.shurufa.Prefs
 import kotlin.math.min
 
 /**
- * 语音输入. One big round button (tap to start, tap again to finish) with rings that follow the
+ * 语音输入. One big round button (tap to start, tap again to finish) with two level traces that follow the
  * voice, one line under it (the sentence being heard, or what is going on), and the controls in
  * the corners: language and recognizer top left, 转文字 / 翻译 top right, 取消 bottom left,
  * 撤回上一句 and delete bottom right.
@@ -54,9 +54,11 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         set(v) {
             if (field != v) lit.animateTo(if (v == Look.LISTENING) 1f else 0f, dur(Motion.SWAP + 60))
             if (field != v && (v == Look.WORKING || v == Look.LOADING)) workSince = Motion.now()
-            if (field != v) readerChanged()
+            if (field != v) {
+                history.fill(0f); head = 0; level.set(0f)
+                readerChanged()
+            }
             field = v
-            if (v != Look.LISTENING) level.animateTo(0f, dur(200))
             invalidate()
         }
     var status = ""
@@ -85,10 +87,19 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private val arc = RectF()
     private val chipRect = RectF()
 
-    /** The voice level, 0..1, about thirty times a second while listening. */
+    // Magnitudes only. No PCM or transcript is kept in the graph.
+    private val history = FloatArray(40)
+    private var head = 0
+    internal fun magnitude(age: Int) = history[(head + history.size - 1 - age) % history.size]
+
     fun setLevel(v: Float) {
-        if (look != Look.LISTENING || !Motion.on(prefs) || SharkLife.saver) return
-        level.animateTo(v, 90)
+        if (look != Look.LISTENING || !v.isFinite() || !Motion.on(prefs) || SharkLife.saver) return
+        val x = ((v - .025f) / .975f).coerceIn(0f, 1f)
+        val prev = magnitude(0)
+        val value = prev + (x - prev) * (if (x > prev) .82f else .40f)
+        history[head] = value
+        head = (head + 1) % history.size
+        level.animateTo(value, 64)
         invalidate()
     }
 
@@ -124,47 +135,21 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     override fun onDetachedFromWindow() { super.onDetachedFromWindow(); handler.removeCallbacks(repeat); pressed = null }
 
-    private val wave = android.graphics.Path()
-    /** The voice, slowed: the waves swell with a phrase and settle in a pause, never twitch. */
-    private var swell = 0f
-    private var lastWave = 0L
-
-    /**
-     * 听的样子: three soft layers of water around the button. Each is a circle whose edge is moved
-     * by a few slow sine waves going round at their own pace, so the outline never repeats; the
-     * voice lifts the waves and the whole shape, the outer layers later and fainter, like ripples
-     * on a cup of tea. Silent, it breathes, barely.
-     */
+    /** Newest sample at the mic. Quiet input leaves only a fine dotted baseline. */
     private fun drawWaves(c: Canvas, cx: Float, cy: Float, r: Float, l: Float) {
-        val now = Motion.now()
-        val dt = if (lastWave == 0L) 16f else (now - lastWave).coerceIn(1, 64).toFloat()
-        lastWave = now
-        // rises quickly, falls slowly
-        val target = level.value
-        val k = if (target > swell) 1f - kotlin.math.exp(-dt / 70f) else 1f - kotlin.math.exp(-dt / 320f)
-        swell += (target - swell) * k
-        val sec = now / 1000f
-        val breath = 0.5f + 0.5f * kotlin.math.sin(sec * 2.1f)
-        val layers = 3
-        for (i in layers - 1 downTo 0) {
-            val f = i / (layers - 1f)                     // 0 inner … 1 outer
-            val v = swell * (1f - 0.35f * f)
-            val base = r * (1.06f + 0.16f * f + (0.22f + 0.2f * f) * v + 0.02f * breath)
-            val amp = r * (0.012f + (0.05f + 0.04f * f) * v)
-            wave.reset()
-            val n = 96
-            for (j in 0..n) {
-                val a = (j % n) * (2 * Math.PI.toFloat() / n)
-                val d = kotlin.math.sin(3 * a + sec * (1.3f + 0.4f * i)) * 0.55f +
-                    kotlin.math.sin(5 * a - sec * (1.9f - 0.3f * i) + i) * 0.3f +
-                    kotlin.math.sin(8 * a + sec * 2.7f + 2f * i) * 0.15f * v
-                val rr = base + amp * d
-                val x = cx + rr * kotlin.math.cos(a); val y = cy + rr * kotlin.math.sin(a)
-                if (j == 0) wave.moveTo(x, y) else wave.lineTo(x, y)
-            }
-            wave.close()
-            bg.color = Colors.fade(theme.accentSoft, l * (1f - 0.42f * f))
-            c.drawPath(wave, bg)
+        val start = r * 1.33f + dp(5f)
+        val columns = ((cx - start - dp(14f)) / dp(6f)).toInt().coerceIn(0, history.size)
+        val radius = dp(1.55f)
+        bg.color = Colors.fade(theme.accent, .12f * l)
+        c.drawCircle(cx, cy, r * (1.10f + .17f * level.value), bg)
+        for (i in 0 until columns) {
+            val amp = magnitude(i)
+            val fade = 1f - .74f * i / columns
+            val h = radius + amp * r * .93f * fade
+            bg.color = Colors.fade(theme.accent, l * fade * (.32f + .68f * amp))
+            val d = start + i * dp(6f)
+            c.drawRoundRect(cx - d - radius, cy - h, cx - d + radius, cy + h, radius, radius, bg)
+            c.drawRoundRect(cx + d - radius, cy - h, cx + d + radius, cy + h, radius, radius, bg)
         }
     }
 
@@ -201,14 +186,12 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val r = min((room / 1.38f).coerceAtLeast(dp(15f)), min(width, height) * 0.17f)
         val cx = width / 2f
         var again = lit.running
-        // the waves and the level follow the microphone, which reports about 31 times a second:
-        // that many frames show all there is, for as long as it listens
+        // No continuous draw loop during silence.
         var slow = level.running
         val l = lit.value
         val motion = Motion.on(prefs) && !SharkLife.saver
         if (l > 0.01f && motion) {
             drawWaves(c, cx, cy, r, l)
-            slow = true
         } else if (l > 0.01f) {
             bg.color = t.accentSoft
             c.drawCircle(cx, cy, r * 1.22f, bg)

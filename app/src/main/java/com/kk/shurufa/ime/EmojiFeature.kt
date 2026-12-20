@@ -72,7 +72,7 @@ class EmojiFeature(private val host: Host) {
     private lateinit var rail: GridPanel
     private lateinit var cells: GridPanel
     /** Tab of the emoji panel: 0 最近, 1..n the groups, n+1 颜文字. */
-    private var tab = 0
+    private var tab = if (recent.isEmpty()) 1 else 0
     private var shown: List<String> = emptyList()
 
     fun build(): View {
@@ -86,21 +86,28 @@ class EmojiFeature(private val host: Host) {
         }
         cells = GridPanel(ctx, prefs).apply {
             theme = host.kbTheme; columns = 8; rowHeightDp = 42f; textSp = 23f; cellStyle = GridPanel.CellStyle.PLAIN
+            cellGapDp = 0f
+            cellPadDp = 3f
             emptyText = "发过的表情会出现在这里"
             onItem = { i -> shown.getOrNull(i)?.let { type(it) } }
             onFeedback = { k -> host.haptics.play(if (k == Feel.POPUP) HapticEvent.POPUP else HapticEvent.LETTER) }
             overlay = host.overlay
             // 长按选肤色: the emoji and its forms, six to a row (one row per man/woman form)
+            holdCaption = { i -> shown.getOrNull(i)?.let { e ->
+                data.displayName(e) ?: data.displayName(base(e)) ?: if (e in kaomoji || e in recentKao) "颜文字" else "表情"
+            } }
             longOptionRows = { i -> shown.getOrNull(i)?.let { variantRows(it) }.orEmpty() }
             onLongOption = { _, o -> type(o.text); refreshKeepScroll() }
         }
         val dp = ctx.resources.displayMetrics.density
         top.addView(rail, LinearLayout.LayoutParams((66 * dp).toInt(), ViewGroup.LayoutParams.MATCH_PARENT))
         top.addView(cells, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
-        val bottom = host.newKeyboard()
+        val bottom = host.newKeyboard().apply {
+            padTopDp = 2f
+            heightScale = (42f / prefs.keyHeightDp).coerceIn(.75f, 1f)
+        }
         bottom.setRows(listOf(listOf(
-            Key(fn = Fn.ABC, label = "ABC", width = 1.5f, style = com.kk.shurufa.keyboard.KeyStyle.TINT), Key(fn = Fn.SPACE, width = 4f),
-            Key(fn = Fn.BACKSPACE, width = 1.5f), Key(fn = Fn.ENTER, width = 1.5f),
+            Key(fn = Fn.BACKSPACE), Key(fn = Fn.ENTER),
         )))
         panel.addView(top, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         panel.addView(bottom, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -115,18 +122,20 @@ class EmojiFeature(private val host: Host) {
         rail.selectedIndex = tab + 1
         rail.railIcons = listOf("search")
         rail.setItems(listOf("查找", "最近") + groups.map { it.first } + "颜文字", resetScroll = false)
-        val kao = tab == kaoTab
+        val kao = tab == kaoTab && groups.isNotEmpty()
+        cells.emptyText = if (groups.isEmpty() && tab != 0) "正在整理表情…" else "发过的表情会出现在这里"
         shown = when {
             tab == 0 -> recent.toList()
             kao -> (recentKao + kaomoji).distinct()
             else -> groups.getOrNull(tab - 1)?.second.orEmpty()
         }
         // kaomoji are wide: three to a row, in text size
-        cells.columns = if (kao) 3 else 8
+        val available = (ctx.resources.configuration.screenWidthDp - 66).coerceAtLeast(160)
+        cells.columns = if (kao) (available / 100).coerceIn(2, 5) else (available / 40).coerceIn(4, 12)
         cells.textSp = if (kao) 14f else 23f
         cells.rowHeightDp = if (kao) 44f else 42f
         // cells with skin tones or man/woman forms get a corner mark
-        cells.marks = if (kao) emptySet() else shown.indices.filter { data.variants.containsKey(base(shown[it])) }.toSet()
+        updateMarks(kao)
         cells.setItems(shown)
     }
 
@@ -137,6 +146,7 @@ class EmojiFeature(private val host: Host) {
             in 1..groups.size -> groups[tab - 1].second
             else -> return
         }
+        updateMarks(false)
         cells.setItems(shown, resetScroll = false)
     }
 
@@ -156,14 +166,16 @@ class EmojiFeature(private val host: Host) {
     }
 
     /** The base emoji a shown one belongs to (a recent skin tone maps back to its base). */
-    private fun base(e: String): String = if (data.variants.containsKey(e)) e
-        else data.variants.entries.firstOrNull { e in it.value }?.key ?: e
+    private fun base(e: String) = data.base(e)
+    private fun updateMarks(kao: Boolean) {
+        cells.marks = if (kao) emptySet() else shown.indices.filterTo(hashSetOf()) { base(shown[it]) in data.variants }
+    }
 
     private fun variantRows(shown: String): List<List<Output>> {
         val b = base(shown)
         val glyphs = Paint()
         val forms = data.variants[b].orEmpty().filter { glyphs.hasGlyph(it) }
-        if (forms.isEmpty()) return emptyList()
+        if (forms.isEmpty()) return listOf(listOf(Output.of(shown)))
         return (listOf(b) + forms).chunked(6).map { row -> row.map { Output.of(it) } }
     }
 

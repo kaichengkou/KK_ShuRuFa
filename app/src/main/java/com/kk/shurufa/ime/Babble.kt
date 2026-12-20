@@ -63,7 +63,7 @@ object Babble {
         1 to floatArrayOf(.8f, .8f), 2 to floatArrayOf(-.6f, 1.6f), 3 to floatArrayOf(-1f, -1.8f, -.6f),
         4 to floatArrayOf(1.6f, -1.2f), 5 to floatArrayOf(-.8f, -.8f),
     )
-    private const val TONE_AMOUNT = .35f
+    private const val TONE_AMOUNT = .60f
     private const val GAIN = .5f
     /** Little words said in passing: the first to go when the voice is behind. */
     private const val WEAK = "的了吗呢吧啊着过地得么呀哦嘛啦哈呗"
@@ -251,16 +251,16 @@ object Babble {
     /** The unit's playback speed at eight points along it: the phrase's line, the tone, a question's rise. */
     private fun curve(u: Unit, rate: Float, wobble: Float): FloatArray {
         val q = u.end == '?' || u.end == '？'; val ex = u.end == '!' || u.end == '！'; val last = u.pos == u.of - 1
-        var st = (if (u.pos == 0) .8f else 0f) - .06f * u.pos + (wobble - .5f) * .4f + (if (ex) 1f else 0f) + (if (u.stress) 1f else 0f)
+        var st = (if (u.pos == 0) .8f else 0f) - .10f * min(10, u.pos) + (wobble - .5f) * 1.8f + (if (ex) 1f else 0f) + (if (u.stress) 1f else 0f)
         var bend = 0f
         if (q && u.pos == u.of - 2) st += 1.5f
-        if (q && last) { st += 2f; bend = 3f }
+        if (q && last) { st += 2f; bend = 3.8f }
         if (u.end == '…' && last) st -= .8f
         val tone = TONES[u.tone] ?: floatArrayOf(0f, 0f)
         return FloatArray(8) { k ->
             val p = k / 7f; val x = p * (tone.size - 1); val a = floor(x).toInt(); val b = min(tone.size - 1, a + 1)
             val ts = (tone[a] + (tone[b] - tone[a]) * (x - a)) * TONE_AMOUNT
-            rate * 2f.pow((st + ts + bend * p) / 12f)
+            rate * 2f.pow((st + ts + bend * p + .85f * sin(PI.toFloat() * p)) / 12f)
         }
     }
 
@@ -298,67 +298,48 @@ object Babble {
         return ShortArray(total) { (tanh(mix[it] * 1.1f) * 32000f).toInt().toShort() }
     }
 
-    // ---- the bank made here, for before the phone's voice is ready or where there is none ----
-
-    /** The pitch the made-up units are at. */
+    // A compact voice made from a soft glottal pulse. Each syllable has its own
+    // short consonant and a steady vowel nucleus. Leave space between the notes.
     const val MADE_HZ = 300f
 
-    /**
-     * A unit made from nothing: a voice at [MADE_HZ] through the formants of the syllable's vowels
-     * (gliding from one to the next in ai, ao, iu…), its initial as a burst of breath or a hum, a
-     * nasal ending softer and darker. Toy-like rather than human, which suits a small shark.
-     */
     fun madeUnit(key: String, rate: Int): FloatArray {
         val (ini, fin) = split(key)
-        val vowelSec = .105; val onsetSec = when (ini) {
-            "s", "sh", "x", "f", "h" -> .045; "c", "ch", "q", "p", "t", "k" -> .03; "z", "zh", "j" -> .02
-            "m", "n", "l", "r" -> .028; else -> .008
-        }
-        val n = ((onsetSec + vowelSec) * rate).toInt()
-        val out = FloatArray(n)
-        var seed = key.hashCode().toLong() and 0x7fffffff
-        fun noise(): Float { seed = (seed * 1103515245 + 12345) and 0x7fffffff; return seed / 1073741824f - 1f }
-        val onsetN = (onsetSec * rate).toInt()
-        // the initial: breath for the fricatives and aspirates (higher for s, x), a hum for nasals and l
-        var prev = 0f
-        for (i in 0 until onsetN) {
-            val p = i.toFloat() / onsetN
-            val x = noise()
-            val hi = x - prev; prev = x
-            out[i] = when (ini) {
-                "s", "x", "c", "q", "z", "j" -> hi * .22f * p
-                "sh", "ch", "zh" -> (hi * .5f + x * .5f) * .18f * p
-                "f", "h", "p", "t", "k" -> x * .12f * (if (ini in setOf("p", "t", "k")) (1 - p) else p)
-                "m", "n", "l", "r" -> sin(2 * PI * MADE_HZ * i / rate).toFloat() * .22f * p
-                else -> 0f
-            }
-        }
-        // the vowel: harmonics of the voice, each as loud as the formants around it make it
+        val hiss = ini in listOf("s", "sh", "x", "f", "h", "c", "ch", "q", "zh", "z", "j")
+        val liquid = ini in listOf("m", "n", "l", "r", "y", "w")
+        val onset = rate * (if (hiss) 14 else if (liquid) 11 else 7) / 1000
         val path = formants(fin, ini)
-        val harmonics = (4500 / MADE_HZ).toInt()
-        val phase = DoubleArray(harmonics + 1)
-        val nasal = fin.endsWith("n") || fin.endsWith("ng")
-        for (i in onsetN until n) {
-            val p = (i - onsetN).toFloat() / (n - onsetN)
-            val seg = p * (path.size - 1); val a = floor(seg).toInt().coerceAtMost(path.size - 2); val w = seg - a
-            var f1 = path[a].first + (path[a + 1].first - path[a].first) * w
-            var f2 = path[a].second + (path[a + 1].second - path[a].second) * w
-            if (nasal && p > .65f) { val q = (p - .65f) / .35f; f1 += (280 - f1) * q; f2 += ((if (fin.endsWith("ng")) 900 else 1600) - f2) * q }
-            var s = 0.0
-            for (h in 1..harmonics) {
-                val f = h * MADE_HZ
-                val amp = res(f, f1, 90f) + .7f * res(f, f2, 130f) + .25f * res(f, 2700f, 200f)
-                phase[h] += 2 * PI * f / rate
-                s += amp * sin(phase[h]) / h.toDouble().pow(.8)
+        val vowel = path.maxBy { it.first }
+        val count = rate * (if (path.first() != path.last()) 63 else 56) / 1000
+        val out = FloatArray(onset + count)
+        var seed = key.hashCode()
+        var last = 0f
+        val step = 2 * PI * MADE_HZ / rate
+        for (i in 0 until onset) {
+            seed = seed * 1664525 + 1013904223
+            val x = seed.toFloat() / Int.MAX_VALUE
+            val attack = sin(PI * i / onset).toFloat()
+            out[i] = attack * when {
+                liquid -> .105f * sin(step * i).toFloat()
+                hiss -> .065f * (x - .35f * last)
+                else -> .045f * x
             }
-            val attack = min(1f, (i - onsetN) / (rate * .01f))
-            val release = min(1f, (n - i) / (rate * .03f))
-            val dark = if (nasal && p > .65f) .55f else 1f
-            out[i] = (s * attack * release * dark).toFloat()
+            last = x
         }
-        // as loud as a unit of the phone's voice ([trimUnit])
-        val vowel = rms(out, onsetN, n - onsetN).coerceAtLeast(1e-4)
-        for (i in onsetN until n) out[i] = (out[i] * .16 / vowel).toFloat()
+        // Fixed partials avoid watery sweeps and the hard nasal cut-off of the old tail.
+        val f1 = vowel.first * 1.15f + 80f
+        val f2 = vowel.second * 1.11f + 140f
+        for (h in 1..11) {
+            val f = MADE_HZ * h
+            val amp = (.48f / h + .72f * res(f, f1, 200f) + .36f * res(f, f2, 245f) +
+                .10f * res(f, 2900f, 260f)) / h.toFloat().pow(.36f)
+            val phase = h * h * .19
+            for (i in 0 until count) out[onset + i] += amp * sin(step * h * i + phase).toFloat()
+        }
+        val gain = (.174 / rms(out, onset, count).coerceAtLeast(.001)).toFloat()
+        for (i in 0 until count) {
+            val edge = min(1f, min(i / (.006f * rate), (count - 1 - i) / (.016f * rate)))
+            out[onset + i] *= gain * edge * edge * (3 - 2 * edge)
+        }
         return out
     }
 

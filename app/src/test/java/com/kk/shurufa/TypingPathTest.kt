@@ -734,6 +734,114 @@ class TypingPathTest {
         assertEquals("Сегодня ", text)
     }
 
+    @Test fun eachClipboardVisitGetsFiveSecondsButNeverBeyondFiveMinutes() {
+        val clip = KkImeService::class.java.getDeclaredField("clipboard")
+            .apply { isAccessible = true }.get(ime) as ClipboardFeature
+        val manager = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        fun waitMs(n: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(n))
+        fun revisit() { ime.onTool(Tool.QUICK); ime.onTool(Tool.QUICK) }
+        revisit()
+        manager.setPrimaryClip(ClipData.newPlainText("text", "早安"))
+        idle()
+        assertEquals("早安", clip.chip()?.text)
+        waitMs(5100)
+        repeat(3) { ime.syncBar() }
+        assertNull(clip.chip())
+        waitMs(6000)
+        revisit()
+        waitMs(4500)
+        assertEquals("早安", clip.chip()?.text)
+        waitMs(600)
+        assertNull(clip.chip())
+        revisit()
+        assertNull(clip.chip())
+        manager.setPrimaryClip(ClipData.newPlainText("text", "别忘了"))
+        idle()
+        clip.hidePreview()
+        waitMs(298000)
+        ime.syncBar()
+        assertEquals("别忘了", clip.chip()?.text)
+        waitMs(2100)
+        assertNull(clip.chip())
+        revisit()
+        assertNull(clip.chip())
+    }
+
+    @Test fun disabledLanguageIsAvailableOnlyInThisField() {
+        val prefs = Prefs(ctx)
+        prefs.put(Prefs.LANGUAGES, "ru")
+        lang("ru")
+        val globe = Key(fn = Fn.LANGUAGE)
+        val menu = ime.longOptions(globe)
+        assertEquals(setOf("§lang:ru", "§lang:zh", "§lang:en"), menu.map { it.text }.filter { it.startsWith("§lang:") }.toSet())
+        ime.onOption(globe, menu.single { it.text == "§lang:en" })
+        assertEquals("en", ime.language)
+        assertEquals(listOf("ru"), prefs.languages)
+        ime.onFunction(globe)
+        assertEquals("ru", ime.language)
+        lang("zh")
+        val info = EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT; packageName = "test.app" }
+        ime.onStartInputView(info, true)
+        assertEquals("zh", ime.language)
+        ime.onStartInputView(info, false)
+        assertEquals("ru", ime.language)
+    }
+
+    @Test fun generatedPairsCanNestAndUndoRestoresTheInteriorCaret() {
+        field.exposeSelection = true
+        type("（《")
+        assertEquals("（《》）", text)
+        back()
+        assertEquals("（）", text)
+        ime.editor.undo()
+        assertEquals("（《》）", text)
+        assertEquals(2, Selection.getSelectionStart(field.text))
+        back(2)
+        assertEquals("", text)
+        type("【好】")
+        assertEquals("【好】", text)
+        assertEquals(3, Selection.getSelectionStart(field.text))
+    }
+
+    @Test fun pairBeforeProseWrapSelectionAndLeaveManualCloserAlone() {
+        field.exposeSelection = true
+        fun set(s: String, a: Int, b: Int = a) {
+            fieldHas(s)
+            Selection.setSelection(field.text, a, b)
+            ime.onUpdateSelection(s.length, s.length, a, b, -1, -1)
+        }
+        set("读这本书。", 1)
+        type("《")
+        assertEquals("读《这本书。", text)
+        set("读这本书。", 1, 4)
+        type("《")
+        assertEquals("读《这本书》。", text)
+        ime.editor.undo()
+        assertEquals("读这本书。", text)
+        set("读。", 1)
+        type("“")
+        assertEquals("读“”。", text)
+        set("文（）", 2)
+        back()
+        assertEquals("文）", text)
+        set("左）", 1)
+        type("（")
+        assertEquals("左（）", text)
+        back()
+        assertEquals("左）", text)
+    }
+
+    @Test fun doubleChinesePeriodAfterAppSelectionUpdates() {
+        field.exposeSelection = true
+        fieldHas("好")
+        type("。")
+        ime.onUpdateSelection(1, 1, 2, 2, -1, -1)
+        type("。")
+        assertEquals("好……", text)
+        back()
+        assertEquals("好。。", text)
+    }
+
     @Test fun clipboardPreviewHasTwoAppearancesAndExpiresWithoutAnotherKey() {
         val clipboard = KkImeService::class.java.getDeclaredField("clipboard")
             .apply { isAccessible = true }.get(ime) as ClipboardFeature

@@ -127,7 +127,7 @@ class KayTest {
         }
         val moves = listOf("跳起" to com.kk.shurufa.keyboard.Shark.Pose(dy = -2), "挥鳍" to com.kk.shurufa.keyboard.Shark.Pose(com.kk.shurufa.keyboard.Shark.Face.HAPPY, wave = true),
             "蓄力" to com.kk.shurufa.keyboard.Shark.Pose(squash = true), "甩背鳍" to com.kk.shurufa.keyboard.Shark.Pose(flick = true),
-            "吐泡泡" to com.kk.shurufa.keyboard.Shark.Pose(com.kk.shurufa.keyboard.Shark.Face.LOOKUP, extra = com.kk.shurufa.keyboard.Shark.Extra.BUBBLES, phase = 3),
+            "眨眼挥鳍" to com.kk.shurufa.keyboard.Shark.Pose(com.kk.shurufa.keyboard.Shark.Face.WINK, wave = true),
             "睡着" to com.kk.shurufa.keyboard.Shark.Pose(com.kk.shurufa.keyboard.Shark.Face.SLEEP, extra = com.kk.shurufa.keyboard.Shark.Extra.Z, phase = 1))
         moves.forEachIndexed { i, (name, p) ->
             val x = i * col + col / 2; val y = (faceRows + 1) * col + col / 2
@@ -383,7 +383,7 @@ class KayTest {
             val b = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888); view.draw(Canvas(b))
             save(Bitmap.createBitmap(b, 0, col.top.coerceAtLeast(0), b.width, (col.bottom - col.top.coerceAtLeast(0)).coerceAtLeast(1)), name)
         }
-        fun panel() = KkImeService::class.java.getDeclaredField("panel").apply { isAccessible = true }.get(ime).toString()
+        fun panel() = KkImeService::class.java.getDeclaredField("panel").apply { isAccessible = true }.get(ime)?.toString()
         fun feature() = KkImeService::class.java.getDeclaredField("translate").apply { isAccessible = true }.get(ime) as com.kk.shurufa.ime.TranslateFeature
         // the 小K key: its page
         ime.onTool(Tool.AI); idle()

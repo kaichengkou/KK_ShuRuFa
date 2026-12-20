@@ -97,7 +97,10 @@ object VoiceText {
         }
         if (style == "chat") t = t.trimEnd('。', '.')
         if (t.isBlank()) return Edit(0, "")
-        if (!t.any { isCjk(it) }) return latin(t, before)
+        if (!t.any { isCjk(it) }) {
+            val result = latin(t, before)
+            return if (pangu) Edit(result.deleteBefore, spaced(result.insert, before.lastOrNull())) else result
+        }
         val prevChar = before.lastOrNull()
         when (style) {
             "none" -> {
@@ -107,7 +110,7 @@ object VoiceText {
                 if (continuing && prevChar != null && prevChar !in zhPunct && !prevChar.isWhitespace()) t = "，$t"
             }
         }
-        if (pangu) t = spaced(t)
+        if (pangu) t = spaced(t, prevChar)
         return Edit(0, t)
     }
     /** English, Russian: a space between sentences, a capital after a sentence end. */
@@ -121,11 +124,11 @@ object VoiceText {
     }
 
     /** A space between Chinese and Latin letters or digits (盘古之白). */
-    fun spaced(s: String): String {
+    fun spaced(s: String, previous: Char? = null): String {
         val sb = StringBuilder()
         for ((i, c) in s.withIndex()) {
-            if (i > 0) {
-                val p = s[i - 1]
+            val p = if (i > 0) s[i - 1] else previous
+            if (p != null) {
                 val pl = p.isLetterOrDigit() && !isCjk(p) && p.code < 0x3000
                 val cl = c.isLetterOrDigit() && !isCjk(c) && c.code < 0x3000
                 if ((isCjk(p) && cl) || (pl && isCjk(c))) sb.append(' ')

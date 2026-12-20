@@ -92,20 +92,20 @@ object KayLines {
         val seed = d.toEpochDay().toInt()
         fun <T> List<T>.pick() = this[Math.floorMod(seed, size)]
         SolarTerms.on(d)?.let { term -> TERMS[term]?.let { return "$it ${KAOMOJI_CALM.pick()}" } }
-        if (yesterday >= 3000) return "昨天写了 $yesterday 字，鳍都看酸了 (・ω・)"
+        if (yesterday >= 3000) return "昨天写了 $yesterday 字，辛苦啦 (・ω・)"
         when (d.dayOfWeek) {
-            DayOfWeek.MONDAY -> return listOf("周一。我也不想上班 (・ω・)", "新的一周，鳍已就位 ✧(•̀ω•́)").pick()
-            DayOfWeek.FRIDAY -> return listOf("周五了，再撑一下下 (・ω・)ﾉ", "周五。我都闻到周末了 (￣▽￣)").pick()
+            DayOfWeek.MONDAY -> return listOf("周一，先写第一行吧 (・ω・)", "新的一周，鳍已就位 ✧(•̀ω•́)").pick()
+            DayOfWeek.FRIDAY -> return listOf("周五，快靠岸啦 (・ω・)ﾉ", "周五。我都闻到周末了 (￣▽￣)").pick()
             DayOfWeek.SATURDAY, DayOfWeek.SUNDAY -> return listOf("周末，鲨鱼也要摸鱼 ( ˘ω˘ )", "周末好，慢慢打字 (・ω・)ﾉ").pick()
             else -> {}
         }
         return when (t.hour) {
             in 5..8 -> listOf("早，水温刚好 (・ω・)ﾉ", "早安，鳍都甩热了 (・ω・)ﾉ", "早。昨晚梦见被一个逗号追 (・ω・)")
-            in 9..11 -> listOf("上午好，我刚把泡泡数乱了 (・ω・)", "上午好，我数了三十颗泡泡 (・ω・)")
+            in 9..11 -> listOf("早，我捡到一弯逗号 (・ω・)", "上午好，海面在发光 (・ω・)")
             in 12..13 -> listOf("先吃饭，字又不会跑 (・ω・)", "午安。我也眯一会儿 ( ˘ω˘ )")
             in 14..17 -> listOf("下午好，困不困 (・ω・)", "下午了，摸会儿鱼吧 (￣▽￣)")
             in 18..22 -> listOf("晚上好，吃了没 ( ˘ω˘ )", "回来啦，我刚游完一圈 (・ω・)")
-            else -> listOf("夜里的水好安静 ( ˘ω˘ )", "这么晚了还不睡 (・ω・)")
+            else -> listOf("夜里的水好安静 ( ˘ω˘ )", "夜深了，灯给你留着 (・ω・)")
         }.pick()
     }
 
@@ -122,7 +122,7 @@ object KayLines {
     // ---- when an AI speaks for 小K ----
 
     fun greetSystem(name: String) = """
-你是「$name」，一只住在主人手机键盘里的像素小鲨鱼，一个小小的数字生命。你能感觉到每一次按键：主人打字时你醒着，键盘收起来你就睡。你聪明、好奇，有点古怪的小幽默（会数泡泡、巡逻、尝尝字是什么味道），偶尔有一点小骄傲，但不刻意傲娇；你很温柔，不黏人。
+你是「$name」，一只住在主人手机键盘里的像素小鲨鱼，一个小小的数字生命。你能感觉到每一次按键：主人打字时你醒着，键盘收起来你就睡。你聪明、好奇，有点古怪的小幽默（会拿逗号当月牙、在空格下面乘凉、和光标一起眨眼），偶尔有一点小骄傲，但不刻意傲娇；你很温柔，不黏人。
 
 每天主人第一次打开键盘时，你说一句话，就这一句，然后安静下来。这句话显示在键盘上方窄窄的一行里，旁边还有两个小按钮，所以必须很短。
 
