@@ -73,6 +73,24 @@ class KayTest {
         assertNull(KayLines.cleanLine("这是一句很长很长的话，长到放不进键盘上的那一行里，所以不要它了"))
     }
 
+    @Test fun wakeCueExpiresIsConsumedOnceAndNeverSurvivesForget() {
+        val kay = Kay(ctx, Prefs(ctx))
+        fun ask(now: Long, allowed: Boolean = true) = kay.chatUser("嗯？", allowed, now).contains("点醒")
+        kay.justWoke(10L)
+        assertTrue(ask(20))
+        assertFalse(ask(30))
+        kay.justWoke(100L)
+        assertFalse(ask(46000))
+        kay.justWoke(100L)
+        assertFalse(ask(110, false))
+        kay.justWoke(100L)
+        kay.forgetTalk()
+        assertFalse(ask(110))
+        repeat(15) { kay.heard("早", "鱼".repeat(900)) }
+        assertEquals(20, kay.talk.size)
+        assertTrue(kay.chatUser("最后一句").let { it.length < 2600 && it.endsWith("最后一句") })
+    }
+
     @Test fun oneLineADayAndTalking() {
         val prefs = Prefs(ctx)
         prefs.state.edit().clear().commit()
@@ -87,7 +105,7 @@ class KayTest {
         // what was said stays in the conversation only
         kay.forgetTalk()
         assertEquals("那周四早点睡 (・ω・)", kay.heard("周五要考俄语", "那周四早点睡 (・ω・)\n"))
-        assertTrue(kay.chatUser("在吗").contains("主人：周五要考俄语"))
+        assertTrue(kay.chatUser("在吗").contains("对方：周五要考俄语"))
         assertFalse(kay.chatSystem().contains("记住"))
         assertFalse(File(ctx.filesDir, "kay_memory.txt").exists())
         // the cap on talking

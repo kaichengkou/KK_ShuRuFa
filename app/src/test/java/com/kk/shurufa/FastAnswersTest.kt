@@ -142,5 +142,55 @@ class FastAnswersTest {
         assertTrue(System.currentTimeMillis() - t0 > 0)
     }
 
+    @Test fun bothStagesCanCoexistWithoutSpeculatingOrReusingAStaleSentence() {
+        for (c in listOf(false, true)) for (a in listOf(false, true)) {
+            p.put(Prefs.AI_ASSIST, AiAssist.of(a, c))
+            assertEquals(c, p.cloudPredict)
+            assertEquals(a, p.aiCandidate)
+        }
+        p.put(Prefs.AI_PROVIDER, "gemini|gemini-3.5-flash-lite")
+        val cloud = CloudPredict(p) {}
+        val ai = com.kk.shurufa.ime.AiCandidate(p) {}
+        var before = "早上"
+        fun update() = ai.update("nihaoya", 3, "你好吗", { before }, true)
+        cloud.prefetch("你好吗", { error("must not prefetch") }, true)
+        repeat(4) { update() }
+        until(3500) { ai.answerFor("nihaoya") != null }
+        assertEquals(1, asked.size)
+        assertTrue(asked.first().contains("早上"))
+        before = "晚上"
+        update()
+        assertTrue(ai.answerFor("nihaoya") == null)
+        ai.clear()
+        cloud.update("我说你好", true)
+        until(3500) { cloud.answerFor("我说你好").isNotEmpty() }
+        assertEquals(2, asked.size)
+        assertTrue(asked.last().endsWith("我说你好"))
+        assertEquals(listOf("世界", "朋友们", "晚安"),
+            CloudPredict.merge(listOf("世界", "晚安"), listOf("朋友们", "世界")))
+    }
+
+    @Test fun noRequestsForSensitivePastes() {
+        p.put(Prefs.AI_ASSIST, AiAssist.BOTH)
+        p.put(Prefs.AI_PROVIDER, "gemini|gemini-3.5-flash-lite")
+        val cloud = CloudPredict(p) {}
+        val ai = com.kk.shurufa.ime.AiCandidate(p) {}
+        cloud.update("验证码 123456。", true)
+        ai.update("nihaoya", 3, "你好吗", { "a@example.org" }, true)
+        until(800) { asked.isNotEmpty() }
+        assertTrue(asked.isEmpty())
+    }
+
+    @Test fun matchingReadingsCanBeAbbreviatedButMustAccountForAllOfTheInput() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val tones = com.kk.shurufa.ime.PinyinTones(ctx).apply { preload() }
+        assertTrue(tones.plausibleSentence("明天去公园", "mingtianqugongyuan"))
+        assertTrue(tones.plausibleSentence("明天去公园", "mtqgy"))
+        assertTrue(tones.plausibleSentence("重庆", "chong'qing"))
+        assertTrue(!tones.plausibleSentence("天气很好", "mingtianqugongyuan"))
+        assertTrue(!tones.plausibleSentence("明天", "mingtianqugongyuan"))
+        assertTrue(!tones.plausibleSentence("AI：明天", "mingtian"))
+    }
+
     companion object { const val LITE_MS = 400L }
 }

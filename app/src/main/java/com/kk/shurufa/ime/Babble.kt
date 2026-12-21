@@ -12,7 +12,7 @@ import kotlin.math.tanh
 /**
  * 小K's 咿呀: while its bubble types, each character is said as one short syllable from a bank, the
  * way the villagers of Animal Crossing talk and as Coopanion's Coo does. Not words: a voice that
- * follows the text. The bank holds one pitch-flat unit per toneless Mandarin syllable; the pitch is
+ * follows the text. The bank holds short consonant-vowel grains shared between related syllables; the pitch is
  * set by how fast a unit is played, so a unit played higher is shorter.
  *
  * Two clocks, as in Coo: the bubble shows characters at its own pace (pausing after punctuation),
@@ -33,7 +33,7 @@ object Babble {
     }
 
     /** How the voice sounds: its pitch, the most units started a second, and the level. */
-    class Voice(val hz: Float = 300f, val perSecond: Float = 13f)
+    class Voice(val hz: Float = 390f, val perSecond: Float = 13f)
 
     /** A unit placed in time: [startMs] from the start, [rate] its playback speed at each eighth of it. */
     class Placed(val unit: Unit, val startMs: Double, val curve: FloatArray, val gain: Float)
@@ -51,12 +51,12 @@ object Babble {
     /** Seconds the voice keeps silent after each pause mark; marks in a row add up. */
     private val VOICE_GAP = mapOf(
         ',' to .14, '，' to .14, '、' to .14, ';' to .2, '；' to .2, ':' to .2, '：' to .2,
-        '.' to .45, '。' to .45, '!' to .5, '！' to .5, '?' to .5, '？' to .5, '…' to .3, '~' to .1, '～' to .1,
+        '.' to .26, '。' to .26, '!' to .27, '！' to .27, '?' to .3, '？' to .3, '…' to .3, '~' to .1, '～' to .1,
     )
     /** Steps the bubble waits on each pause mark, so the text breathes where the voice does. */
     private val TEXT_PAUSE = mapOf(
         ',' to 5.0, '，' to 5.0, '、' to 5.0, ';' to 6.0, '；' to 6.0, ':' to 6.0, '：' to 6.0,
-        '.' to 9.0, '。' to 9.0, '!' to 9.0, '！' to 9.0, '?' to 9.0, '？' to 9.0, '…' to 4.0, '~' to 3.0, '～' to 3.0,
+        '.' to 6.0, '。' to 6.0, '!' to 6.0, '！' to 6.0, '?' to 6.0, '？' to 6.0, '…' to 4.0, '~' to 3.0, '～' to 3.0,
     )
     /** Each tone as semitones over the unit (start, …, end), scaled by [TONE_AMOUNT]; 5 is the neutral tone. */
     private val TONES = mapOf(
@@ -216,6 +216,8 @@ object Babble {
             val lag = t - now
             if (!final && (lag > 2 * MAX_LAG || (lag > MAX_LAG && weak))) return null
             last = t; end = max(end, t + len); gap = 0.0
+            // Leave room for the mouth to close. Low pitches must not pile up.
+            free = t + len * (if (weak) .77 else .86)
             return t
         }
     }
@@ -240,8 +242,16 @@ object Babble {
             for (u in byAt[i].orEmpty()) {
                 val own = length(u.key) ?: continue
                 val rate = voice.hz / unitHz(u.key)
-                val start = clock.place(now, u.weak, u.pos >= u.of - 2, voice.perSecond, own / rate) ?: continue
-                placed += Placed(u, start * 1000, curve(u, rate, random()), GAIN * (if (u.end == '!' || u.end == '！') 1.26f else 1f))
+                val pitches = curve(u, rate, random())
+                val duration = own * pitches.map { 1.0 / it }.average()
+                val start = clock.place(now, u.weak, u.pos >= u.of - 2, voice.perSecond, duration) ?: continue
+                val gain = when {
+                    u.weak -> .86f
+                    u.pos == 0 && u.end in listOf('!', '！') -> 1.15f
+                    u.stress -> 1.08f
+                    else -> 1f
+                }
+                placed += Placed(u, start * 1000, pitches, GAIN * gain)
             }
         }
         val voiceEnd = (clock.end * 1000).toLong()
@@ -252,9 +262,10 @@ object Babble {
     private fun curve(u: Unit, rate: Float, wobble: Float): FloatArray {
         val q = u.end == '?' || u.end == '？'; val ex = u.end == '!' || u.end == '！'; val last = u.pos == u.of - 1
         var st = (if (u.pos == 0) .8f else 0f) - .10f * min(10, u.pos) + (wobble - .5f) * 1.8f + (if (ex) 1f else 0f) + (if (u.stress) 1f else 0f)
-        var bend = 0f
+        if (u.pos % 3 == 1) st -= .7f
+        var bend = if (last && !q) -1.65f else -.55f
         if (q && u.pos == u.of - 2) st += 1.5f
-        if (q && last) { st += 2f; bend = 3.8f }
+        if (q && last) { st += 1.35f; bend = 3.15f }
         if (u.end == '…' && last) st -= .8f
         val tone = TONES[u.tone] ?: floatArrayOf(0f, 0f)
         return FloatArray(8) { k ->

@@ -98,18 +98,41 @@ class BabbleTest {
     }
 
     /** A line in the made-up voice as a WAV (build/screens/babble.wav), to listen to. */
+    @Test fun packedBankCoversEveryReadingAndRetainsVowelContrast() {
+        assertEquals(134400, BabbleBank.load(ctx).size)
+        val all = BabbleBank.keys(tones, ctx)
+        val units = BabbleBank.sounds(ctx, all)
+        assertTrue(units.units.values.all { it.hz == 390f && it.pcm.any { x -> abs(x) > .1f } })
+        assertTrue(BabbleBank.index("miao") != BabbleBank.index("mi"))
+        assertEquals(BabbleBank.index("ma"), BabbleBank.index("mang"))
+    }
+
     @Test fun aSample() {
         val p = Prefs(ctx)
-        val (_, pcm) = KayBabble(ctx, p).make("你好呀！我是小K，住在你的键盘里。今天想写点什么？")
+        val voice = KayBabble(ctx, p)
+        val old = p.sp.all[Prefs.KAY_PITCH]
+        try {
+            for ((file, hz) in listOf("babble" to 390, "soft" to 350, "bright" to 430)) {
+                p.put(Prefs.KAY_PITCH, hz)
+                save(file, voice.make("你好呀！我是小K，住在你的键盘里。今天想写点什么？").second)
+            }
+            p.put(Prefs.KAY_PITCH, 390)
+            save("wake", voice.make("嗯？到我值班了？醒了醒了。鳍还没醒。").second)
+        } finally {
+            if (old is Int) p.put(Prefs.KAY_PITCH, old) else p.sp.edit().remove(Prefs.KAY_PITCH).apply()
+        }
+    }
+
+    private fun save(name: String, pcm: ShortArray) {
         File("build/screens").mkdirs()
         val data = ByteBuffer.allocate(pcm.size * 2).order(ByteOrder.LITTLE_ENDIAN).also { b -> pcm.forEach { b.putShort(it) } }.array()
         val h = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
         h.put("RIFF".toByteArray()).putInt(36 + data.size).put("WAVE".toByteArray()).put("fmt ".toByteArray()).putInt(16)
             .putShort(1).putShort(1).putInt(BabbleBank.RATE).putInt(BabbleBank.RATE * 2).putShort(2).putShort(16)
             .put("data".toByteArray()).putInt(data.size)
-        File("build/screens/babble.wav").writeBytes(h.array() + data)
+        File("build/screens/$name.wav").writeBytes(h.array() + data)
         // and it reads back as the bank reads a phone's syllable
-        val (back, rate) = BabbleBank.readWav(File("build/screens/babble.wav"))!!
+        val (back, rate) = BabbleBank.readWav(File("build/screens/$name.wav"))!!
         assertEquals(BabbleBank.RATE, rate)
         assertEquals(pcm.size, back.size)
     }

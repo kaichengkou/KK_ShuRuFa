@@ -14,6 +14,11 @@ import com.kk.shurufa.online.Llm
  * many reasons, and each one restarting the pause would hold the request back for good).
  */
 class QuickAsk(private val prefs: Prefs) {
+    companion object {
+        // Ordinary text boxes are also used for codes and pasted secrets.
+        private val sensitive = Regex("""(?i)(?:\d{6,}|[\w.+-]+@[\w.-]+|https?://|(?:sk-|AIza|AQ\.|Bearer\s+)[\w.-]{8,}|(?:密码|验证码|口令|password|token)\s*[:：=]?\s*\S+)""")
+        internal fun privateContext(text: String) = sensitive.containsMatchIn(text)
+    }
     private val waiting = Handler(Looper.getMainLooper())
     /** Answers come on a handler of their own, so dropping what waits never drops an answer. */
     private val answers = Handler(Looper.getMainLooper())

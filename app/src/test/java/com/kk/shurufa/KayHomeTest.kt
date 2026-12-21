@@ -47,6 +47,17 @@ class KayHomeTest {
             }
         }
         step(2200)
+        // Resting and scripted naps used to be lost before the finger came up.
+        var wakes = 0
+        home.onWake = { wakes++ }
+        field("touchedAt").setLong(home, android.os.SystemClock.uptimeMillis() - 600000L)
+        step(66)
+        val stamp = android.os.SystemClock.uptimeMillis()
+        for (a in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP))
+            home.dispatchTouchEvent(MotionEvent.obtain(stamp, stamp, a, w * .25f, h * .72f, 0))
+        assertEquals(1, wakes)
+        step(1200)
+        assertTrue((field("bubble").get(home) as String) in com.kk.shurufa.keyboard.SharkTalk.WOKE)
         // poked a few times: it moves, answers, and is back in its place a while later
         val sx = w * 0.25f; val sy = h * 0.72f
         repeat(3) {
@@ -80,5 +91,12 @@ class KayHomeTest {
         step(9000)
         val bubble = field("bubble").get(home) as String
         if (bubble.contains("——")) assertEquals(bubble.substringBefore("\n——").length, field("bubbleFrom").getInt(home))
+
+        prefs.put(Prefs.KAY_QUIET, true)
+        home.entered()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(12000))
+        idle.run()
+        assertEquals("", field("bubble").get(home))
+        prefs.put(Prefs.KAY_QUIET, false)
     }
 }

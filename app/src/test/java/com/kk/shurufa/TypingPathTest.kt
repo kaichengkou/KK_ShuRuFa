@@ -1018,6 +1018,21 @@ class TypingPathTest {
         assertTrue(!ime.editor.selectMode)
     }
 
+    @Test fun documentEdgesPreserveSelectionAnchorAcrossLines() {
+        field.exposeSelection = true
+        fieldHas("甲乙\n丙🦈丁\n末")
+        Selection.setSelection(field.text, 4)
+        ime.editor.onSelection(4, 4)
+        ime.editor.selectMode = true
+        ime.editor.documentEdge(false)
+        assertEquals(4 to 0, caret())
+        ime.editor.documentEdge(true)
+        assertEquals(4 to field.text.length, caret())
+        ime.editor.selectMode = false
+        ime.editor.documentEdge(false)
+        assertEquals(0 to 0, caret())
+    }
+
     @Test fun explicitLineBreaksEmptyLinesAndOffsetOnlyEditors() {
         val cases = listOf(0 to (0 to 1), 1 to (0 to 1), 3 to (3 to 3), 4 to (4 to 7),
             6 to (4 to 7), 8 to (8 to 9), 10 to (10 to 10))

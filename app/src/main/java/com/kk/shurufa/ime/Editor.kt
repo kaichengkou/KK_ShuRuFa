@@ -784,6 +784,23 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
         if (!setRange(if (selectMode) anchor else target, target)) native()
     }
 
+    /** Hold Home/End. Never use a partial extracted window as the document end. */
+    fun documentEdge(end: Boolean) {
+        val conn = ic ?: return
+        fun native() = sendKey(if (end) KeyEvent.KEYCODE_MOVE_END else KeyEvent.KEYCODE_MOVE_HOME,
+            KeyEvent.META_CTRL_ON or shiftMeta())
+        if (secret) return native()
+        val et = conn.getExtractedText(ExtractedTextRequest(), 0)
+        val target = if (!end) 0 else {
+            if (et == null || et.startOffset != 0 || et.partialStartOffset >= 0) return native()
+            et.text?.length ?: return native()
+        }
+        val anchor = if (!selectMode) target else if (et != null && et.selectionStart >= 0 && et.startOffset >= 0)
+            et.startOffset + et.selectionStart else selStart
+        dirty()
+        if (anchor < 0 || !setRange(anchor, target)) native()
+    }
+
     fun selectAll() {
         if (!secret) {
             val et = ic?.getExtractedText(ExtractedTextRequest(), 0)

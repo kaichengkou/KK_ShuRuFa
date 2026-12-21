@@ -18,6 +18,7 @@ import com.kk.shurufa.Prefs
  */
 @SuppressLint("ViewConstructor")
 class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
+    var onDocumentEdge: ((Boolean) -> Unit)? = null
     var onAction: ((Fn) -> Unit)? = null
     var onFormat: ((Boolean) -> Unit)? = null
     var plain = prefs.clipPlain
@@ -76,7 +77,7 @@ class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     fun cancelGesture() {
-        handler.removeCallbacks(repeatRunnable)
+        handler.removeCallbacks(repeatRunnable); handler.removeCallbacks(holdEdge)
         formatDown = -1
         pressed?.press?.set(0f)
         pressed = null
@@ -128,6 +129,8 @@ class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
             val name = when {
                 b === center && selecting -> "${b.fn.said}，已开启"
                 !enabled(b) -> "${b.fn.said}，先选中文字"
+                b.fn == Fn.HOME -> "行首，长按到全文开头"
+                b.fn == Fn.END -> "行尾，长按到全文结尾"
                 else -> b.fn.said
             }
             Readable(name, RectF(r)) { fire(b) }
@@ -280,6 +283,14 @@ class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private fun blend(a: Int, b: Int, t: Float) = Colors.blend(a, b, t)
 
     // ---- touch ----
+    private val holdEdge = Runnable {
+        val b = pressed ?: return@Runnable
+        if (b.fn != Fn.HOME && b.fn != Fn.END) return@Runnable
+        pressed = null
+        release(b)
+        onFeedback?.invoke(Feel.POPUP)
+        onDocumentEdge?.invoke(b.fn == Fn.END)
+    }
     private var repeats = 0
     private val repeatRunnable = object : Runnable {
         override fun run() {
@@ -316,6 +327,7 @@ class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 val half = dp(prefs.keyGapDp) / 2
                 val b = dialAt(e.x, e.y) ?: buttons.firstOrNull { RectF(it.r).apply { inset(-half, -half) }.contains(e.x, e.y) } ?: return true
                 pressed = b; repeats = 0
+                if (b.fn == Fn.HOME || b.fn == Fn.END) handler.postDelayed(holdEdge, LongPress.delay(420))
                 b.press.animateTo(1f, dur(Motion.PRESS))
                 if (b.repeat) { fire(b); handler.postDelayed(repeatRunnable, 380) }
                 else onFeedback?.invoke(Feel.TOUCH)
@@ -330,16 +342,16 @@ class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
                     if (n != null && n !== b && n.kind == Kind.ARROW) {
                         b.press.animateTo(0f, dur(120)); n.press.animateTo(1f, dur(Motion.PRESS))
                         pressed = n; fire(n); invalidate()
-                    } else if (n == null || n === center) { handler.removeCallbacks(repeatRunnable); pressed = null; release(b) }
+                    } else if (n == null || n === center) { handler.removeCallbacks(repeatRunnable); handler.removeCallbacks(holdEdge); pressed = null; release(b) }
                     return true
                 }
                 if (b === center && dialAt(e.x, e.y) === center) return true
                 if (!RectF(b.r).apply { inset(-dp(16f), -dp(16f)) }.contains(e.x, e.y)) {
-                    handler.removeCallbacks(repeatRunnable); pressed = null; release(b)
+                    handler.removeCallbacks(repeatRunnable); handler.removeCallbacks(holdEdge); pressed = null; release(b)
                 }
             }
             MotionEvent.ACTION_UP -> {
-                handler.removeCallbacks(repeatRunnable)
+                handler.removeCallbacks(repeatRunnable); handler.removeCallbacks(holdEdge)
                 val index = formatDown
                 formatDown = -1
                 if (index >= 0) {

@@ -177,8 +177,10 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     private var previewWindowActive = false
     private var layoutOriginal: String? = null
     private var waitingForTable: WordPredictor? = null
+    // A real commit, never merely opening an editor, may request a cloud-only continuation.
+    private var cloudOnlyContext = ""
     private var predictions: List<String> = emptyList()
-        set(value) { field = value; layoutOriginal = null }
+        set(value) { field = value; layoutOriginal = null; cloudOnlyContext = "" }
     /** 俄语联想's word tables. */
     private val wordTables = WordPredictors(this)
     /** Word suggestions make sense in this field (not passwords, addresses, numbers). */
@@ -355,7 +357,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
                 refreshLocalMenu()
             }
             Prefs.WORD_LEARN, Prefs.WORD_PREDICT, Prefs.LAYOUT_RESCUE -> resetPersonalSuggestions()
-            Prefs.AI_ASSIST, Prefs.QUICK_TARGET, Prefs.CLOUD_CONTEXT, Prefs.AI_CAND_CONTEXT -> {
+            Prefs.AI_ASSIST, Prefs.QUICK_TARGET, Prefs.CLOUD_CONTEXT, Prefs.AI_CAND_CONTEXT,
+            Prefs.AI_PROVIDER, Prefs.AI_UNMETERED, Prefs.AI_PLACE, Prefs.AI_CAND_SYLLABLES -> {
                 clearOnlineSuggestions()
                 if (built) { bar.cancelCandidateTouch(); syncBar() }
             }
@@ -417,6 +420,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     }
 
     private fun clearOnlineSuggestions() {
+        cloudOnlyContext = ""
         cloud.clear()
         aiCand.clear()
         cloudShown = emptyList()
@@ -826,7 +830,9 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             if (built && sink == null && (newSelStart != oldSelStart || newSelEnd != oldSelEnd)) {
                 val hadCorrection = corrected != null
                 resetAutoEdits()
-                if (predictions.isNotEmpty() || cloudShown.isNotEmpty() || hadCorrection) {
+                if (predictions.isNotEmpty() || cloudShown.isNotEmpty() || floatCloud.isNotEmpty() ||
+                    cloudOnlyContext.isNotEmpty() || hadCorrection) {
+                    cloud.pause()
                     bar.cancelCandidateTouch()
                     predictions = emptyList()
                     cloudShown = emptyList()
@@ -1054,13 +1060,22 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             translate.sync(composing)
             bar.activeTool = toolOf(Sink.TRANSLATE)
         }
+        if (cloudOnlyContext.isNotEmpty() && (composing || sink != null || panel != Panel.LETTERS ||
+                !previewWindowActive || !learnHere || editor.hasSelection ||
+                editor.textBefore(prefs.cloudContext) != cloudOnlyContext)) {
+            cloudOnlyContext = ""
+            cloud.pause()
+        }
+        val hasCloud = cloudOnlyContext.isNotEmpty() && cloud.answerFor(cloudOnlyContext).isNotEmpty()
         val mode = BarMode.of(
             BarMode.Inputs(
                 panel = panel, sink = sink, composing = composing, pinyinEdit = pinyinEdit, isZh = isZh,
-                rime = RimeEngine.state, greeting = greeting != null, predictions = predictions.isNotEmpty(),
+                rime = RimeEngine.state, greeting = greeting != null, predictions = predictions.isNotEmpty() || hasCloud,
                 clipPending = previewWindowActive && clipboard.hasPreview(), incognito = prefs.incognito,
             ),
         )
+        if (mode != BarMode.COMPOSITION) aiCand.clear()
+        if (mode != BarMode.SUGGESTIONS) cloudShown = emptyList()
         // A timeout returns to the toolbar. Only leaving that bar rearms the next visit.
         if (mode != BarMode.CLIP && (mode != BarMode.TOOLBAR || panel != Panel.LETTERS || !previewWindowActive))
             clipboard.hidePreview()
@@ -1109,11 +1124,16 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         val (cands, comments) = zhCandidates(barCands)
         // A private prediction is not text the user has chosen to share.
         // Also cancel any outstanding prefetch from the previous generation.
-        if (previewWindowActive && learnHere && sink == null && comments.firstOrNull() != "习惯") {
-            if (prefs.aiCandidate) askAiCandidate(input, pre, cands.firstOrNull().orEmpty())
-            if (prefs.cloudPredict) aheadCloud(pre, cands.firstOrNull().orEmpty())
+        if (previewWindowActive && learnHere && sink == null && !toneFiltering && !editor.hasSelection &&
+            comments.firstOrNull() != "习惯" && pre.none(::isCjk)) {
+            if (prefs.aiCandidate && cands.isNotEmpty()) askAiCandidate(input, pre, cands.first()) else aiCand.clear()
+            if (prefs.cloudPredict) {
+                if (prefs.aiCandidate) cloud.pause() else aheadCloud(pre, cands.firstOrNull().orEmpty())
+            }
         } else clearOnlineSuggestions()
-        val aiAnswer = if (learnHere && sink == null && !toneFiltering) aiCand.answerFor(input) else null
+        val aiAnswer = aiCand.answerFor(input)?.takeIf {
+            cands.isNotEmpty() && it !in cands && !Muted.has(this, it) && zh.tones.plausibleSentence(it, input)
+        }
         // in the 浮窗 it leaves the bar as Rime has it
         val floating = prefs.aiPlace == AiPlace.FLOAT
         if (floating) floatCand = aiAnswer
@@ -1129,26 +1149,37 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
 
     /** AI 候选 for this pinyin, after a pause, where it may be asked. */
     private fun askAiCandidate(input: String, pre: String, first: String) =
-        aiCand.update(input, pre.split(' ', '\'').count { it.isNotBlank() }, first, { editor.textBefore(20) },
+        aiCand.update(input, pre.split(' ', '\'').count { it.isNotBlank() }, first, { editor.textBeforeComposing(prefs.aiCandContext) },
             allowed = learnHere && sink == null && !toneFiltering)
 
-    /** The suggestions after a word, with 云联想's continuations first (or in the 浮窗) when they came. */
+    /** Keep the toolbar available while a cloud-only continuation is pending. */
+    private fun askAfterCommit() {
+        if (predictions.isNotEmpty() || !previewWindowActive || !learnHere || !prefs.cloudPredict ||
+            sink != null || !isZh || prefs.pinyinMode || editor.hasSelection || composing) return
+        cloudOnlyContext = editor.textBefore(prefs.cloudContext)
+        askCloud(cloudOnlyContext)
+    }
+
     private fun showSuggestions() {
         // read from the field only when it is going to be asked (each read is a call into the app)
         val revert = revertChip && corrected != null
         val cloudHere = previewWindowActive && learnHere && sink == null && layoutOriginal == null &&
-            prefs.cloudPredict && predictionLabel.isEmpty() && !revert
+            prefs.cloudPredict && predictionLabel.isEmpty() && !revert && !editor.hasSelection
         val before = if (cloudHere) editor.textBefore(prefs.cloudContext) else ""
-        if (cloudHere) askCloud(before)
+        if (cloudHere) askCloud(before) else cloud.pause()
         cloudShown = if (cloudHere) cloud.answerFor(before).filterNot {
-            Muted.has(this, it) || (!isZh && Muted.has(this, it.lowercase()))
+            it in predictions || Muted.has(this, it) || (!isZh && Muted.has(this, it.lowercase()))
         } else emptyList()
         if (prefs.aiPlace == AiPlace.FLOAT && cloudShown.isNotEmpty()) { floatCloud = cloudShown; cloudShown = emptyList() }
         when {
             revert -> bar.showPredictions(predictions, predictionLabel, listOf("原"))
             layoutOriginal != null -> bar.showPredictions(predictions, marks = listOf("换"))
+            predictions.isEmpty() && cloudShown.isEmpty() -> bar.showToolbar()
             cloudShown.isEmpty() -> bar.showPredictions(predictions, predictionLabel)
-            else -> bar.showPredictions(cloudShown + predictions.filter { it !in cloudShown }, predictionLabel, cloudShown.map { "云" })
+            else -> {
+                val words = CloudPredict.merge(predictions, cloudShown)
+                bar.showPredictions(words, predictionLabel, words.map { if (it in cloudShown) "云" else "" })
+            }
         }
     }
 
@@ -1214,6 +1245,11 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
                 )
             }
             onAction = { fn -> onEditAction(fn) }
+            onDocumentEdge = { end ->
+                editor.documentEdge(end)
+                syncEditPanel()
+                notice(if (end) "全文结尾" else "全文开头")
+            }
         }
     }
 
@@ -1387,6 +1423,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             editor.type(spaced, pairable = false, syllables = if (out == commit) syl else null)
             corrected = null; madeAuto(spaced, out)
             predictions = if (out.any { isCjk(it) }) zhSuggestions(fallback = out) else emptyList()
+            if (out.any(::isCjk)) askAfterCommit()
             predictionLabel = ""
         } else if (prefs.zhPreeditInline && sink == null && RimeBridge.input().isEmpty()) {
             // the pinyin went back to nothing (backspace, 上滑清空): its letters go from the field with it
@@ -1937,10 +1974,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         editor.nextKey()
         if (index < 0 && sink == Sink.EMOJI && !composing) { searchResults.getOrNull(-1 - index)?.let { emoji.type(it) }; return }
         if (index < 0 && cloudShown.isNotEmpty()) {
-            // the bar shows the cloud's continuations, then the local suggestions without repeats
-            val i = -1 - index
-            if (i < cloudShown.size) { pickCloud(cloudShown[i]); return }
-            val word = predictions.filter { it !in cloudShown }.getOrNull(i - cloudShown.size) ?: return
+            val word = shownPrediction(-1 - index) ?: return
+            if (word in cloudShown) { pickCloud(word); return }
             cloudShown = emptyList()
             onCandidate(-1 - predictions.indexOf(word))
             return
@@ -1954,6 +1989,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             if (useMemory) learning.committed("", word, before = editor.textBefore(ZhMemory.MAX_CTX), selected = true)
             editor.type(pangu(word), pairable = false, syllables = run.takeIf { it.size == word.count { c -> isCjk(c) } })
             predictions = zhSuggestions(fallback = word)
+            askAfterCommit()
             predictionLabel = ""
             syncBar()
             return
@@ -2171,6 +2207,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         autoSpaced = latin
         predictionLabel = ""
         predictions = if (isZh) zhSuggestions() else { suggestWords(); predictions }
+        askAfterCommit()
         updateAutoCap()
         syncBar()
     }
@@ -2182,8 +2219,9 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         zh.reset()
         aiCand.clear(); aiShown = false
         if (typeInQuery(text)) return
-        editor.type(pangu(text), pairable = false)
+        editor.type(pangu(text), pairable = false, source = TypingStats.Source.AI)
         predictions = zhSuggestions()
+        askAfterCommit()
         predictionLabel = ""
         syncBar()
     }
@@ -2202,10 +2240,10 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         if (index < 0) predictionOption(-1 - index, option) else barToRime(index)?.let { zhOption(it, option) }
     }
 
-    /** The word at [i] of the suggestions as the bar shows them: 云联想's continuations first, then the rest without repeats. */
+    /** The word at [i] of the suggestions as the bar shows them: the local lead followed by 云联想, then the rest without repeats. */
     private fun shownPrediction(i: Int): String? =
         if (cloudShown.isEmpty()) predictions.getOrNull(i)
-        else cloudShown.getOrNull(i) ?: predictions.filter { it !in cloudShown }.getOrNull(i - cloudShown.size)
+        else CloudPredict.merge(predictions, cloudShown).getOrNull(i)
 
     /** An association held: see [CandidateMenus.prediction]. */
     private fun predictionOptions(i: Int): List<Output> {

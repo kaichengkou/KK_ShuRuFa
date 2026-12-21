@@ -10,11 +10,56 @@ import java.nio.ByteOrder
 object BabbleBank {
     const val RATE = 22050
     @Volatile private var keys: Set<String>? = null
-    private val cache = android.util.LruCache<String, Babble.Bank.Sound>(48)
+    private const val GRAIN = 2240
+    private const val BASE = 390f
+    @Volatile private var bank: ByteArray? = null
+    private val cache = android.util.LruCache<Int, Babble.Bank.Sound>(32)
 
-    fun sounds(keys: Set<String>) = Babble.Bank(RATE, keys.associateWith { key ->
-        cache.get(key) ?: Babble.Bank.Sound(Babble.madeUnit(key, RATE), Babble.MADE_HZ).also { cache.put(key, it) }
-    })
+    // Collapse related consonants, retain the vowel nucleus rather than the glide.
+    internal fun index(key: String): Int {
+        val (head, tail) = Babble.split(key)
+        val c = when (head) {
+            "m" -> 1
+            "n" -> 2
+            "l", "r" -> 3
+            "b", "p" -> 4
+            "d", "t" -> 5
+            "k", "g" -> 6
+            "h", "f" -> 7
+            "s", "sh", "x", "c", "ch" -> 8
+            "j", "z", "zh", "q" -> 9
+            "y" -> 10
+            "w" -> 11
+            else -> 0
+        }
+        val v = when {
+            'a' in tail -> 0
+            'o' in tail -> 3
+            'e' in tail -> 1
+            tail.endsWith("iu") -> 4
+            'i' in tail -> 2
+            else -> 4
+        }
+        return c * 5 + v
+    }
+
+    internal fun load(ctx: Context): ByteArray = bank ?: synchronized(this) {
+        bank ?: ctx.assets.open("data/kay.sound").use { it.readBytes() }.also {
+            check(it.size == GRAIN * 60)
+            bank = it
+        }
+    }
+
+    fun sounds(ctx: Context, keys: Set<String>): Babble.Bank {
+        val packed = runCatching { load(ctx) }.getOrElse { return Babble.madeBank(keys, RATE) }
+        return Babble.Bank(RATE, keys.associateWith { key ->
+            val idx = index(key)
+            cache.get(idx) ?: Babble.Bank.Sound(FloatArray(GRAIN) { i ->
+                val x = packed[idx * GRAIN + i] / 127f
+                x * kotlin.math.abs(x)
+            }, BASE).also { cache.put(idx, it) }
+        })
+    }
 
     /** Every syllable there is a unit for. */
     fun keys(tones: PinyinTones, ctx: Context): Set<String> = keys ?: synchronized(this) {

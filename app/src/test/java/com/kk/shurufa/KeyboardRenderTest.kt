@@ -114,6 +114,29 @@ class KeyboardRenderTest {
 
     private fun idle(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
 
+    @Test fun heldLineEdgeFiresOnceBeforeReleaseAndDragAwayCancels() {
+        val panel = com.kk.shurufa.keyboard.EditPanel(ctx, prefs)
+        val d = ctx.resources.displayMetrics.density
+        panel.layout(0, 0, (400 * d).toInt(), (250 * d).toInt())
+        panel.onDocumentEdge = { events += "doc=$it" }
+        panel.onAction = { events += it.id }
+        fun send(kind: Int, x: Float) {
+            val t = android.os.SystemClock.uptimeMillis()
+            panel.dispatchTouchEvent(MotionEvent.obtain(t, t, kind, x * d, 218 * d, 0))
+        }
+        send(MotionEvent.ACTION_DOWN, 50f)
+        idle(800)
+        assertEquals(listOf("doc=false"), events)
+        send(MotionEvent.ACTION_UP, 50f)
+        send(MotionEvent.ACTION_DOWN, 250f)
+        send(MotionEvent.ACTION_UP, 250f)
+        send(MotionEvent.ACTION_DOWN, 250f)
+        send(MotionEvent.ACTION_MOVE, 50f)
+        idle(800)
+        send(MotionEvent.ACTION_UP, 50f)
+        assertEquals(listOf("doc=false", "end"), events)
+    }
+
     @Test fun flickShowsTheArmedAlternateEvenWithoutAPreviewAndCanRetreat() {
         prefs.put(Prefs.KEY_PREVIEW, false)
         kb.setRows(LayoutRepo(ctx).keyboard("zh").rows)

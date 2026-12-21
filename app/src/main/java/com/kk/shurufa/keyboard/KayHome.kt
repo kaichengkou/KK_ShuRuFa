@@ -28,6 +28,7 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
     var onChoose: ((String) -> Unit)? = null
     var onFeedback: (() -> Unit)? = null
     /** 小K was poked (for a buzz). */
+    var onWake: (() -> Unit)? = null
     var onPoke: (() -> Unit)? = null
 
     var kayName = "小K"
@@ -79,7 +80,7 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
     internal var hour: () -> Int = { java.time.LocalTime.now().hour }
     private val animated get() = Motion.on(prefs) && !SharkLife.saver && !prefs.powerSave()
     private val privatePage get() = SharkLife.privateInput || prefs.incognito
-    private val canChatter get() = animated && !privatePage
+    private val canChatter get() = animated && !privatePage && !prefs.kayQuiet
 
     init {
         readable {
@@ -142,9 +143,11 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         posX.set(0f); posY.set(0f); act = null; homeAt = 0L; facingLeft = false
         thread = emptyList(); threadAt = 0; threads = 0; joking = false; pokes = 0
         bubble = ""; voiced = ""; bubbleUntil = 0L; lastPat = 0L; override = null
-        lastFrame = 0L; lean = 0f; rhythm.reset(); dozing = false; turned = false
+        lastFrame = 0L; lean = 0f; rhythm.reset(); turned = false
         activeAt = Motion.now(); touchedAt = activeAt
-        if (animated) after(380) { say(opener(), 4200) } else say(opener(), 4200)
+        if (!prefs.kayQuiet) {
+            if (animated) after(380) { say(opener(), 4200) } else say(opener(), 4200)
+        }
         quietAgain(9000)
         invalidate()
     }
@@ -177,7 +180,7 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private var override: Shark.Pose? = null
     private var overrideUntil = 0L
     private fun hold(pose: Shark.Pose, ms: Long) { override = pose; overrideUntil = Motion.now() + ms; invalidate() }
-    private var dozing = false
+    private var sleepingAtDown = false
 
     private fun quietAgain(ms: Long) {
         removeCallbacks(idleTick)
@@ -194,7 +197,11 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     private fun touchStarted() {
-        touchedAt = Motion.now(); activeAt = touchedAt
+        val now = Motion.now()
+        // Snapshot before touch resets the idle clock. Recovery also closes the eyes but cannot be interrupted.
+        sleepingAtDown = animated && now >= recoverAt && (now - touchedAt >= PLAY_MS ||
+            (override?.face == Shark.Face.SLEEP && now < overrideUntil) || SharkLife.sleeping(now))
+        touchedAt = now; activeAt = touchedAt
         nextLine?.let { removeCallbacks(it) }; nextLine = null
         removeCallbacks(idleTick)
         removeCallbacks(release)
@@ -302,10 +309,9 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
             }
             1 -> {
                 // it nods off until poked, or wakes by itself a while later
-                dozing = true
                 hold(Shark.Pose(Shark.Face.SLEEP, extra = Shark.Extra.Z, phase = 1), 7000)
                 say(SharkTalk.deal(SharkTalk.DOZE), 5000)
-                after(7000) { dozing = false; override = null; move("hop"); say(SharkTalk.deal(SharkTalk.WOKE)) }
+                after(7000) { override = null; move("hop"); say(SharkTalk.deal(SharkTalk.WOKE)) }
                 quietAgain(12000)
             }
             2 -> {
@@ -342,13 +348,29 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private var lastPat = 0L
 
     /** Poked: something to do, and an answer that knows how often it was poked. */
+    fun wake() {
+        touchStarted()
+        sleepingAtDown = false
+        override = null
+        thread = emptyList(); threadAt = 0
+        rhythm.reset(); pokes = 0; lastPat = 0L
+        SharkLife.startle(Motion.now())
+        if (animated) move("hop")
+        if (!privatePage) {
+            say(SharkTalk.deal(SharkTalk.WOKE), 2300)
+            onWake?.invoke()
+        }
+        onPoke?.invoke()
+        quietAgain(12500)
+        invalidate()
+    }
+
     private fun poke() {
         if (Motion.now() < recoverAt) { quietAgain(6500); return }
         val inThread = threadAt in 1 until thread.size
         thread = emptyList(); threadAt = 0
+        if (sleepingAtDown && !privatePage) { wake(); return }
         hold(Shark.Pose(Shark.Face.PAT, blush = true), 620)
-        // woken from a doze
-        if (dozing) { dozing = false; override = null; move("hop"); say(SharkTalk.deal(SharkTalk.WOKE)); onPoke?.invoke(); quietAgain(6500); return }
         // poked fast, again and again: dizzy
         val t = Motion.now()
         val beat = rhythm.tap(t)
@@ -579,7 +601,7 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
             icon = if (voiceOn) "speaker" else "mute", alpha = s0)
         hits.add("voice", r, slop = dp(6f))
         // the caption, one character at a time
-        if (bubble.isNotEmpty() && now < bubbleUntil) {
+        if (!resting && bubble.isNotEmpty() && now < bubbleUntil) {
             var shown = (when {
                 vo != null -> bubbleFrom + (if (vo.preparing) 0 else vo.upto)
                 !animate -> bubble.length
@@ -657,7 +679,7 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
             MotionEvent.ACTION_DOWN -> {
                 touchStarted()
                 pressed = hits.at(e.x, e.y)
-                if (pressed == "poke" && Motion.now() >= recoverAt) postDelayed(longPress, LongPress.delay(520))
+                if (pressed == "poke" && !sleepingAtDown && Motion.now() >= recoverAt) postDelayed(longPress, LongPress.delay(520))
                 if (pressed != null) {
                     onFeedback?.invoke()
                     if (cards.any { pressed == it.id }) {
@@ -684,7 +706,7 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 invalidate()
             }
             MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
-                removeCallbacks(longPress); longFired = false; pressed = null; pressT.set(0f); invalidate()
+                removeCallbacks(longPress); longFired = false; pressed = null; pressT.set(0f); quietAgain(8000); invalidate()
             }
         }
         return true
@@ -692,7 +714,7 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private var longFired = false
     private val longPress = Runnable {
         if (pressed == "poke" && isShown && windowVisibility == VISIBLE) {
-            longFired = true; dozing = false; override = null
+            longFired = true; override = null
             onPoke?.invoke(); fortune()
         }
     }

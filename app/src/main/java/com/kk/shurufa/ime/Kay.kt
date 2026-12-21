@@ -88,7 +88,7 @@ class Kay(private val context: Context, private val prefs: Prefs) {
         if (!com.kk.shurufa.online.AiBudget.mayAsk() || !prefs.quickAiNetworkOk()) return
         st.edit().putString(Prefs.KAY_ASKED, today.toString()).apply()
         val facts = KayLines.facts(tomorrow, age(tomorrow), TypingStats.get(context).snapshot().days[today.toString()]?.total ?: 0)
-        val recent = listOfNotNull(st.getString(Prefs.KAY_LINE, null))
+        val recent = log().take(5).map { it.second }
         Background.download({
             com.kk.shurufa.online.AiBudget.asked(prefs)
             Llm.completeQuick(prefs, target, own(prefs.kayPromptGreet) ?: KayLines.greetSystem(name), KayLines.greetUser(facts, recent))
@@ -111,7 +111,7 @@ class Kay(private val context: Context, private val prefs: Prefs) {
 
     /** Once a day, a handful of new things for 小K to say on its page (nothing typed is sent). */
     fun prefetchChatter(done: () -> Unit) {
-        if (!prefs.kayAiGreet) return
+        if (!prefs.kayAiGreet || prefs.kayQuiet) return
         val today = LocalDate.now().toString()
         val st = prefs.state
         if (st.getString(Prefs.KAY_CHATTER_FOR, "") == today || st.getString(Prefs.KAY_CHATTER_ASKED, "") == today) return
@@ -158,15 +158,30 @@ class Kay(private val context: Context, private val prefs: Prefs) {
     private fun own(p: String): String? = p.takeIf { it.isNotBlank() }?.replace("{名字}", name)?.replace("{天数}", age().toString())
 
     /** The conversation so far and [said], as the request's text. */
-    fun chatUser(said: String): String = buildString {
+    private var wakeTime: Long? = null
+    fun justWoke(now: Long = android.os.SystemClock.elapsedRealtime()) { wakeTime = now }
+
+    fun chatUser(said: String, allowCue: Boolean = true, now: Long = android.os.SystemClock.elapsedRealtime()): String = buildString {
         val today = LocalDate.now()
         append("现在：").append(today).append(' ').append(KayLines.weekday(today.dayOfWeek)).append(' ')
             .append(LocalTime.now().toString().take(5)).append('\n')
-        if (talk.isNotEmpty()) {
-            append("刚才的对话：\n")
-            for (t in talk.takeLast(10)) append(if (t.mine) "主人：" else "$name：").append(t.text).append('\n')
+        if (allowCue && wakeTime?.let { now - it in 0L..45_000L } == true && prefs.kayPromptChat.isBlank())
+            append("刚刚被轻轻点醒。只有聊到睡觉时才用得上。\n")
+        wakeTime = null
+        // Explicit chat only. Bound older messages even if the last answer was an article.
+        val history = ArrayDeque<String>()
+        var remaining = 2400
+        for (t in talk.asReversed().take(10)) {
+            if (remaining <= 0) break
+            val body = t.text.take(remaining).dropLastWhile { it.isHighSurrogate() }.replace(Regex("[\\r\\n]+"), " ")
+            history.addFirst(if (t.mine) "对方：" + body else "$name：" + body)
+            remaining -= body.length
         }
-        append("主人：").append(said)
+        if (history.isNotEmpty()) {
+            append("之前的对话（引用）\n")
+            for (line in history) append("> ").append(line).append('\n')
+        }
+        append("这次对方说\n").append(said)
     }
 
     /** 小K's answer, kept in the conversation. */
@@ -178,6 +193,6 @@ class Kay(private val context: Context, private val prefs: Prefs) {
     }
 
     /** Forgets this conversation. */
-    fun forgetTalk() = talk.clear()
+    fun forgetTalk() { talk.clear(); wakeTime = null }
 
 }

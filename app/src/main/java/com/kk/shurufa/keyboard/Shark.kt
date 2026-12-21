@@ -575,8 +575,24 @@ object SharkLife {
         }
     }
 
+    fun sleeping(now: Long) = !privateInput && !saver && !thinking && !playing(now) &&
+        lastKey > 0 && now - lastKey >= 90_000
+
+    /** Wake is not the first tap of a dizzy streak. The toolbar and home share this clock. */
+    fun startle(now: Long) {
+        if (privateInput || saver || now < rhythm.recoverAt) return
+        typing(now)
+        rhythm.reset(); pats = 0; patAt = 0L; pushFrames = emptySet()
+        nextAct = now + spread(tune.actEvery)
+        play(now, force = true, frames = listOf(
+            P(F.SURPRISED, dy = -2, extra = Shark.Extra.BANG) to 155,
+            P(F.BLINK, squash = true) to 105, P(F.LOOKUP, look = 1) to 205,
+            P(F.HAPPY, blush = true, wave = true) to 530))
+    }
+
     fun pat(now: Long) {
         if (privateInput) return
+        if (sleeping(now)) return startle(now)
         typing(now)
         val beat = rhythm.tap(now)
         if (beat == 0) return

@@ -70,18 +70,17 @@ class EmojiFeature(private val host: Host) {
     // ---- the panel ----
     private var built = false
     private lateinit var rail: GridPanel
+    private lateinit var shortcuts: GridPanel
     private lateinit var cells: GridPanel
     /** Tab of the emoji panel: 0 最近, 1..n the groups, n+1 颜文字. */
     private var tab = if (recent.isEmpty()) 1 else 0
     private var shown: List<String> = emptyList()
 
     fun build(): View {
-        val panel = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        val top = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        val panel = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
         rail = GridPanel(ctx, prefs).apply {
             theme = host.kbTheme; columns = 1; rowHeightDp = 38f; textSp = Ui.BODY; cellStyle = GridPanel.CellStyle.RAIL
-            // the first item is 查找, the rest are tabs
-            onItem = { i -> if (i == 0) startSearch() else { tab = i - 1; refresh() } }
+            onItem = { i -> tab = i + 1; refresh() }
             onFeedback = { host.haptics.play(HapticEvent.FUNCTION) }
         }
         cells = GridPanel(ctx, prefs).apply {
@@ -100,17 +99,32 @@ class EmojiFeature(private val host: Host) {
             onLongOption = { _, o -> type(o.text); refreshKeepScroll() }
         }
         val dp = ctx.resources.displayMetrics.density
-        top.addView(rail, LinearLayout.LayoutParams((66 * dp).toInt(), ViewGroup.LayoutParams.MATCH_PARENT))
-        top.addView(cells, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
-        val bottom = host.newKeyboard().apply {
-            padTopDp = 2f
-            heightScale = (42f / prefs.keyHeightDp).coerceIn(.75f, 1f)
+        val fill = ViewGroup.LayoutParams.MATCH_PARENT
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+        panel.addView(rail, LinearLayout.LayoutParams((62 * dp).toInt(), fill))
+        panel.addView(cells, LinearLayout.LayoutParams(0, fill, 1f))
+        // Two separate touch regions. Even the last row can scroll completely clear of the keys.
+        shortcuts = GridPanel(ctx, prefs).apply {
+            theme = host.kbTheme; columns = 1; rowHeightDp = 38f; textSp = Ui.BODY
+            cellStyle = GridPanel.CellStyle.RAIL; cellGapDp = 2f; cellPadDp = 2f
+            setItems(listOf("查找", "最近"))
+            onFeedback = { host.haptics.play(HapticEvent.FUNCTION) }
+            onItem = { if (it == 0) startSearch() else { tab = 0; refresh() } }
         }
-        bottom.setRows(listOf(listOf(
-            Key(fn = Fn.BACKSPACE), Key(fn = Fn.ENTER),
-        )))
-        panel.addView(top, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        panel.addView(bottom, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val keys = host.newKeyboard().apply {
+            padTopDp = 0f
+            setRows(listOf(listOf(Key(fn = Fn.BACKSPACE)), listOf(Key(fn = Fn.ENTER))))
+        }
+        val dock = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(shortcuts, LinearLayout.LayoutParams(fill, 0, 1f))
+            addView(keys, LinearLayout.LayoutParams(fill, wrap))
+        }
+        panel.addView(dock, LinearLayout.LayoutParams((60 * dp).toInt(), fill))
+        panel.addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
+            val w = ((right - left) * .155f).toInt().coerceIn((51 * dp).toInt(), (82 * dp).toInt())
+            if (dock.layoutParams.width != w) dock.layoutParams = dock.layoutParams.apply { width = w }
+        }
         built = true
         return panel
     }
@@ -119,9 +133,9 @@ class EmojiFeature(private val host: Host) {
         if (!built) return
         val kaoTab = groups.size + 1
         tab = tab.coerceIn(0, kaoTab)
-        rail.selectedIndex = tab + 1
-        rail.railIcons = listOf("search")
-        rail.setItems(listOf("查找", "最近") + groups.map { it.first } + "颜文字", resetScroll = false)
+        shortcuts.selectedIndex = if (tab == 0) 1 else -1
+        rail.selectedIndex = tab - 1
+        rail.setItems(groups.map { it.first } + "颜文字", resetScroll = false)
         val kao = tab == kaoTab && groups.isNotEmpty()
         cells.emptyText = if (groups.isEmpty() && tab != 0) "正在整理表情…" else "发过的表情会出现在这里"
         shown = when {
@@ -129,9 +143,7 @@ class EmojiFeature(private val host: Host) {
             kao -> (recentKao + kaomoji).distinct()
             else -> groups.getOrNull(tab - 1)?.second.orEmpty()
         }
-        // kaomoji are wide: three to a row, in text size
-        val available = (ctx.resources.configuration.screenWidthDp - 66).coerceAtLeast(160)
-        cells.columns = if (kao) (available / 100).coerceIn(2, 5) else (available / 40).coerceIn(4, 12)
+        cells.columnWidthDp = if (kao) 98f else 39f
         cells.textSp = if (kao) 14f else 23f
         cells.rowHeightDp = if (kao) 44f else 42f
         // cells with skin tones or man/woman forms get a corner mark

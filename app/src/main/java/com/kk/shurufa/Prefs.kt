@@ -22,8 +22,19 @@ enum class Brightness(override val id: String) : Named {
     fun next() = entries[(ordinal + 1) % entries.size]
 }
 
-/** AI 帮打字, one at a time: 云联想 when typing pauses, or an AI 候选 for long pinyin. */
-enum class AiAssist(override val id: String) : Named { OFF("off"), CLOUD("cloud"), CANDIDATE("candidate") }
+/** The two permissions remain independent, including when both are enabled. */
+enum class AiAssist(override val id: String) : Named { OFF("off"), CLOUD("cloud"), CANDIDATE("candidate"), BOTH("both");
+    val candidate get() = this == CANDIDATE || this == BOTH
+    val cloud get() = this == CLOUD || this == BOTH
+    companion object {
+        fun of(candidate: Boolean, cloud: Boolean) = when {
+            candidate && cloud -> BOTH
+            candidate -> CANDIDATE
+            cloud -> CLOUD
+            else -> OFF
+        }
+    }
+}
 
 /** Where AI suggestions show: a small card at the keyboard's top right, or among the candidates. */
 enum class AiPlace(override val id: String) : Named { FLOAT("float"), BAR("bar") }
@@ -182,20 +193,13 @@ class Prefs(context: Context) {
     val toneFilter get() = b(TONE_FILTER, true)
     /** 盘古之白: a space between Chinese and Latin letters or digits. */
     val pangu get() = b(PANGU, false)
-    /**
-     * AI 帮打字, one at a time: off, candidate (AI 候选 for long pinyin) or cloud (云联想 when
-     * typing pauses). Before it was one setting, each had its own switch; those are read once.
-     */
-    val aiAssist: AiAssist get() = when {
-        sp.contains(AI_ASSIST) -> named(AI_ASSIST, AiAssist.OFF)
-        b(CLOUD_PREDICT, false) -> AiAssist.CLOUD
-        b(AI_CANDIDATE, false) -> AiAssist.CANDIDATE
-        else -> AiAssist.OFF
-    }
-    val aiCandidate get() = aiAssist == AiAssist.CANDIDATE
+    val aiAssist: AiAssist get() = if (sp.contains(AI_ASSIST)) named(AI_ASSIST, AiAssist.OFF)
+        else AiAssist.of(b(AI_CANDIDATE, false), b(CLOUD_PREDICT, false))
+    val aiCandidate get() = aiAssist.candidate
     val aiPlace get() = named(AI_PLACE, AiPlace.FLOAT)
     /** 小K: its name, the line of the day (written by the AI or not), talks a day. */
     val kayName get() = s(KAY_NAME, "小K").ifBlank { "小K" }
+    val kayQuiet get() = b(KAY_QUIET, false)
     val kayGreet get() = b(KAY_GREET, true)
     val kayAiGreet get() = b(KAY_AI_GREET, true)
     val kayChatCap get() = sp.getInt(KAY_CHAT_CAP, 30)
@@ -225,7 +229,7 @@ class Prefs(context: Context) {
     /** How 小K talks on its page when the speaker is on: "babble" (咿呀, a syllable a character) or "read" (朗读). */
     val kaySound get() = s(KAY_SOUND, "babble").takeIf { it in setOf("babble", "read") } ?: "babble"
     /** 咿呀's pitch (Hz) and pace (most syllables a second). */
-    val kayPitch get() = sp.getInt(KAY_PITCH, 300)
+    val kayPitch get() = sp.getInt(KAY_PITCH, 390)
     val kayTalkSpeed get() = sp.getInt(KAY_TALK_SPEED, 13)
     /** 云联想: characters before the caret sent, the pause before asking (ms), how many continuations. */
     val cloudContext get() = sp.getInt(CLOUD_CONTEXT, 80)
@@ -275,7 +279,7 @@ class Prefs(context: Context) {
     val aiCandPauseMs get() = sp.getInt(AI_CAND_PAUSE, 450)
     val aiCandContext get() = sp.getInt(AI_CAND_CONTEXT, 20)
     /** 云联想: the AI service suggests how the text goes on (sends the last 80 characters). */
-    val cloudPredict get() = aiAssist == AiAssist.CLOUD
+    val cloudPredict get() = aiAssist.cloud
     /** The service and model for 云联想 and AI 候选 ("id|model"); empty: the one for 改写. */
     val quickTarget get() = s(QUICK_TARGET, "")
     val pinyinMode get() = b(PINYIN_MODE, false)
@@ -474,6 +478,7 @@ class Prefs(context: Context) {
         const val AI_ASSIST = "ai_assist"
         const val KAY_NAME = "kay_name"
         const val KAY_GREET = "kay_greet"
+        const val KAY_QUIET = "kay_quiet"
         const val KAY_AI_GREET = "kay_ai_greet"
         const val KAY_CHAT_CAP = "kay_chat_cap"
         const val KAY_SPACE = "kay_space"

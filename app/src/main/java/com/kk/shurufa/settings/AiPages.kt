@@ -157,8 +157,9 @@ private fun KayGroups(prefs: Prefs) {
         Note("住在键盘里的小鲨鱼，今天是它出生的第 ${kay.age()} 天。工具栏上那个会眨眼的就是它：点一下打开它，长按摸摸头。")
         Choice(prefs, Prefs.KAY_ICON, "工具栏上的图标", listOf("kay" to "小K", "shark" to "线描鲨鱼", "shark_fin" to "鱼鳍", "ai" to "小星星"))
         Toggle(prefs, Prefs.KAY_SPACE, "空格键上也有它", "在语言名字旁边，打字时也看得见。它想干嘛就干嘛：东张西望、啃一口语言名、唱歌、敲电脑……说的话在名字底下一行浅灰小字。不碰按键，不影响打字", true)
+        Toggle(prefs, Prefs.KAY_QUIET, "小鲨鱼主页只在点我时回应", "不主动说开场白、讲笑话或联网准备闲聊。每天的问候单独设置。", false)
         Toggle(prefs, Prefs.KAY_GREET, "每天打个招呼", "每天第一次在空白输入框里打开键盘时，在工具栏说一句话。点「已阅」、按任何键或点别处就消失", true)
-        Toggle(prefs, Prefs.KAY_AI_GREET, "这句话让 AI 来写", "每天傍晚请 AI 写好第二天的那一句（一天一次，只发日期、节日、节气和字数，不发你写的内容）。没有 AI 服务时用它自己的话", true)
+        Toggle(prefs, Prefs.KAY_AI_GREET, "这句话让 AI 来写", "每天傍晚准备明天的问候，可参考日期、节气、字数和最近五条问候。打开小鲨鱼主页时，每天最多再准备一组闲聊。不会发送输入框正文", true)
     }
     Group("小K的声音") {
         Note("点亮喇叭，小K就会陪你说话。咿呀用一串短音节跟着字走，问句会扬起尾音。想听清每一个字，可以选朗读。")
@@ -171,7 +172,7 @@ private fun KayGroups(prefs: Prefs) {
         Note("声音跟随媒体音量。朗读引擎没准备好时，小K会用本机合成的咿呀声回应。")
         if (feedback.isNotEmpty()) Note(feedback)
         Choice(prefs, Prefs.KAY_SOUND, "说话方式", listOf("babble" to "咿呀", "read" to "朗读"))
-        IntSlider(prefs, Prefs.KAY_PITCH, "咿呀的音高", 300, 150..700, " Hz", "低一点像大鲨鱼，高一点像小动物；松手就念一句给你听", onDone = ::listen)
+        IntSlider(prefs, Prefs.KAY_PITCH, "咿呀的音高", 390, 150..700, " Hz", "低一点像大鲨鱼，高一点像小动物；松手就念一句给你听", onDone = ::listen)
         IntSlider(prefs, Prefs.KAY_TALK_SPEED, "咿呀的语速", 13, 8..18, " 音节/秒", onDone = ::listen)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { TextButton(onClick = ::listen) { Text("试听") } }
     }
@@ -279,35 +280,30 @@ internal fun OnlinePage(prefs: Prefs, openServices: () -> Unit) {
     Group("AI 帮打字") {
         LocalPageKeys.current?.add(Prefs.AI_ASSIST)
         var mode by remember { mutableStateOf(prefs.aiAssist) }
-        val options = listOf(AiAssist.OFF to "关", AiAssist.CLOUD to "云联想", AiAssist.CANDIDATE to "AI 候选")
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("两种只能开一种")
-            ResetMark(mode != AiAssist.OFF) { mode = AiAssist.OFF; prefs.put(Prefs.AI_ASSIST, AiAssist.OFF) }
+        fun set(next: AiAssist) { mode = next; prefs.put(Prefs.AI_ASSIST, next) }
+        Note("可以同时开。输入长拼音时问整句，上屏后再接下文。临时模式、密码和地址栏里都不发送。")
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("AI 候选 · 拼音转整句")
+            androidx.compose.material3.Switch(checked = mode.candidate, onCheckedChange = { set(AiAssist.of(it, mode.cloud)) })
         }
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-            options.forEachIndexed { i, (choice, name) ->
-                SegmentedButton(selected = mode == choice, onClick = { mode = choice; prefs.put(Prefs.AI_ASSIST, choice) },
-                    shape = SegmentedButtonDefaults.itemShape(i, options.size)) { Text(name, maxLines = 1) }
-            }
+        Note("停顿后发送拼音、本地首选和限定长度的前文。空格仍选本地第一项。")
+        if (mode.candidate) {
+            IntSlider(prefs, Prefs.AI_CAND_SYLLABLES, "几个音节起问", 3, 2..8, " 个")
+            IntSlider(prefs, Prefs.AI_CAND_PAUSE, "拼音停顿", 450, 200..1500, " 毫秒")
+            IntSlider(prefs, Prefs.AI_CAND_CONTEXT, "整句带上前文", 20, 0..80, " 字")
         }
-        when (mode) {
-            AiAssist.CLOUD -> {
-                Note("打字停顿时，把光标前的字发给 AI，它给的几种接法显示出来。临时模式、密码和地址栏里不发。")
-                IntSlider(prefs, Prefs.CLOUD_PAUSE, "停顿多久再问", 300, 150..1500, " 毫秒", "短一些来得快，长一些问得少、省电也省额度")
-                Toggle(prefs, Prefs.AI_UNMETERED, "只在 Wi-Fi 下问", "用流量时不发请求：移动网络每次联网都要唤醒基带，比键盘本身耗电得多", false)
-                IntSlider(prefs, Prefs.CLOUD_CONTEXT, "带上前文", 80, 20..200, " 字", "越多越懂上下文，也发出去越多")
-                IntSlider(prefs, Prefs.CLOUD_COUNT, "给几种接法", 3, 1..5, " 种")
-            }
-            AiAssist.CANDIDATE -> {
-                Note("打长拼音停顿时，把拼音和前面几个字发给 AI，它给出一个整句。密码和地址栏里不发。")
-                IntSlider(prefs, Prefs.AI_CAND_SYLLABLES, "几个音节起问", 3, 2..8, " 个")
-                IntSlider(prefs, Prefs.AI_CAND_PAUSE, "停顿多久再问", 450, 200..1500, " 毫秒")
-                Toggle(prefs, Prefs.AI_UNMETERED, "只在 Wi-Fi 下问", "用流量时不发请求：移动网络每次联网都要唤醒基带，比键盘本身耗电得多", false)
-                IntSlider(prefs, Prefs.AI_CAND_CONTEXT, "带上前文", 20, 0..80, " 字")
-            }
-            AiAssist.OFF -> {}
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("云联想 · 接着写")
+            androidx.compose.material3.Switch(checked = mode.cloud, onCheckedChange = { set(AiAssist.of(mode.candidate, it)) })
+        }
+        Note(if (mode.candidate) "上屏后发送光标前的一段文字，预测下一句。" else "发送光标前的一段文字。仅开云联想时，符合条件会带上本地首选提前预测。")
+        if (mode.cloud) {
+            IntSlider(prefs, Prefs.CLOUD_PAUSE, "上屏停顿", 300, 150..1500, " 毫秒")
+            IntSlider(prefs, Prefs.CLOUD_CONTEXT, "接写带上前文", 80, 20..200, " 字")
+            IntSlider(prefs, Prefs.CLOUD_COUNT, "给几种接法", 3, 1..5, " 种")
         }
         if (mode != AiAssist.OFF) {
+            Toggle(prefs, Prefs.AI_UNMETERED, "只在 Wi-Fi 下问", "两项共用这个开关", false)
             Choice(prefs, Prefs.AI_PLACE, "显示在", listOf(AiPlace.FLOAT.id to "键盘右上角", AiPlace.BAR.id to "候选栏里"), def = AiPlace.FLOAT.id)
             if (targets.isNotEmpty()) {
                 var pickQuick by remember { mutableStateOf(false) }

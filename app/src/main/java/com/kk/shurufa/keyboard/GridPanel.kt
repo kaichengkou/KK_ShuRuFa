@@ -37,6 +37,7 @@ import kotlin.math.max
 @SuppressLint("ViewConstructor")
 class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     var columns = 5
+    var columnWidthDp: Float? = null
     var rowHeightDp = 44f
     var textSp = 19f
     var cellStyle = CellStyle.SOLID
@@ -155,6 +156,7 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
             (available / rows - g).coerceIn(dp(34f), dp(54f))
         } else dp(rowHeightDp)
         tp.textSize = sp(textSp)
+        columnWidthDp?.let { columns = ((width - 2 * pad + g) / (dp(it) + g)).toInt().coerceIn(1, 16) }
         val cw = (width - 2 * pad - g * (columns - 1)) / columns
         if (flat) {
             // A grid of [columns] units. Each word takes as many units as its text needs, rows are

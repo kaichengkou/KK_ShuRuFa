@@ -51,6 +51,7 @@ class AiFeature(private val host: Host, private val kay: Kay) {
             theme = host.kbTheme
             onFeedback = { host.haptics.play(HapticEvent.FUNCTION) }
             onPoke = { host.haptics.play(HapticEvent.OPTION) }
+            onWake = { if (!host.privateInput) kay.justWoke() }
             onVoice = {
                 setVoice(!this@AiFeature.voiceOn)
                 if (this@AiFeature.voiceOn) voiceTurnedOn()
@@ -98,7 +99,8 @@ class AiFeature(private val host: Host, private val kay: Kay) {
         home.entered()
         // 小K says hello when it has not for a while
         val now = Motion.now()
-        if (now - lastWave > 10 * 60_000L) { SharkLife.greet(now); lastWave = now }
+        if (!host.privateInput && SharkLife.sleeping(now)) { home.wake(); lastWave = now }
+        else if (now - lastWave > 10 * 60_000L) { SharkLife.greet(now); lastWave = now }
     }
     private var lastWave = 0L
     private var inConversation = false
@@ -246,7 +248,7 @@ class AiFeature(private val host: Host, private val kay: Kay) {
     fun chat(said: String, onText: (String) -> Unit, onDone: (Result<String>) -> Unit) {
         val t = target() ?: return onDone(Result.failure(IllegalStateException("先在设置里添加 AI 服务")))
         if (!kay.mayTalk()) {
-            kay.talk += Kay.Turn(true, said); kay.talk += Kay.Turn(false, "今天聊得够多啦，明天见 (｡･ω･｡)ﾉ")
+            kay.heard(said, "今天的聊天次数用完啦，明天再聊。")
             syncChat(); return onDone(Result.success(lastAnswer()))
         }
         hush()
@@ -255,11 +257,14 @@ class AiFeature(private val host: Host, private val kay: Kay) {
         chatBusy = true; panel.running = CHAT; panel.status = ""
         SharkLife.thinking = true
         syncChat()
+        // Freeze the visible turns on the UI thread. A cleared conversation cannot change in flight.
+        val system = kay.chatSystem()
+        val message = kay.chatUser(said, allowCue = !host.privateInput)
         kay.talked()
         Background.ask {
             com.kk.shurufa.online.AiBudget.asked(prefs)
             val r = runCatching {
-                Llm.completeTarget(prefs, t, kay.chatSystem(), kay.chatUser(said),
+                Llm.completeTarget(prefs, t, system, message,
                     onText = { s -> handler.post { if (id == chatRun) { pendingAnswer = s.trim(); syncChat(); onText(pendingAnswer) } } },
                     cancelled = { id != chatRun }, search = true)
             }

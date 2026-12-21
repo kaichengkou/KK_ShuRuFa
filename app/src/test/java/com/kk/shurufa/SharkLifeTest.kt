@@ -25,6 +25,17 @@ class SharkLifeTest {
 
     private fun pose(offset: Long) = life.frame(start + offset, 13, still = true).first
 
+    @Test fun aSinglePatWakesFromDeepSleepWithoutStartingAStreak() {
+        life.key(start)
+        assertEquals(Shark.Face.SLEEP, pose(301000).face)
+        life.pat(start + 301000)
+        assertEquals(Shark.Face.SURPRISED, pose(301060).face)
+        assertEquals(Shark.Face.BLINK, pose(301190).face)
+        assertEquals(Shark.Face.HAPPY, pose(301600).face)
+        assertTrue(pose(302100).face != Shark.Face.SLEEP)
+        assertEquals(Shark.Face.SLEEP, pose(391100).face)
+    }
+
     @Test fun fiveFastPatsCauseOneUninterruptedRecovery() {
         repeat(5) { life.pat(start + it * 210) }
         assertEquals(Shark.Face.SURPRISED, pose(900).face)

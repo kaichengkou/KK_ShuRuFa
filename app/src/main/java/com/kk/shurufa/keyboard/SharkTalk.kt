@@ -29,8 +29,8 @@ object SharkTalk {
 
     /** Little threads it talks in when nobody does anything; each line follows on from the last. */
     val THREADS = listOf(
-        listOf("你不说话我可要说了", "……", "好，那我说了啊", "要是回车时，天上也跟着换一行呢？"),
-        listOf("愣着干嘛呀，说词儿！", "说词儿干嘛呀，愣着！", "嘿嘿，绕口令，我自己编的"),
+        listOf("刚才有朵云飘过去", "跟着回车键", "换了一行。"),
+        listOf("刚学了个绕口令。", "小鲨鱼晒小虾。", "……算了，虾先跑了。"),
         listOf("话说，你知道空格键是整个键盘最宽的地方吗", "我就住在那底下", "冬暖夏凉，就是有点吵"),
         listOf("我跟你讲个秘密", "其实我不会游泳", "我是飘着的", "别告诉别的鲨鱼"),
         listOf("你说，屏幕外面是什么样的", "是不是也有一个键盘", "里面也住着一只鲨鱼"),
@@ -154,7 +154,7 @@ object SharkTalk {
     /** Now and then, left alone, it does something of its own. */
     val SNEEZE = listOf("阿嚏！|……一定是有人在想我", "阿——阿——阿嚏！|吓我一跳", "阿嚏！|对不起，海水进鼻子了")
     val DOZE = listOf("zzz……", "呼……呼……", "（打起了小呼噜）")
-    val WOKE = listOf("我没睡！", "我就是闭眼想了一下事情", "谁、谁睡着了？反正不是我", "刚刚梦见我变成了一个回车键")
+    val WOKE = listOf("嗯？到我值班了？", "哎！梦里的鱼跑了。", "醒了醒了。鳍还没醒。", "嘘，刚才差一点就钓到月亮了。", "啊，是你呀。")
     val WAVE = listOf("刚有一颗星游过去。", "你好呀，岸上的朋友。", "这边风小，来我这边。")
     /** Held long: today's fortune, drawn once a day. */
     val FORTUNES = listOf(

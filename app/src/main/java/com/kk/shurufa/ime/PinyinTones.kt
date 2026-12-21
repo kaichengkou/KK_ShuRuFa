@@ -33,6 +33,46 @@ class PinyinTones(private val context: Context) {
     // Only dictionary syllables are cached here, on the menu thread.
     private val spellings = HashMap<String, String>()
 
+    /** Align an entire AI reading with typed pinyin. Each Han character consumes a full
+     * reading or initial. Allow one adjacent-key slip, never arbitrary generated prose.
+     * States keep the cheapest path per input offset, including polyphones and abbreviations. */
+    internal fun plausibleSentence(answer: String, input: String): Boolean {
+        val han = answer.filter(::isCjk)
+        val raw = input.lowercase().filter { it in 'a'..'z' }
+        if (raw.length !in 2..360 || han.length !in 2..minOf(raw.length, 60)) return false
+        if (answer.any { !isCjk(it) && it !in "，。！？、；：…,.!? " }) return false
+        val readings = table ?: return true // never load on the key path
+        var costs = mapOf(0 to 0)
+        for (c in han) {
+            val forms = readings[c] ?: return true // rare and traditional characters
+            val next = HashMap<Int, Int>()
+            fun accept(end: Int, cost: Int) {
+                if (cost <= 1 && cost < (next[end] ?: 2)) next[end] = cost
+            }
+            for (form in forms) {
+                val syl = spellings.getOrPut(form) { plain(form) }
+                for ((offset, cost) in costs) {
+                    if (offset >= raw.length) continue
+                    if (syl.firstOrNull() == raw[offset]) {
+                        accept(offset + 1, cost)
+                        if (syl.getOrNull(1) == 'h' && raw.getOrNull(offset + 1) == 'h') accept(offset + 2, cost)
+                    }
+                    if (offset + syl.length > raw.length) continue
+                    var n = cost
+                    for (i in syl.indices) {
+                        val typed = raw[offset + i]
+                        if (syl[i] != typed) n += if (RescueIndex.neighbours(typed, syl[i])) 1 else 2
+                        if (n > 1) break
+                    }
+                    accept(offset + syl.length, n)
+                }
+            }
+            if (next.isEmpty()) return false
+            costs = next
+        }
+        return raw.length in costs
+    }
+
     /** Strict full reading, with the syllable boundaries Rime actually displayed.
      * A partial match, abbreviation, correction or cold table never authorises promotion. */
     internal fun fullReading(word: String, syllables: List<String>): Boolean {

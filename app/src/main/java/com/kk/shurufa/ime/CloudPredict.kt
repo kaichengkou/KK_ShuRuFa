@@ -48,12 +48,17 @@ class CloudPredict(private val prefs: Prefs, private val onReady: () -> Unit) {
 
     /** A field boundary also ends reuse of the previous field's private context. */
     fun clear() {
+        pause()
+        cache.clear()
+    }
+
+    /** A new composition cancels pending work, but not accepted continuation prefixes. */
+    fun pause() {
         ask.cancel()
         ahead?.let(main::removeCallbacks)
         ahead = null
         forText = ""
         answer = emptyList()
-        cache.clear()
     }
 
     /** Called when suggestions show for [before]; asks after a short pause if this text is new. */
@@ -61,6 +66,7 @@ class CloudPredict(private val prefs: Prefs, private val onReady: () -> Unit) {
         ahead?.let(main::removeCallbacks)
         val key = keyOf(before)
         if (!prefs.cloudPredict || !allowed || key.isBlank() || key.trim().length < 2) { ask.cancel(); return }
+        if (QuickAsk.privateContext(key)) { pause(); return }
         if (key == forText) { ask.drop(); return }
         // An unrelated repaint must not shorten the pause before sending text.
         if (ask.pending(key)) return
@@ -77,13 +83,14 @@ class CloudPredict(private val prefs: Prefs, private val onReady: () -> Unit) {
      */
     fun prefetch(first: String, before: () -> String, allowed: Boolean) {
         ahead?.let(main::removeCallbacks)
+        if (prefs.aiCandidate) { pause(); return }
         if (!prefs.cloudPredict || !allowed || first.isEmpty()) return
         val r = Runnable {
             ahead = null
             if (!prefs.cloudPredict || prefs.incognito) return@Runnable
             if (prefs.metered() || prefs.powerSave() || AiBudget.room() < AHEAD_ROOM) return@Runnable
             val key = keyOf(before() + first)
-            if (key.isBlank() || key.trim().length < 2 || key == forText || ask.pending(key) || cache.containsKey(key)) return@Runnable
+            if (QuickAsk.privateContext(key) || key.isBlank() || key.trim().length < 2 || key == forText || ask.pending(key) || cache.containsKey(key)) return@Runnable
             send(key, 0L)
         }
         ahead = r
@@ -139,11 +146,14 @@ class CloudPredict(private val prefs: Prefs, private val onReady: () -> Unit) {
         /** The text ends a sentence or a clause: a natural pause, so it is asked at once. */
         fun sentenceEnd(text: String): Boolean = text.trimEnd().lastOrNull()?.let { it in "，。！？；：…,.!?;:" } == true
 
+        internal fun merge(local: List<String>, novel: List<String>): List<String> =
+            (local.take(1) + novel + local.drop(1)).distinct()
+
         private fun system(n: Int) =
             "You are the next-phrase suggester of a phone keyboard. Given the text the user has typed so far " +
                 "(it may end mid-sentence), suggest $n different short continuations they are likely to type next: " +
                 "each 1 to 6 words (Chinese: 2 to 8 characters), natural for a chat message, in the same language " +
-                "as the end of the text, written as the user (first person; the user is a man, so gendered forms such as Russian past tense are masculine). Do not repeat the " +
+                "as the end of the text, written as the user. Match their tone and avoid assuming gender. Do not repeat the " +
                 "text. One per line, nothing else."
 
         /** Up to three clean lines: no numbering, quotes or repeats of the text, of a sensible length. */

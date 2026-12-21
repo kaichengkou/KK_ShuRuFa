@@ -43,7 +43,7 @@ class KayBabble(context: Context, private val prefs: Prefs) : KaySpeaker {
         val all = BabbleBank.keys(tones, app)
         val units = Babble.resolve(Babble.units(say) { tones.reading(it) }) { it in all }
         val keys = units.map { it.key }.toSet()
-        val sounds = BabbleBank.sounds(keys)
+        val sounds = BabbleBank.sounds(app, keys)
         val plan = Babble.plan(say, units, voice, sounds::length, sounds::hz)
         return plan to Babble.render(plan, sounds, BabbleBank.RATE)
     }
