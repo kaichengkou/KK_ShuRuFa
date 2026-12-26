@@ -17,6 +17,7 @@ import com.kk.shurufa.keyboard.Key
 import com.kk.shurufa.keyboard.Output
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -166,6 +167,17 @@ class FieldMirrorTest {
         idle(700)
         ime.editor.nextKey()
         assertEquals("Abcde", ime.editor.textBefore(64))
+    }
+
+    @Test fun aBatchReportCannotCertifyTheTextOfAReplacement() {
+        type("ghbdtn")
+        val editor = ime.editor
+        assertTrue(editor.replaceBefore(6, "Hello ", expected = "Ghbdtn"))
+        assertEquals("Hello ", editor.textBefore(64))
+        // Same cursor, different text. Do not retain a mid-batch read after the report.
+        field.text.replace(0, 6, "@руддщ")
+        idle()
+        assertEquals("@руддщ", editor.textBefore(64))
     }
 
     @Test fun anEditTheKeyboardDoesNotWorkOutIsReadAgain() {

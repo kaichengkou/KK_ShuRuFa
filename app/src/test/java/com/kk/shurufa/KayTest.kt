@@ -17,6 +17,7 @@ import com.kk.shurufa.Tool
 import com.kk.shurufa.ime.Kay
 import com.kk.shurufa.ime.KayLines
 import com.kk.shurufa.ime.KkImeService
+import com.kk.shurufa.keyboard.SharkTalk
 import com.kk.shurufa.keyboard.Fn
 import com.kk.shurufa.keyboard.ChatTimeline
 import com.kk.shurufa.keyboard.Hits
@@ -73,22 +74,58 @@ class KayTest {
         assertNull(KayLines.cleanLine("这是一句很长很长的话，长到放不进键盘上的那一行里，所以不要它了"))
     }
 
+    @Test fun aNewFaceAloneIsNotANewGreeting() {
+        assertTrue(KayLines.sameGreeting("早，水温刚好 (・ω・)ﾉ", "早！水温刚好。 ( ˘ω˘ )"))
+        assertFalse(KayLines.sameGreeting("早，水温刚好。", "早，水有点凉。"))
+        assertFalse(KayLines.sameGreeting("第 10 天。", "第 11 天。"))
+    }
+
     @Test fun wakeCueExpiresIsConsumedOnceAndNeverSurvivesForget() {
         val kay = Kay(ctx, Prefs(ctx))
         fun ask(now: Long, allowed: Boolean = true) = kay.chatUser("嗯？", allowed, now).contains("点醒")
-        kay.justWoke(10L)
+        kay.sceneHeard(SharkTalk.Scene.MOON, false, 10L)
         assertTrue(ask(20))
         assertFalse(ask(30))
-        kay.justWoke(100L)
+        kay.sceneHeard(SharkTalk.Scene.MOON, false, 100L)
         assertFalse(ask(46000))
-        kay.justWoke(100L)
+        kay.sceneHeard(SharkTalk.Scene.MOON, false, 100L)
         assertFalse(ask(110, false))
-        kay.justWoke(100L)
+        kay.sceneHeard(SharkTalk.Scene.MOON, false, 100L)
         kay.forgetTalk()
         assertFalse(ask(110))
         repeat(15) { kay.heard("早", "鱼".repeat(900)) }
         assertEquals(20, kay.talk.size)
         assertTrue(kay.chatUser("最后一句").let { it.length < 2600 && it.endsWith("最后一句") })
+    }
+
+    @Test fun onlyAnActualLocalReplyCanBecomeChatContext() {
+        val prefs = Prefs(ctx)
+        val kay = Kay(ctx, prefs)
+        val rain = SharkTalk.Scene.RAIN
+        fun ask() = kay.chatUser("怎么猜到的？", now = 1200L)
+        kay.sceneHeard(rain, false, 20L)
+        assertTrue(ask().let { rain.first in it && rain.second !in it })
+        kay.sceneHeard(rain, true, 900L)
+        assertTrue(ask().let { rain.first in it && rain.second in it })
+        assertFalse(rain.first in ask())
+        kay.sceneHeard(rain, true, 900L)
+        kay.sceneHeard(null, false, 950L)
+        assertFalse(rain.first in ask())
+        try {
+            prefs.put(Prefs.KAY_PROMPT_CHAT, "自己的语气")
+            kay.sceneHeard(rain, true, 900L)
+            assertFalse(rain.first in ask())
+            prefs.sp.edit().remove(Prefs.KAY_PROMPT_CHAT).apply()
+            kay.sceneHeard(rain, true, 900L)
+            prefs.state.edit().putBoolean(Prefs.INCOGNITO, true).apply()
+            assertFalse(rain.first in ask())
+            kay.sceneHeard(rain, true, 900L)
+            prefs.state.edit().remove(Prefs.INCOGNITO).apply()
+            assertFalse(rain.first in ask())
+        } finally {
+            prefs.sp.edit().remove(Prefs.KAY_PROMPT_CHAT).apply()
+            prefs.state.edit().remove(Prefs.INCOGNITO).apply()
+        }
     }
 
     @Test fun oneLineADayAndTalking() {

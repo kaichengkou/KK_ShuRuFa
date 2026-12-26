@@ -440,6 +440,28 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         punct.reset()
     }
 
+    /**
+     * The IME's own moves and pastes are acknowledged as expected selections. They still
+     * end the previous typing run, even if the same text happens to precede the new caret.
+     * Avoid field reads and repeated bar updates while the finger keeps moving.
+     */
+    private fun leaveTypingPosition() {
+        val refresh = predictions.isNotEmpty() || cloudShown.isNotEmpty() || floatCloud.isNotEmpty() ||
+            cloudOnlyContext.isNotEmpty() || corrected != null
+        resetAutoEdits()
+        editor.deletedRun.clear()
+        predictionLabel = ""
+        predictionContext = ""
+        if (!refresh) return
+        cloud.pause()
+        predictions = emptyList()
+        cloudShown = emptyList()
+        if (built) {
+            bar.cancelCandidateTouch()
+            syncBar()
+        }
+    }
+
     private fun refreshLocalMenu() {
         localMenu.clear()
         if (!built) return
@@ -827,18 +849,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         if (!own && composing && sink == null && leftThePinyin(was, settled, newSelStart, newSelEnd, candidatesStart, candidatesEnd)) dropPinyin()
         if (!own && !composing) {
             updateAutoCap()
-            if (built && sink == null && (newSelStart != oldSelStart || newSelEnd != oldSelEnd)) {
-                val hadCorrection = corrected != null
-                resetAutoEdits()
-                if (predictions.isNotEmpty() || cloudShown.isNotEmpty() || floatCloud.isNotEmpty() ||
-                    cloudOnlyContext.isNotEmpty() || hadCorrection) {
-                    cloud.pause()
-                    bar.cancelCandidateTouch()
-                    predictions = emptyList()
-                    cloudShown = emptyList()
-                    syncBar()
-                }
-            }
+            if (built && sink == null && (newSelStart != oldSelStart || newSelEnd != oldSelEnd)) leaveTypingPosition()
         }
         // a tap in the field (the caret moved by the app, not by typing) puts the line away
         if (greeting != null && SystemClock.uptimeMillis() - greetingAt > 800 && (newSelStart != oldSelStart || newSelEnd != oldSelEnd)) dropGreeting()
@@ -1197,6 +1208,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     private fun askCloud(before: String) = cloud.update(before, allowed = learnHere && sink == null)
 
     override fun offerToolUndo(label: String) {
+        // A paste, cut or replacement gets its own undo, never an old auto-correction.
+        leaveTypingPosition()
         val undo = editor.toolUndo()
         if (undo == null || !built) { notice(label); return }
         bar.offerUndo(label) {
@@ -1247,6 +1260,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             onAction = { fn -> onEditAction(fn) }
             onDocumentEdge = { end ->
                 editor.documentEdge(end)
+                leaveTypingPosition()
                 syncEditPanel()
                 notice(if (end) "全文结尾" else "全文开头")
             }
@@ -1259,6 +1273,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             clipboard.pasteSystem()
             editor.selectMode = false
             editor.refreshSelection()
+            // Protected and non-text clips go through the app and do not offer our undo.
+            leaveTypingPosition()
             return
         }
         if (editor.secret) return notice("密码框不支持复制和剪切")
@@ -1270,6 +1286,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         if (cut) { editor.refreshSelection(); offerToolUndo("已剪切 $n 个字") }
         else {
             editor.collapseSelection()
+            leaveTypingPosition()
             notice("已复制 $n 个字")
         }
     }
@@ -1285,10 +1302,13 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             Fn.SELECT -> {
                 editor.selectMode = !editor.selectMode
                 // leaving selection mode drops the selection back to a caret at its end
-                if (!editor.selectMode && editor.hasSelection) editor.collapseSelection()
+                if (!editor.selectMode && editor.hasSelection) {
+                    editor.collapseSelection()
+                    leaveTypingPosition()
+                }
             }
-            Fn.SELECT_ALL -> { editor.selectAll(); editor.selectMode = true }
-            Fn.BACKSPACE -> { haptics.play(HapticEvent.REPEAT); editor.deleteBackward() }
+            Fn.SELECT_ALL -> { editor.selectAll(); editor.selectMode = true; leaveTypingPosition() }
+            Fn.BACKSPACE -> { haptics.play(HapticEvent.REPEAT); editor.deleteBackward(); leaveTypingPosition() }
             Fn.COPY, Fn.CUT, Fn.PASTE -> clipboardAction(fn)
             else -> if (fn.movesCaret) caretAction(fn)
         }
@@ -1307,6 +1327,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             Fn.HOME, Fn.END -> editor.lineEdge(end = fn == Fn.END)
             else -> {}
         }
+        leaveTypingPosition()
     }
 
     override fun onMoneyChip(number: String, words: String) = numbers.onMoneyChip(number, words)
@@ -1756,7 +1777,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             Fn.REINPUT -> { RimeBridge.clearComposition(); flushRime(); showPanel(Panel.LETTERS) }
             Fn.UNDO -> undo()
             Fn.LOCK -> symbols.toggleLock()
-            Fn.SELECT_ALL -> editor.selectAll()
+            Fn.SELECT_ALL -> { editor.selectAll(); leaveTypingPosition() }
             Fn.COPY, Fn.CUT, Fn.PASTE -> clipboardAction(key.fn)
             Fn.NEXT_SLOT -> editor.nextSlot()
             else -> key.fn?.let { if (it.movesCaret) caretAction(it) }
@@ -1829,7 +1850,10 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         var moved = false
         repeat(abs(dx)) { moved = editor.caretStep(if (dx < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT) || moved }
         repeat(abs(dy)) { moved = editor.caretStep(if (dy < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN) || moved }
-        if (moved) haptics.play(HapticEvent.CURSOR)
+        if (moved) {
+            leaveTypingPosition()
+            haptics.play(HapticEvent.CURSOR)
+        }
     }
 
     override fun onCursorMode(active: Boolean) {

@@ -1,16 +1,14 @@
 package com.kk.shurufa
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.os.Looper
 import android.os.SystemClock
-import android.text.Editable
 import android.text.InputType
-import android.text.Selection
-import android.text.SpannableStringBuilder
-import android.view.View
-import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import androidx.test.core.app.ApplicationProvider
 import com.kk.shurufa.ime.KkImeService
+import com.kk.shurufa.keyboard.Fn
 import com.kk.shurufa.keyboard.Key
 import com.kk.shurufa.keyboard.Output
 import org.junit.Assert.assertEquals
@@ -28,19 +26,19 @@ import java.time.Duration
 class EllipsisTest {
     private val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
 
-    private class Field(view: View) : BaseInputConnection(view, true) {
-        val text: Editable = SpannableStringBuilder().also { Selection.setSelection(it, 0) }
-        override fun getEditable(): Editable = text
-    }
-
     private fun typing(lang: String, block: (KkImeService, (String) -> Unit) -> Unit): String {
         Prefs(ctx).apply { put(Prefs.ANIMATIONS, false); put(Prefs.LANGUAGES, lang) }
         val ime = Robolectric.buildService(KkImeService::class.java).create().get()
         val view = ime.onCreateInputView()
-        val field = Field(view)
+        val field = AppField(view, ime)
         android.inputmethodservice.InputMethodService::class.java.getDeclaredField("mStartedInputConnection").apply { isAccessible = true }.set(ime, field)
         ime.onStartInputView(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT; packageName = "test.app" }, false)
-        block(ime) { s -> val k = Key(main = Output.of(s)); ime.onOutput(k, k.main!!) }
+        block(ime) { s ->
+            val k = Key(main = Output.of(s))
+            ime.onOutput(k, k.main!!)
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        shadowOf(Looper.getMainLooper()).idle()
         ime.onDestroy()
         Prefs(ctx).sp.edit().remove(Prefs.LANGUAGES).apply()
         return field.text.toString()
@@ -60,6 +58,47 @@ class EllipsisTest {
 
     @Test fun russian() {
         assertEquals("Да…", typing("ru,zh") { _, tap -> tap("Да"); tap("."); tap(".") })
+    }
+
+    @Test fun movingTheCaretEndsBothTheDoubleTapAndItsUndo() {
+        assertEquals("甲。。乙。", typing("zh") { ime, tap ->
+            tap("甲。乙"); tap("。")
+            ime.onCursorMove(-2, 0)
+            tap("。")
+        })
+        assertEquals("甲…乙……", typing("zh") { ime, tap ->
+            tap("甲……乙"); tap("。"); tap("。")
+            ime.onCursorMove(-3, 0)
+            ime.onFunction(Key(fn = Fn.BACKSPACE))
+        })
+    }
+
+    @Test fun aPastedEllipsisDoesNotBelongToAnEarlierDoubleTap() {
+        assertEquals("Да…Нет", typing("ru,zh") { ime, tap ->
+            tap("Да"); tap("."); tap(".")
+            ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("text", "Нет…"))
+            ime.onFunction(Key(fn = Fn.PASTE))
+            ime.onFunction(Key(fn = Fn.BACKSPACE))
+        })
+    }
+
+    @Test fun aLateCandidateTapCannotInsertAtTheNewCaret() {
+        assertEquals("甲乙", typing("zh") { ime, tap ->
+            tap("甲乙")
+            KkImeService::class.java.getDeclaredField("predictions").apply { isAccessible = true }
+                .set(ime, listOf("旧联想"))
+            ime.onFunction(Key(fn = Fn.LEFT))
+            ime.onCandidate(-1)
+        })
+    }
+
+    @Test fun backspaceRightAfterAnEllipsisRestoresThePeriods() {
+        for ((language, mark) in listOf("zh" to "。", "ru,zh" to ".")) {
+            assertEquals("甲" + mark + mark, typing(language) { ime, tap ->
+                tap("甲"); tap(mark); tap(mark)
+                ime.onFunction(Key(fn = Fn.BACKSPACE))
+            })
+        }
     }
 
     @Test fun threePeriodsStayOneEllipsis() {

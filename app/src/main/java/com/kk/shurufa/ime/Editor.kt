@@ -66,9 +66,14 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
      * was known of it is read again. Returns whether the report was of the keyboard's own edits.
      */
     fun onSelection(start: Int, end: Int, oldStart: Int = -1, oldEnd: Int = -1): Boolean {
-        if (ahead.isNotEmpty() && start == end && oldStart == oldEnd && oldStart == aheadFrom) {
+        // An unchanged cursor doesn't confirm a round trip through another position.
+        // Apps may have replaced the whole field while leaving the caret in the same place.
+        if (ahead.isNotEmpty() && start == end && start != oldStart && oldStart == oldEnd && oldStart == aheadFrom) {
             val i = ahead.indexOf(end)
             if (i >= 0) {
+                // A fresh read made during an outstanding replacement describes the text at
+                // read time, not the result of a later batch. Matching offsets can't certify it.
+                if (known == Known.READ || (!reporting && i > 0)) beforeCache = null
                 repeat(i + 1) { aheadFrom = ahead.removeFirst() }
                 reporting = true; aheadSince = SystemClock.uptimeMillis()
                 if (ahead.isNotEmpty()) return true
@@ -462,6 +467,7 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
         val ic = ic ?: return false
         val old = raw(before)
         if (expected != null && (old != expected || !ic.getSelectedText(0).isNullOrEmpty())) return false
+        val at = if (composingShown) -1 else caretNow()
         dirty()
         ic.beginBatchEdit()
         // where a plain delete does not reach the page (Samsung Notes), the characters are selected and replaced
@@ -471,8 +477,19 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
                 val end = et.startOffset + maxOf(et.selectionStart, et.selectionEnd)
                 ic.setSelection(end - old.length, end)
             } else ic.deleteSurroundingText(before, 0)
-            if (!ready && expected != null) return false
-            if (!ic.commitText(text, 1) && expected != null) return false
+            if (!ready) return false
+            if (!ic.commitText(text, 1)) {
+                if (et != null) ic.setSelection(et.startOffset + et.selectionEnd, et.startOffset + et.selectionEnd)
+                else if (old.isNotEmpty()) ic.commitText(old, 1)
+                return false
+            }
+            // Even in a batch some editors report both the deletion and the insertion.
+            // Treat both as ours so the second tap's undo and the third tap still work.
+            if (et == null && at >= before && old.length == before) {
+                val start = at - before
+                if (before > 0) expect(at, start)
+                if (text.isNotEmpty()) expect(start, start + text.length)
+            }
         } finally { ic.endBatchEdit() }
         history.push(EditHistory.Op.Replace(old, text))
         // what it adds (the rest of a word picked from the suggestions) is counted; a word
@@ -494,41 +511,77 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
         // what is known before the caret serves (a held key deletes many times a second, and each
         // read would wait for the app); a selection goes whole, by what the app says it is
         val at = if (composingShown || hasSelection) -1 else caretNow()
-        val had = knownBefore()?.takeIf { 2 <= beforeAsked || it.length < beforeAsked }
+        val had = knownBefore()?.takeIf { NEAR <= beforeAsked || it.length < beforeAsked }
         dirty()
         val ic = ic ?: return false
         val info = ime.currentInputEditorInfo
         if (info?.inputType == InputType.TYPE_NULL) { ime.sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL); return true }
-        if (app in stubborn) return deleteBySelecting(ic)
-        val window = had ?: read(2)
-            ?: run { ime.sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL); return true }
-        val asked = beforeAsked
-        val before = window.takeLast(2)
-        // a selection only when the editor reported one: some answer getSelectedText with text
-        // while nothing is selected
+        // A selected span is a separate, reversible edit, even during a held delete.
+        // deleteSurroundingText would remove unselected text on either side instead.
         if (hasSelection) {
-            val sel = ic.getSelectedText(0)
-            if (!sel.isNullOrEmpty()) { history.push(EditHistory.Op.Delete(sel.toString())); ic.commitText("", 1); return true }
+            val selected = if (secret) null else selectedWithStyles()
+            if (selected.isNullOrEmpty() || !ic.commitText("", 1)) {
+                ime.sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+                return true
+            }
+            history.push(EditHistory.Op.Delete(selected.toString(), selected.takeIf { it is android.text.Spanned }), isolated = true)
+            charLog.clear(); deletedRun.clear()
+            if (selected.length == abs(selStart - selEnd)) {
+                val start = minOf(selStart, selEnd)
+                onSelection(start, start)
+            }
+            return true
         }
+        if (app in stubborn) return deleteBySelecting(ic)
+        var window = had ?: read(NEAR)
+            ?: run { ime.sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL); return true }
         // at the start, as far as the field says: the key still goes, for what it cannot show
-        if (before.isEmpty()) { ime.sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL); return false }
-        val last = before.substring(before.offsetByCodePoints(before.length, -1))
+        if (window.isEmpty()) { ime.sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL); return false }
+        var from = previousGrapheme(window)
+        if (from == 0 && window.length >= beforeAsked && beforeAsked < LINE_WINDOW) {
+            // The cached window may start halfway through a long sequence of combining marks.
+            window = read(LINE_WINDOW) ?: window
+            from = previousGrapheme(window)
+        }
+        val asked = beforeAsked
+        if (window.isEmpty() || from == 0 && window.length >= asked) {
+            dirty()
+            ime.sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+            return true
+        }
+        val last = window.substring(from)
         val close = PAIRS[last]
         val pos = if (close != null && generated.isNotEmpty() && prefs.autoPair && !secret)
             selection()?.takeIf { it.first == it.second }?.first ?: at else -1
         val pair = pos > 0 && generated[pos - last.length] == last && textAfter(1) == close && raw(last.length) == last
         val ok = if (pair) ic.deleteSurroundingText(last.length, 1)
-            else ic.deleteSurroundingTextInCodePoints(1, 0) || ic.deleteSurroundingText(last.length, 0)
-        if (ok && pair) {
+            else ic.deleteSurroundingTextInCodePoints(last.codePointCount(0, last.length), 0) || ic.deleteSurroundingText(last.length, 0)
+        if (!ok) {
+            dirty()
+            ime.sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+            return true
+        }
+        if (pair) {
             generated.remove(pos - last.length)
             history.push(EditHistory.Op.Delete(last, tail = close), isolated = true)
         } else history.push(EditHistory.Op.Delete(last))
-        if (!ok) ime.sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
         // what is before the caret now: what was, without what went (one fewer known, so a run of
         // deletes reads the field again when what was read runs out)
-        else learned(window.dropLast(last.length), asked - last.length, at, at - last.length)
+        learned(window.substring(0, from), asked - last.length, at, at - last.length)
         onCharDeleted(last)
         return true
+    }
+
+    /** Match the caret's ICU boundaries, including CRLF, accents, skin tones and joined emoji.
+     * The common plain-text path avoids constructing a break iterator on every repeat. */
+    private fun previousGrapheme(text: String, end: Int = text.length): Int {
+        if (end <= 0) return 0
+        fun plain(c: Char) = c in ' '..'~' || c in '\u4e00'..'\u9fff' || c in '\u0410'..'\u044f'
+        if (plain(text[end - 1]) && (end == 1 || plain(text[end - 2]))) return end - 1
+        return BreakIterator.getCharacterInstance().run {
+            setText(text)
+            preceding(end).coerceAtLeast(0)
+        }
     }
 
     /**
@@ -544,43 +597,69 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
         val text = et?.text
         if (et == null || text == null) {
             // no full text: the caret as the editor last reported it, and the character before it
-            val before = ic.getTextBeforeCursor(2, 0)?.toString()
+            val before = ic.getTextBeforeCursor(NEAR, 0)?.toString()
             if (before.isNullOrEmpty() || selEnd <= 0) { ime.sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL); return !before.isNullOrEmpty() || before == null }
-            val from = if (hasSelection) minOf(selStart, selEnd) else selEnd - Character.charCount(Character.codePointBefore(before, before.length))
-            if (!hasSelection) { val gone = before.substring(before.offsetByCodePoints(before.length, -1)); history.push(EditHistory.Op.Delete(gone)); onCharDeleted(gone) }
-            ic.beginBatchEdit(); ic.setSelection(from, maxOf(selStart, selEnd)); ic.commitText("", 1); ic.endBatchEdit()
-            return true
+            val gone = before.substring(previousGrapheme(before))
+            return removeRange(ic, selEnd - gone.length, selEnd, gone)
         }
         val s = minOf(et.selectionStart, et.selectionEnd).coerceIn(0, text.length)
         val e = maxOf(et.selectionStart, et.selectionEnd).coerceIn(0, text.length)
-        val from = if (s != e) s else if (e > 0) e - Character.charCount(Character.codePointBefore(text, e)) else return false
-        if (s == e) { val gone = text.subSequence(from, e).toString(); history.push(EditHistory.Op.Delete(gone)); onCharDeleted(gone) }
+        val from = if (s != e) s else if (e > 0) previousGrapheme(text.toString(), e) else return false
+        return removeRange(ic, et.startOffset + from, et.startOffset + e, text.subSequence(from, e).toString())
+    }
+
+    private fun removeRange(ic: InputConnection, start: Int, end: Int, gone: String): Boolean {
         ic.beginBatchEdit()
-        ic.setSelection(et.startOffset + from, et.startOffset + e)
-        ic.commitText("", 1)
-        ic.endBatchEdit()
+        try {
+            if (start < 0 || !ic.setSelection(start, end) || !ic.commitText("", 1)) return false
+        } finally { ic.endBatchEdit() }
+        history.push(EditHistory.Op.Delete(gone))
+        onCharDeleted(gone)
+        onSelection(start, start)
         return true
     }
 
     /** 上滑清空: the whole field, undoable. Returns false when there was nothing to clear. */
-    fun clearAll(): Boolean { dirty();
+    fun clearAll(): Boolean {
         val ic = ic ?: return false
-        val et = ic.getExtractedText(ExtractedTextRequest(), 0)
-        val text = et?.text?.toString()
-        if (text != null) {
-            if (text.isEmpty()) return false
-            history.push(EditHistory.Op.Clear(text, et.startOffset + et.selectionEnd))
-            ic.beginBatchEdit()
-            ic.setSelection(0, text.length)
-            ic.commitText("", 1)
-            ic.endBatchEdit()
+        val et = ic.getExtractedText(ExtractedTextRequest().apply { flags = InputConnection.GET_TEXT_WITH_STYLES }, 0)
+        val full = et?.text
+        val original = if (et != null && full != null) {
+            // A partial window is not the whole field. Selecting 0..window.length would
+            // erase unrelated text and leave a different fragment in the undo stack.
+            if (et.startOffset != 0 || et.partialStartOffset >= 0) return false
+            EditHistory.Op.Clear(ClipFormatting.clean(full), et.selectionStart, et.selectionEnd)
         } else {
-            val before = ic.getTextBeforeCursor(10000, 0)?.toString().orEmpty()
-            val after = ic.getTextAfterCursor(10000, 0)?.toString().orEmpty()
-            if (before.isEmpty() && after.isEmpty()) return false
-            history.push(EditHistory.Op.Clear(before + after, before.length))
-            ic.deleteSurroundingText(before.length, after.length)
+            // Before/after omit the entire selection. Capture it too, in reading order,
+            // keeping both directional offsets for undo.
+            val limit = 10_000
+            val before = ic.getTextBeforeCursor(limit, InputConnection.GET_TEXT_WITH_STYLES) ?: return false
+            val after = ic.getTextAfterCursor(limit, InputConnection.GET_TEXT_WITH_STYLES) ?: return false
+            if (before.length >= limit || after.length >= limit) return false
+            val selected = selectedWithStyles() ?: ""
+            if (!caretStale && selStart >= 0 && selEnd >= 0 &&
+                (minOf(selStart, selEnd) != before.length || selected.length != abs(selEnd - selStart))) return false
+            val left = before.length
+            val right = left + selected.length
+            val text = ClipFormatting.clean(android.text.SpannableStringBuilder(before).append(selected).append(after))
+            if (selStart > selEnd) EditHistory.Op.Clear(text, right, left) else EditHistory.Op.Clear(text, left, right)
         }
+        if (original.text.isEmpty()) return false
+        dirty()
+        ic.beginBatchEdit()
+        try {
+            if (full == null && original.anchor == original.cursor) {
+                if (!ic.deleteSurroundingText(original.cursor, original.text.length - original.cursor)) return false
+            } else if (!ic.setSelection(0, original.text.length)) {
+                return false
+            } else if (!ic.commitText("", 1)) {
+                ic.setSelection(original.anchor, original.cursor)
+                return false
+            }
+        } finally { ic.endBatchEdit() }
+        onSelection(0, 0)
+        charLog.clear(); deletedRun.clear()
+        if (secret) history.clear() else history.push(original, isolated = true)
         return true
     }
 
@@ -665,9 +744,9 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
             }
             is EditHistory.Op.Clear -> {
                 ic.beginBatchEdit()
-                ic.commitText(op.text, 1)
-                ic.setSelection(op.cursor, op.cursor)
-                ic.endBatchEdit()
+                try {
+                    if (ic.commitText(op.text, 1)) setRange(op.anchor, op.cursor)
+                } finally { ic.endBatchEdit() }
             }
             null -> ctrlZ()
         }
@@ -768,18 +847,21 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
             if (text.length != abs(moving - anchor)) return native()
             text.toString()
         } else ""
-        val target = if (end) {
+        val inner = if (end) selected.indexOfAny(BREAKS) else selected.lastIndexOfAny(BREAKS)
+        val target = if (inner >= 0) {
+            // The nearest break is inside the selection. No need to fetch text beyond
+            // the stationary end, which an editor may not make available.
+            if (end) moving + inner else anchor + inner + 1
+        } else if (end) {
             val after = conn.getTextAfterCursor(LINE_WINDOW, 0) ?: return native()
-            val right = selected + after
-            val stop = right.indexOfAny(BREAKS)
+            val stop = after.indexOfAny(BREAKS)
             if (stop < 0 && after.length >= LINE_WINDOW) return native()
-            moving + (if (stop < 0) right.length else stop)
+            moving + selected.length + (if (stop < 0) after.length else stop)
         } else {
             val before = conn.getTextBeforeCursor(LINE_WINDOW, 0) ?: return native()
-            val left = before.toString() + selected
-            val stop = left.lastIndexOfAny(BREAKS)
-            if (stop < 0 && left.length != moving) return native()
-            moving - left.length + stop + 1
+            val stop = before.lastIndexOfAny(BREAKS)
+            if (stop < 0 && before.length + selected.length != moving) return native()
+            moving - selected.length - before.length + stop + 1
         }
         if (!setRange(if (selectMode) anchor else target, target)) native()
     }
@@ -835,9 +917,15 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
         val hadAsked = beforeAsked
         dirty()
         val ic = ic ?: return false
-        // a plain caret (the common case: the space key as a trackpad) reads only what is next to
-        // it; a selection, or an editor that does not say where its caret is, reads the whole text
-        if (caretKnown && !selectMode && selStart == selEnd && selEnd >= 0) nearCaretStep(ic, code, had, hadAsked)?.let { return it }
+        // Horizontal movement also works in editors that never expose the full field.
+        if (caretKnown && selStart >= 0 && selEnd >= 0) {
+            val moved = if (!selectMode && !hasSelection) nearCaretStep(ic, code, had, hadAsked)
+                else selectionStep(ic, code)
+            if (moved != null) {
+                if (!moved) caretStale = false
+                return moved
+            }
+        }
         val et = ic.getExtractedText(ExtractedTextRequest(), 0)
         val text = et?.text?.toString()
         if (et == null || text == null) { sendKey(code, shiftMeta()); return true }
@@ -851,11 +939,11 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
             KeyEvent.KEYCODE_DPAD_RIGHT -> if (!selectMode && anchor != caret) maxOf(anchor, caret) else next(caret)
             KeyEvent.KEYCODE_DPAD_UP -> {
                 // a line break above: let the editor move by line; otherwise go to the start
-                if (caret > 0 && text.lastIndexOf('\n', caret - 1) >= 0) { sendKey(code, shiftMeta()); return true }
+                if (caret > 0 && text.lastIndexOfAny(BREAKS, caret - 1) >= 0) { sendKey(code, shiftMeta()); return true }
                 0
             }
             KeyEvent.KEYCODE_DPAD_DOWN -> {
-                if (text.indexOf('\n', caret) >= 0) { sendKey(code, shiftMeta()); return true }
+                if (text.indexOfAny(BREAKS, caret) >= 0) { sendKey(code, shiftMeta()); return true }
                 text.length
             }
             else -> caret
@@ -863,6 +951,33 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
         if (target == caret && (selectMode || anchor == caret)) return false
         val base = et.startOffset
         return setRange(base + if (selectMode) anchor else target, base + target)
+    }
+
+    /** Moving back towards the anchor consumes a grapheme from the selection, not
+     * from the opposite side of the anchor (where Android's before/after APIs read). */
+    private fun selectionStep(ic: InputConnection, code: Int): Boolean? {
+        val right = when (code) {
+            KeyEvent.KEYCODE_DPAD_RIGHT -> true
+            KeyEvent.KEYCODE_DPAD_LEFT -> false
+            else -> return null
+        }
+        if (!selectMode) {
+            val target = if (right) maxOf(selStart, selEnd) else minOf(selStart, selEnd)
+            return if (setRange(target, target)) true else null
+        }
+        val shrinking = if (right) selEnd < selStart else selEnd > selStart
+        val near = if (shrinking) {
+            val selection = ic.getSelectedText(0) ?: return null
+            if (selection.length != abs(selEnd - selStart)) return null
+            if (right) selection.take(NEAR) else selection.takeLast(NEAR)
+        } else if (right) ic.getTextAfterCursor(NEAR, 0) ?: return null
+        else ic.getTextBeforeCursor(NEAR, 0) ?: return null
+        if (near.isEmpty()) return false
+        val text = near.toString()
+        val step = if (right) BreakIterator.getCharacterInstance().run { setText(text); following(0) }
+            else previousGrapheme(text) - text.length
+        if (abs(step) >= NEAR) return null
+        return if (setRange(selStart, selEnd + step)) true else null
     }
 
     /**
@@ -880,8 +995,8 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
             KeyEvent.KEYCODE_DPAD_LEFT -> {
                 val before = had ?: ic.getTextBeforeCursor(NEAR, 0)?.toString() ?: return null
                 if (before.isEmpty()) return false
-                val bi = BreakIterator.getCharacterInstance().apply { setText(before) }
-                val p = bi.preceding(before.length).let { if (it == BreakIterator.DONE) 0 else it }
+                val p = previousGrapheme(before)
+                if (p == 0 && before.length >= NEAR) return null
                 if (had != null) { then = before.substring(0, p); thenAsked = hadAsked - (before.length - p) }
                 caret - (before.length - p)
             }
@@ -890,6 +1005,7 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
                 if (after.isEmpty()) return false
                 val bi = BreakIterator.getCharacterInstance().apply { setText(after) }
                 val k = bi.following(0).let { if (it == BreakIterator.DONE) after.length else it }
+                if (k >= NEAR) return null
                 if (had != null) then = (had + after.substring(0, k)).takeLast(hadAsked)
                 caret + k
             }
@@ -897,19 +1013,19 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
                 // a line break above: the editor moves by line; none at all: to the start
                 val before = ic.getTextBeforeCursor(LINE_WINDOW, 0)?.toString() ?: return null
                 if (before.isEmpty()) return false
-                if ('\n' in before || before.length >= LINE_WINDOW) { sendKey(code, 0); return true }
+                if (before.indexOfAny(BREAKS) >= 0 || before.length >= LINE_WINDOW) { sendKey(code, 0); return true }
                 caret - before.length
             }
             KeyEvent.KEYCODE_DPAD_DOWN -> {
                 val after = ic.getTextAfterCursor(LINE_WINDOW, 0)?.toString() ?: return null
                 if (after.isEmpty()) return false
-                if ('\n' in after || after.length >= LINE_WINDOW) { sendKey(code, 0); return true }
+                if (after.indexOfAny(BREAKS) >= 0 || after.length >= LINE_WINDOW) { sendKey(code, 0); return true }
                 caret + after.length
             }
             else -> return false
         }
         if (target < 0 || target == caret) return null
-        ic.setSelection(target, target)
+        if (!ic.setSelection(target, target)) return null
         // the next step comes before the app reports this one
         if (then != null) learned(then, thenAsked, caret, target) else expect(caret, target)
         return true
@@ -944,12 +1060,17 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
         deletedRun.clear()
     }
 
-    /** Called after one character was deleted: keeps the log aligned and collects syllables. */
+    /** A single deleted grapheme can account for several code points in the log. */
     private fun onCharDeleted(ch: String) {
-        val last = charLog.lastOrNull()
-        if (last == null || last.first != ch) { charLog.clear(); deletedRun.clear(); return }
-        charLog.removeLast()
-        if (last.second.isNotEmpty()) deletedRun.addFirst(last.second) else deletedRun.clear()
+        var end = ch.length
+        while (end > 0) {
+            val last = charLog.removeLastOrNull()
+            if (last == null || !ch.startsWith(last.first, end - last.first.length)) {
+                charLog.clear(); deletedRun.clear(); return
+            }
+            end -= last.first.length
+            if (last.second.isNotEmpty()) deletedRun.addFirst(last.second) else deletedRun.clear()
+        }
     }
 
     companion object {
@@ -958,8 +1079,8 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
             "《" to "》", "〈" to "〉", "「" to "」", "『" to "』", "〔" to "〕", "„" to "“", "⟨" to "⟩",
         )
         private val CLOSERS = PAIRS.values.toSet()
-        /** Characters read beside the caret for one step: more than any one grapheme (a family emoji). */
-        private const val NEAR = 16
+        /** Enough for common joined emoji. A grapheme filling the window triggers a full read. */
+        private const val NEAR = 32
         /** How far a step up or down looks for a line break before it lets the editor decide. */
         private const val LINE_WINDOW = 2000
         private val BREAKS = charArrayOf('\r', '\n', '\u2028', '\u2029')
@@ -982,7 +1103,7 @@ class EditHistory {
         data class Insert(val text: String, val tail: String = "", val original: CharSequence? = null) : Op()
         data class Delete(val text: String, val original: CharSequence? = null, val tail: String = "") : Op()
         data class Replace(val old: CharSequence, val text: String) : Op()
-        data class Clear(val text: String, val cursor: Int) : Op()
+        data class Clear(val text: CharSequence, val anchor: Int, val cursor: Int) : Op()
     }
 
     private val ops = ArrayDeque<Op>()

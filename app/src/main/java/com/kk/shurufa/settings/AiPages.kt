@@ -36,6 +36,7 @@ import com.kk.shurufa.AiAssist
 import com.kk.shurufa.AiPlace
 import com.kk.shurufa.Prefs
 import com.kk.shurufa.Thinking
+import com.kk.shurufa.ime.Babble
 import com.kk.shurufa.keyboard.Key
 import com.kk.shurufa.online.Llm
 import com.kk.shurufa.said
@@ -162,19 +163,40 @@ private fun KayGroups(prefs: Prefs) {
         Toggle(prefs, Prefs.KAY_AI_GREET, "这句话让 AI 来写", "每天傍晚准备明天的问候，可参考日期、节气、字数和最近五条问候。打开小鲨鱼主页时，每天最多再准备一组闲聊。不会发送输入框正文", true)
     }
     Group("小K的声音") {
-        Note("点亮喇叭，小K就会陪你说话。咿呀用一串短音节跟着字走，问句会扬起尾音。想听清每一个字，可以选朗读。")
-        // 试听: what 小K sounds like now; each slider says a line when let go, so the voice is tuned by ear
+        LocalPageKeys.current?.addAll(listOf(Prefs.KAY_SOUND, Prefs.KAY_PITCH, Prefs.KAY_TALK_SPEED))
         var feedback by remember { mutableStateOf("") }
         val playback = remember { com.kk.shurufa.ime.KayPlayback(ctx, prefs).apply { notice = { feedback = it } } }
         DisposableEffect(playback) { onDispose { playback.destroy() } }
-        val sample = "你好呀！我是${prefs.kayName.ifBlank { "小K" }}，今天想写点什么？"
-        fun listen() { feedback = ""; playback.speak(sample) }
-        Note("声音跟随媒体音量。朗读引擎没准备好时，小K会用本机合成的咿呀声回应。")
+        var mode by remember { mutableStateOf(prefs.kaySound) }
+        var reset by remember { mutableIntStateOf(0) }
+        val sample = "你好呀！我是${prefs.kayName.ifBlank { "小K" }}，住在你的键盘里。今天想写点什么？"
+        fun play(words: String) { feedback = ""; playback.speak(words) }
+        fun listen() = play(sample)
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            val modes = listOf("babble" to "咿呀", "read" to "朗读")
+            modes.forEachIndexed { i, (id, label) ->
+                SegmentedButton(selected = mode == id, onClick = {
+                    playback.stop(); feedback = ""
+                    mode = id; prefs.put(Prefs.KAY_SOUND, id)
+                }, shape = SegmentedButtonDefaults.itemShape(i, modes.size)) { Text(label) }
+            }
+        }
+        if (mode == "babble") {
+            Note("在小鲨鱼主页点亮喇叭，它就会跟着字咿呀说话。松开滑块听效果，音量跟随媒体音量。")
+            key(reset) {
+                IntSlider(prefs, Prefs.KAY_PITCH, "音高", Babble.DEFAULT_HZ, 150..700, " Hz", onDone = ::listen)
+                IntSlider(prefs, Prefs.KAY_TALK_SPEED, "语速", Babble.DEFAULT_SPEED, 8..18, " 音节/秒", onDone = ::listen)
+            }
+        } else Note("用手机的朗读引擎念出每个字。朗读暂不可用时，会自动换成咿呀声。")
         if (feedback.isNotEmpty()) Note(feedback)
-        Choice(prefs, Prefs.KAY_SOUND, "说话方式", listOf("babble" to "咿呀", "read" to "朗读"))
-        IntSlider(prefs, Prefs.KAY_PITCH, "咿呀的音高", 390, 150..700, " Hz", "低一点像大鲨鱼，高一点像小动物；松手就念一句给你听", onDone = ::listen)
-        IntSlider(prefs, Prefs.KAY_TALK_SPEED, "咿呀的语速", 13, 8..18, " 音节/秒", onDone = ::listen)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { TextButton(onClick = ::listen) { Text("试听") } }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            if (mode == "babble") TextButton(onClick = {
+                prefs.sp.edit().remove(Prefs.KAY_PITCH).remove(Prefs.KAY_TALK_SPEED).apply()
+                reset++; listen()
+            }) { Text("恢复默认") }
+            TextButton(onClick = { play("嗯？到我值班了？醒了醒了。鳍还没醒。") }) { Text("听刚睡醒") }
+            TextButton(onClick = ::listen) { Text("听自我介绍") }
+        }
     }
     Group("空格键上的它") {
         IntSlider(prefs, Prefs.KAY_ACT_EVERY, "多久动一下", 8, 3..60, " 秒", "停笔一会儿后，隔一阵自己玩一下")

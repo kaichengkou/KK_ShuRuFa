@@ -9,22 +9,8 @@ import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.tanh
 
-/**
- * 小K's 咿呀: while its bubble types, each character is said as one short syllable from a bank, the
- * way the villagers of Animal Crossing talk and as Coopanion's Coo does. Not words: a voice that
- * follows the text. The bank holds short consonant-vowel grains shared between related syllables; the pitch is
- * set by how fast a unit is played, so a unit played higher is shorter.
- *
- * Two clocks, as in Coo: the bubble shows characters at its own pace (pausing after punctuation),
- * and the voice starts a unit at most [Voice.perSecond] times a second, so it falls behind the text
- * and ends after it. After a pause mark the voice keeps a silence however far behind it is; behind
- * by more than [MAX_LAG] it drops weak characters (的 了 吗…), by twice that anything but a
- * phrase's last two units.
- *
- * Within a phrase the pitch stays within about a semitone: a step up at its start and a slow fall;
- * a Chinese syllable follows its tone a little, a question ends rising, an exclamation starts
- * higher and louder, an ellipsis trails down.
- */
+/** 小K's offline voice. Characters choose phonetic grains. A shared intonation contour,
+ * syllable joins and punctuation give each short phrase its own timing. */
 object Babble {
     /** One syllable to say: [key] in the bank, from character [at] of the text. */
     class Unit(val at: Int, var key: String, val tone: Int, val weak: Boolean, val stress: Boolean) {
@@ -32,21 +18,23 @@ object Babble {
         var pos = 0; var of = 1; var end: Char? = null
     }
 
-    /** How the voice sounds: its pitch, the most units started a second, and the level. */
-    class Voice(val hz: Float = 390f, val perSecond: Float = 13f)
+    /** How the voice sounds: its pitch, the typical pace in units a second, and the level. */
+    class Voice(val hz: Float = DEFAULT_HZ.toFloat(), val perSecond: Float = DEFAULT_SPEED.toFloat())
 
     /** A unit placed in time: [startMs] from the start, [rate] its playback speed at each eighth of it. */
-    class Placed(val unit: Unit, val startMs: Double, val curve: FloatArray, val gain: Float)
+    class Placed(val unit: Unit, val startMs: Double, val curve: FloatArray, val gain: Float, val durationMs: Double)
 
     /** What is said for a text: when each character shows ([revealMs]), the units, and how long it all lasts. */
     class Plan(val text: String, val revealMs: LongArray, val units: List<Placed>, val totalMs: Long)
 
     /** The bubble's typing step (ms): a character of Chinese, kana or Hangul takes one. */
-    const val STEP_MS = 50L
+    const val STEP_MS = 78L
+    const val DEFAULT_HZ = 510
+    const val DEFAULT_SPEED = 10
     /** A letter of an alphabet takes this many steps: three or four of them make one syllable. */
-    private const val LETTER_STEP = 0.4
+    private const val LETTER_STEP = 0.25
     /** Seconds behind the text past which the voice drops weak characters (twice this: any but a phrase's last two). */
-    const val MAX_LAG = 1.0
+    const val MAX_LAG = .19
 
     /** Seconds the voice keeps silent after each pause mark; marks in a row add up. */
     private val VOICE_GAP = mapOf(
@@ -55,15 +43,15 @@ object Babble {
     )
     /** Steps the bubble waits on each pause mark, so the text breathes where the voice does. */
     private val TEXT_PAUSE = mapOf(
-        ',' to 5.0, '，' to 5.0, '、' to 5.0, ';' to 6.0, '；' to 6.0, ':' to 6.0, '：' to 6.0,
-        '.' to 6.0, '。' to 6.0, '!' to 6.0, '！' to 6.0, '?' to 6.0, '？' to 6.0, '…' to 4.0, '~' to 3.0, '～' to 3.0,
+        ',' to 2.45, '，' to 2.45, '、' to 2.45, ';' to 3.65, '；' to 3.65, ':' to 3.65, '：' to 3.65,
+        '.' to 3.65, '。' to 3.65, '!' to 3.65, '！' to 3.65, '?' to 3.65, '？' to 3.65, '…' to 4.0, '~' to 3.0, '～' to 3.0,
     )
     /** Each tone as semitones over the unit (start, …, end), scaled by [TONE_AMOUNT]; 5 is the neutral tone. */
     private val TONES = mapOf(
         1 to floatArrayOf(.8f, .8f), 2 to floatArrayOf(-.6f, 1.6f), 3 to floatArrayOf(-1f, -1.8f, -.6f),
         4 to floatArrayOf(1.6f, -1.2f), 5 to floatArrayOf(-.8f, -.8f),
     )
-    private const val TONE_AMOUNT = .60f
+    private const val TONE_AMOUNT = .34f
     private const val GAIN = .5f
     /** Little words said in passing: the first to go when the voice is behind. */
     private const val WEAK = "的了吗呢吧啊着过地得么呀哦嘛啦哈呗"
@@ -139,7 +127,7 @@ object Babble {
             val v0 = i
             while (i < s.length && s[i] in VOWELS) i++
             if (v0 == i) { // consonants with no vowel after them: they go with the syllable before
-                if (out.isEmpty()) out += from.getOrElse(start) { 0 } to pinyin(onset, "e", "")
+                if (out.isEmpty()) out += from.getOrElse(start) { 0 } to if (onset == "k") "kai" else pinyin(onset, "e", "")
                 break
             }
             val vowels = s.substring(v0, i)
@@ -209,15 +197,22 @@ object Babble {
     /** When the voice starts each unit, in seconds, as the text reveals them. */
     private class Clock {
         var last = Double.NEGATIVE_INFINITY; var end = 0.0; var free = 0.0; var gap = 0.0
-        fun mark(ch: Char) { gap += VOICE_GAP[ch] ?: 0.0; free = end + gap }
+        fun mark(ch: Char) { gap = max(gap, VOICE_GAP[ch] ?: 0.0); free = end + gap }
         /** The start of a unit [len] seconds long revealed at [now], or null to drop it. */
         fun place(now: Double, weak: Boolean, final: Boolean, perSecond: Float, len: Double): Double? {
-            val t = maxOf(now, last + 1.0 / perSecond, free)
+            // Join the little words to their neighbour. Let a stressed vowel fill its own beat.
+            val beat = when {
+                weak -> .83
+                len < .090 -> .91
+                len > .110 -> 1.06
+                else -> 1.0
+            }
+            val t = maxOf(now, last + beat / perSecond, free)
             val lag = t - now
             if (!final && (lag > 2 * MAX_LAG || (lag > MAX_LAG && weak))) return null
             last = t; end = max(end, t + len); gap = 0.0
             // Leave room for the mouth to close. Low pitches must not pile up.
-            free = t + len * (if (weak) .77 else .86)
+            free = t + len - min(if (weak) .024 else .019, len * .26)
             return t
         }
     }
@@ -230,7 +225,11 @@ object Babble {
     fun plan(text: String, units: List<Unit>, voice: Voice, length: (String) -> Double?, unitHz: (String) -> Float, seed: Int = text.hashCode()): Plan {
         val reveal = LongArray(text.length)
         var t = 0.0
-        for (i in text.indices) { reveal[i] = t.toLong(); t += steps(text[i]) * STEP_MS }
+        for (i in text.indices) {
+            reveal[i] = t.toLong()
+            val repeatedMark = i > 0 && isMark(text[i]) && isMark(text[i - 1])
+            t += (if (repeatedMark) LETTER_STEP else steps(text[i])) * STEP_MS
+        }
         val clock = Clock()
         var rnd = (seed.toLong() and 0x7fffffff).coerceAtLeast(1)
         fun random(): Float { rnd = rnd * 16807 % 2147483647; return rnd / 2147483647f }
@@ -241,37 +240,55 @@ object Babble {
             if (isMark(text[i])) clock.mark(text[i])
             for (u in byAt[i].orEmpty()) {
                 val own = length(u.key) ?: continue
-                val rate = voice.hz / unitHz(u.key)
+                val rate = voice.hz.coerceIn(150f, 700f) / unitHz(u.key)
                 val pitches = curve(u, rate, random())
-                val duration = own * pitches.map { 1.0 / it }.average()
-                val start = clock.place(now, u.weak, u.pos >= u.of - 2, voice.perSecond, duration) ?: continue
+                // Render advances within the source sample, so integrate reciprocal rates.
+                val duration = own / 7 * (0..6).sumOf { 2.0 / (pitches[it] + pitches[it + 1]) }
+                val start = clock.place(now, u.weak, u.pos >= u.of - 2, voice.perSecond.coerceIn(8f, 18f), duration) ?: continue
                 val gain = when {
-                    u.weak -> .86f
-                    u.pos == 0 && u.end in listOf('!', '！') -> 1.15f
-                    u.stress -> 1.08f
+                    u.weak -> .80f
+                    u.pos == 0 -> 1.06f
+                    u.stress -> 1.05f
+                    u.pos == u.of - 1 -> .89f
                     else -> 1f
                 }
-                placed += Placed(u, start * 1000, pitches, GAIN * gain)
+                placed += Placed(u, start * 1000, pitches, GAIN * gain, duration * 1000)
             }
         }
         val voiceEnd = (clock.end * 1000).toLong()
         return Plan(text, reveal, placed, max(t.toLong(), voiceEnd) + 120)
     }
 
-    /** The unit's playback speed at eight points along it: the phrase's line, the tone, a question's rise. */
+    /** A connected contour across each group of two to four sounds, rather than a new
+     * independent up-down chirp on every character. Tone and sentence ending ride on it. */
     private fun curve(u: Unit, rate: Float, wobble: Float): FloatArray {
-        val q = u.end == '?' || u.end == '？'; val ex = u.end == '!' || u.end == '！'; val last = u.pos == u.of - 1
-        var st = (if (u.pos == 0) .8f else 0f) - .10f * min(10, u.pos) + (wobble - .5f) * 1.8f + (if (ex) 1f else 0f) + (if (u.stress) 1f else 0f)
-        if (u.pos % 3 == 1) st -= .7f
-        var bend = if (last && !q) -1.65f else -.55f
-        if (q && u.pos == u.of - 2) st += 1.5f
-        if (q && last) { st += 1.35f; bend = 3.15f }
-        if (u.end == '…' && last) st -= .8f
+        val question = u.end == '?' || u.end == '？'
+        val bright = u.end == '!' || u.end == '！'
+        val last = u.pos == u.of - 1
+        val run = if (u.of == 5 || u.of == 6) 3 else 4
+        val within = u.pos % run
+        val span = min(run, u.of - u.pos + within)
         val tone = TONES[u.tone] ?: floatArrayOf(0f, 0f)
+        val accent = (wobble - .5f) * .85f + when {
+            u.weak -> -.48f
+            u.stress -> .45f
+            else -> 0f
+        } + (if (bright) .58f else 0f)
         return FloatArray(8) { k ->
-            val p = k / 7f; val x = p * (tone.size - 1); val a = floor(x).toInt(); val b = min(tone.size - 1, a + 1)
-            val ts = (tone[a] + (tone[b] - tone[a]) * (x - a)) * TONE_AMOUNT
-            rate * 2f.pow((st + ts + bend * p + .85f * sin(PI.toFloat() * p)) / 12f)
+            val t = k / 7f
+            val progress = (within + t) / span
+            val arc = 1.92f * sin(PI.toFloat() * (progress + .115f)) - progress * 1.15f
+            val x = t * (tone.size - 1)
+            val a = x.toInt()
+            val b = min(tone.size - 1, a + 1)
+            val reading = (tone[a] + (tone[b] - tone[a]) * (x - a)) * TONE_AMOUNT
+            val tail = when {
+                last && question -> 5.3f * t * t
+                last && u.end == '…' -> -2.4f * t
+                last -> -.55f * t
+                else -> 0f
+            }
+            rate * 2f.pow((accent + arc + reading + tail) / 12f)
         }
     }
 
@@ -309,53 +326,6 @@ object Babble {
         return ShortArray(total) { (tanh(mix[it] * 1.1f) * 32000f).toInt().toShort() }
     }
 
-    // A compact voice made from a soft glottal pulse. Each syllable has its own
-    // short consonant and a steady vowel nucleus. Leave space between the notes.
-    const val MADE_HZ = 300f
-
-    fun madeUnit(key: String, rate: Int): FloatArray {
-        val (ini, fin) = split(key)
-        val hiss = ini in listOf("s", "sh", "x", "f", "h", "c", "ch", "q", "zh", "z", "j")
-        val liquid = ini in listOf("m", "n", "l", "r", "y", "w")
-        val onset = rate * (if (hiss) 14 else if (liquid) 11 else 7) / 1000
-        val path = formants(fin, ini)
-        val vowel = path.maxBy { it.first }
-        val count = rate * (if (path.first() != path.last()) 63 else 56) / 1000
-        val out = FloatArray(onset + count)
-        var seed = key.hashCode()
-        var last = 0f
-        val step = 2 * PI * MADE_HZ / rate
-        for (i in 0 until onset) {
-            seed = seed * 1664525 + 1013904223
-            val x = seed.toFloat() / Int.MAX_VALUE
-            val attack = sin(PI * i / onset).toFloat()
-            out[i] = attack * when {
-                liquid -> .105f * sin(step * i).toFloat()
-                hiss -> .065f * (x - .35f * last)
-                else -> .045f * x
-            }
-            last = x
-        }
-        // Fixed partials avoid watery sweeps and the hard nasal cut-off of the old tail.
-        val f1 = vowel.first * 1.15f + 80f
-        val f2 = vowel.second * 1.11f + 140f
-        for (h in 1..11) {
-            val f = MADE_HZ * h
-            val amp = (.48f / h + .72f * res(f, f1, 200f) + .36f * res(f, f2, 245f) +
-                .10f * res(f, 2900f, 260f)) / h.toFloat().pow(.36f)
-            val phase = h * h * .19
-            for (i in 0 until count) out[onset + i] += amp * sin(step * h * i + phase).toFloat()
-        }
-        val gain = (.174 / rms(out, onset, count).coerceAtLeast(.001)).toFloat()
-        for (i in 0 until count) {
-            val edge = min(1f, min(i / (.006f * rate), (count - 1 - i) / (.016f * rate)))
-            out[onset + i] *= gain * edge * edge * (3 - 2 * edge)
-        }
-        return out
-    }
-
-    private fun res(f: Float, center: Float, bw: Float) = 1f / (1f + ((f - center) / bw).let { it * it })
-
     private val INITIALS = listOf("zh", "ch", "sh", "b", "p", "m", "f", "d", "t", "n", "l", "g", "k", "h", "j", "q", "x", "r", "z", "c", "s", "y", "w")
 
     /** A syllable's initial and final (y and w kept as initials, gliding from i and u). */
@@ -363,30 +333,6 @@ object Babble {
         val ini = INITIALS.firstOrNull { key.startsWith(it) && key.length > it.length } ?: ""
         return ini to key.substring(ini.length)
     }
-
-    /** F1, F2 of each vowel the final glides through. */
-    private fun formants(fin: String, ini: String): List<Pair<Float, Float>> {
-        val v = mapOf('a' to (820f to 1300f), 'o' to (520f to 880f), 'e' to (540f to 1250f), 'i' to (300f to 2250f),
-            'u' to (330f to 760f), 'v' to (300f to 1850f), 'r' to (480f to 1450f))
-        // e after i or ü (ie, üe) is an open front e; i after z c s zh ch sh r is a buzzed one
-        val f = fin.replace("ie", "iE").replace("ve", "vE").replace("ue", "vE")
-        val path = ArrayList<Pair<Float, Float>>()
-        if (ini == "y") path += v.getValue('i')
-        if (ini == "w") path += v.getValue('u')
-        for (c in f) when {
-            c == 'E' -> path += 520f to 1900f
-            c == 'i' && ini in setOf("z", "c", "s", "zh", "ch", "sh", "r") -> path += 380f to 1500f
-            c == 'n' || c == 'g' -> {}
-            else -> v[c]?.let { path += it }
-        }
-        if (path.isEmpty()) path += v.getValue('e')
-        if (path.size == 1) path += path[0]
-        return path
-    }
-
-    /** The bank made here, for the syllables in [keys]. */
-    fun madeBank(keys: Collection<String>, rate: Int = 22050): Bank =
-        Bank(rate, keys.associateWith { Bank.Sound(madeUnit(it, rate), MADE_HZ) })
 
     /** Where pitch sits in a stretch of voice: the strongest period between 70 and 600 Hz, or null in noise. */
     fun pitchOf(pcm: FloatArray, rate: Int): Float? {

@@ -2,6 +2,7 @@ package com.kk.shurufa.ime
 
 import android.content.Context
 import com.kk.shurufa.Prefs
+import com.kk.shurufa.keyboard.SharkTalk
 import com.kk.shurufa.online.Llm
 import java.io.File
 import java.time.DayOfWeek
@@ -94,6 +95,7 @@ class Kay(private val context: Context, private val prefs: Prefs) {
             Llm.completeQuick(prefs, target, own(prefs.kayPromptGreet) ?: KayLines.greetSystem(name), KayLines.greetUser(facts, recent))
         }) { raw ->
             val line = KayLines.cleanLine(raw) ?: return@download
+            if (line.length > 26 || recent.any { KayLines.sameGreeting(it, line) }) return@download
             st.edit().putString(Prefs.KAY_LINE_FOR, tomorrow.toString()).putString(Prefs.KAY_LINE, line).apply()
         }
     }
@@ -157,17 +159,19 @@ class Kay(private val context: Context, private val prefs: Prefs) {
     /** The person's own prompt, its {名字} and {天数} filled in; null when they wrote none. */
     private fun own(p: String): String? = p.takeIf { it.isNotBlank() }?.replace("{名字}", name)?.replace("{天数}", age().toString())
 
-    /** The conversation so far and [said], as the request's text. */
-    private var wakeTime: Long? = null
-    fun justWoke(now: Long = android.os.SystemClock.elapsedRealtime()) { wakeTime = now }
+    /** One turn of context, only from built-in lines. No editor text, disk writes or network work. */
+    private class Cue(val scene: SharkTalk.Scene, val reply: Boolean, val at: Long)
+    private var cue: Cue? = null
+    fun sceneHeard(scene: SharkTalk.Scene?, reply: Boolean, now: Long = android.os.SystemClock.elapsedRealtime()) {
+        cue = scene?.takeUnless { prefs.incognito || prefs.kayPromptChat.isNotBlank() }?.let { Cue(it, reply, now) }
+    }
 
     fun chatUser(said: String, allowCue: Boolean = true, now: Long = android.os.SystemClock.elapsedRealtime()): String = buildString {
         val today = LocalDate.now()
         append("现在：").append(today).append(' ').append(KayLines.weekday(today.dayOfWeek)).append(' ')
             .append(LocalTime.now().toString().take(5)).append('\n')
-        if (allowCue && wakeTime?.let { now - it in 0L..45_000L } == true && prefs.kayPromptChat.isBlank())
-            append("刚刚被轻轻点醒。只有聊到睡觉时才用得上。\n")
-        wakeTime = null
+        val moment = cue
+        cue = null
         // Explicit chat only. Bound older messages even if the last answer was an article.
         val history = ArrayDeque<String>()
         var remaining = 2400
@@ -181,6 +185,12 @@ class Kay(private val context: Context, private val prefs: Prefs) {
             append("之前的对话（引用）\n")
             for (line in history) append("> ").append(line).append('\n')
         }
+        if (moment != null && allowCue && !prefs.incognito && prefs.kayPromptChat.isBlank() && now - moment.at in 0L..45_000L) {
+            append(if (moment.scene.waking) "刚刚被轻轻点醒" else "刚刚被摸了摸头")
+            append("，我说过「").append(moment.scene.first).append("」")
+            if (moment.reply) append("，又说「").append(moment.scene.second).append("」")
+            append("。只在对方接这句话时顺着聊。换了话题就放下。\n")
+        }
         append("这次对方说\n").append(said)
     }
 
@@ -193,6 +203,6 @@ class Kay(private val context: Context, private val prefs: Prefs) {
     }
 
     /** Forgets this conversation. */
-    fun forgetTalk() { talk.clear(); wakeTime = null }
+    fun forgetTalk() { talk.clear(); cue = null }
 
 }

@@ -27,8 +27,8 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
     /** "rewrite", "translate", "chat", "all" (the conversation), "setup". */
     var onChoose: ((String) -> Unit)? = null
     var onFeedback: (() -> Unit)? = null
-    /** 小K was poked (for a buzz). */
-    var onWake: (() -> Unit)? = null
+    /** Local line, and whether the second beat was heard. Null clears an earlier topic. */
+    var onScene: ((SharkTalk.Scene?, Boolean) -> Unit)? = null
     var onPoke: (() -> Unit)? = null
 
     var kayName = "小K"
@@ -41,7 +41,13 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
     /** Turns in the conversation so far (a way back to it when there are any). */
     var talks = 0
     /** Lines an AI wrote for 小K today, said among its own. */
+    private val extras = ArrayDeque<String>()
     var extraLines: List<String> = emptyList()
+        set(value) {
+            if (field == value) return
+            field = value
+            extras.clear()
+        }
 
     /**
      * 朗读: off (a speaker crossed out) each time the page opens. On, what 小K says in its bubble
@@ -133,12 +139,15 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private var threads = 0
     private var joking = false
     private var pokes = 0
+    private var pendingScene: SharkTalk.Scene? = null
+    private var sceneAt = 0L
     private val idleTick = Runnable { idle() }
     private var nextLine: Runnable? = null
 
     /** The page comes into view: the cascade plays, and 小K starts with its line of the day. */
     fun entered() {
         stopCallbacks()
+        onScene?.invoke(null, false)
         if (animated) { appear.set(0f); appear.animateTo(1f, dur(520), Motion.LINEAR) } else appear.set(1f)
         posX.set(0f); posY.set(0f); act = null; homeAt = 0L; facingLeft = false
         thread = emptyList(); threadAt = 0; threads = 0; joking = false; pokes = 0
@@ -171,7 +180,11 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
             in 0..3 -> SharkTalk.deal(SharkTalk.MOODS.getValue(mood))
             in 4..7 -> SharkTalk.deal(when (hour()) { in 5..10 -> SharkTalk.MORNING; in 11..13 -> SharkTalk.NOON; in 14..17 -> SharkTalk.AFTERNOON; in 18..22 -> SharkTalk.EVENING; else -> SharkTalk.NIGHT })
             8 -> if (line.isNotEmpty()) "今天的一言：$line" else SharkTalk.deal(SharkTalk.AGAIN)
-            else -> SharkTalk.deal(SharkTalk.THREADS).first()
+            else -> {
+                thread = SharkTalk.deal(SharkTalk.THREADS)
+                threadAt = 1
+                thread.first()
+            }
         }
     }
     private var mood = "开心"
@@ -211,6 +224,7 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     private fun stopCallbacks() {
+        pendingScene = null
         nextLine?.let { removeCallbacks(it) }; nextLine = null
         removeCallbacks(idleTick); removeCallbacks(release); removeCallbacks(longPress)
         pressed = null; longFired = false; pressT.set(0f)
@@ -227,8 +241,14 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     /** [text] in the bubble, typed out from character [from] (what is before it stays). */
-    private fun say(text: String, holdMs: Long = 3200, from: Int = 0) {
+    private fun say(text: String, holdMs: Long = 3200, from: Int = 0,
+                    scene: SharkTalk.Scene? = null, reply: Boolean = false, replay: Boolean = false) {
         val now = Motion.now()
+        if (!replay) {
+            pendingScene = scene?.takeUnless { reply || privatePage }
+            sceneAt = now
+            onScene?.invoke(scene?.takeUnless { privatePage }, reply)
+        }
         if (from == 0 || bubble.isEmpty() || now > bubbleUntil) bubblePop = now
         bubble = text; bubbleFrom = from.coerceAtMost(text.length)
         bubbleAt = now; activeAt = now
@@ -246,7 +266,7 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     /** 朗读 turned on: what is in the bubble is said again from the start, out loud; else a hello. */
     fun voiceTurnedOn() {
-        if (bubble.isNotEmpty() && Motion.now() < bubbleUntil) say(bubble, 3200)
+        if (bubble.isNotEmpty() && Motion.now() < bubbleUntil) say(bubble, 3200, replay = true)
         else say(SharkTalk.VOICE_ON.random(), 2600)
         quietAgain(9000)
     }
@@ -273,8 +293,12 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         // between threads, now and then, something of its own
         if (!joking && thread.isNotEmpty() && rnd.nextInt(100) < 22) { chance(); thread = emptyList(); return }
         if (!joking && threads < THREADS_BEFORE_JOKES) {
-            val extra = extraLines.map { listOf(it) }
-            thread = SharkTalk.deal(SharkTalk.THREADS, extra); threadAt = 0; threads++
+            // Today's optional lines must disappear as soon as they are turned off or replaced.
+            thread = if (prefs.kayAiGreet && extraLines.isNotEmpty() && rnd.nextInt(3) == 0) {
+                if (extras.isEmpty()) extras.addAll(extraLines.shuffled())
+                listOf(extras.removeFirst())
+            } else SharkTalk.deal(SharkTalk.THREADS)
+            threadAt = 0; threads++
             if (rnd.nextInt(10) < 4) move(listOf("roam", "hop", "shake").random())
             idle()
             return
@@ -311,7 +335,7 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 // it nods off until poked, or wakes by itself a while later
                 hold(Shark.Pose(Shark.Face.SLEEP, extra = Shark.Extra.Z, phase = 1), 7000)
                 say(SharkTalk.deal(SharkTalk.DOZE), 5000)
-                after(7000) { override = null; move("hop"); say(SharkTalk.deal(SharkTalk.WOKE)) }
+                after(7000) { override = null; move("hop"); say("刚才眯了一小会儿。") }
                 quietAgain(12000)
             }
             2 -> {
@@ -357,8 +381,9 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         SharkLife.startle(Motion.now())
         if (animated) move("hop")
         if (!privatePage) {
-            say(SharkTalk.deal(SharkTalk.WOKE), 2300)
-            onWake?.invoke()
+            val scene = SharkTalk.deal(SharkTalk.WOKE)
+            hold(Shark.Pose(Shark.Face.SURPRISED), 420)
+            say(scene.first, 2600, scene = scene)
         }
         onPoke?.invoke()
         quietAgain(12500)
@@ -375,7 +400,8 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val t = Motion.now()
         val beat = rhythm.tap(t)
         if (beat == 0) { quietAgain(6500); return }
-        val fast = t - lastPat < 400L
+        val lastPatBeforeTap = lastPat
+        val fast = t - lastPatBeforeTap < 400L
         lastPat = t
         if (beat == 5) {
             move("dizzy")
@@ -385,33 +411,49 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
             return
         }
         // Let the first line finish instead of restarting audio on every tap.
-        if (beat > 1 && fast) {
+        val scene = pendingScene?.takeIf { !privatePage && t - sceneAt in 0L..8500L }
+        if ((beat > 1 && fast) || (scene != null && t - sceneAt < 600L)) {
             move(if (beat == 2) "wiggle" else "shake")
             onPoke?.invoke(); quietAgain(6500); return
         }
-        // a rare line, now and then
-        if (hour() !in 0..4 && rnd.nextInt(100) < 4) { pokes++; move("dance"); say(SharkTalk.deal(SharkTalk.RARE), 3000); onPoke?.invoke(); quietAgain(6500); return }
-        pokes++
-        joking = false
-        val tier = SharkTalk.POKED[(pokes - 1).coerceAtMost(SharkTalk.POKED.size - 1)]
-        val l = if (inThread && rnd.nextInt(10) < 6) SharkTalk.deal(SharkTalk.INTERRUPTED) else SharkTalk.deal(tier)
-        // Let the gesture agree with the words, and keep late-night visits quiet.
+        if (lastPatBeforeTap == 0L || t - lastPatBeforeTap > 8500L) pokes = 0
         val late = hour() in 0..4
+        val pair = when {
+            scene != null -> scene
+            inThread || privatePage || pokes > 0 -> null
+            late -> SharkTalk.deal(SharkTalk.QUIET)
+            else -> SharkTalk.deal(SharkTalk.TOUCHED)
+        }
+        pokes++
+        val l = when {
+            scene != null -> scene.second
+            pair != null -> pair.first
+            inThread -> SharkTalk.deal(SharkTalk.INTERRUPTED)
+            !late && rnd.nextInt(100) < 4 -> SharkTalk.deal(SharkTalk.RARE)
+            else -> SharkTalk.deal(SharkTalk.POKED[(pokes - 2).coerceIn(0, SharkTalk.POKED.lastIndex)])
+        }
+        // Let the gesture agree with the words, and keep late-night visits quiet.
         when {
+            scene == SharkTalk.Scene.PILLOW -> hold(Shark.Pose(Shark.Face.BLINK, blush = true), 1450)
+            scene == SharkTalk.Scene.FIN -> hold(Shark.Pose(Shark.Face.WINK, wave = true, blush = true), 1500)
+            late -> hold(Shark.Pose(Shark.Face.CALM, blush = true), 1450)
+            scene == SharkTalk.Scene.RAIN || scene == SharkTalk.Scene.CLOUD ->
+                hold(Shark.Pose(Shark.Face.HAPPY, blush = true), 1450)
+            pair == SharkTalk.Scene.TAIL -> { hold(Shark.Pose(Shark.Face.SMUG, look = -1), 1400); move("turn") }
             "鳍" in l || "碰" in l -> {
                 hold(Shark.Pose(Shark.Face.WINK, blush = true, wave = true), 1050)
                 move("wiggle")
             }
-            "听" in l || "慢慢" in l || late -> hold(Shark.Pose(Shark.Face.CALM, blush = true), 1450)
-            "雨" in l || "云" in l -> hold(Shark.Pose(Shark.Face.LOOKUP), 1300)
+            "听" in l || "慢慢" in l -> hold(Shark.Pose(Shark.Face.CALM, blush = true), 1450)
+            "雨" in l || "云" in l || "月亮" in l || pair == SharkTalk.Scene.MOON -> hold(Shark.Pose(Shark.Face.LOOKUP), 1300)
             else -> move(SharkTalk.deal(PAT_MOVES))
         }
         // a line and its follow-up: the second goes on after the first
         val first = l.substringBefore('|'); val then = l.substringAfter('|', "")
-        say(first, if (then.isEmpty()) 2800 else 1000)
+        say(first, if (then.isEmpty()) 2800 else 1000, scene = pair, reply = scene != null)
         if (then.isNotEmpty()) after(sayTime(first) + 900L) { say("$first\n$then", 2800, from = first.length) }
         onPoke?.invoke()
-        quietAgain(6500)
+        quietAgain(if (pendingScene != null) 9500 else 6500)
     }
 
     private fun move(kind: String) {

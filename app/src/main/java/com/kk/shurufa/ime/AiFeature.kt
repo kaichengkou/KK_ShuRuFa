@@ -51,7 +51,7 @@ class AiFeature(private val host: Host, private val kay: Kay) {
             theme = host.kbTheme
             onFeedback = { host.haptics.play(HapticEvent.FUNCTION) }
             onPoke = { host.haptics.play(HapticEvent.OPTION) }
-            onWake = { if (!host.privateInput) kay.justWoke() }
+            onScene = { scene, reply -> kay.sceneHeard(if (host.privateInput) null else scene, reply) }
             onVoice = {
                 setVoice(!this@AiFeature.voiceOn)
                 if (this@AiFeature.voiceOn) voiceTurnedOn()

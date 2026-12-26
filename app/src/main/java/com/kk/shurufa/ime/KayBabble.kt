@@ -40,8 +40,8 @@ class KayBabble(context: Context, private val prefs: Prefs) : KaySpeaker {
     /** The plan and sound for [say] in the voice set in 设置 (off the main thread). */
     fun make(say: String): Pair<Babble.Plan, ShortArray> {
         val voice = Babble.Voice(prefs.kayPitch.toFloat(), prefs.kayTalkSpeed.toFloat())
-        val all = BabbleBank.keys(tones, app)
-        val units = Babble.resolve(Babble.units(say) { tones.reading(it) }) { it in all }
+        // The bank covers any spelling by onset, vowel and glide. No dictionary scan on first use.
+        val units = Babble.units(say) { tones.reading(it) }
         val keys = units.map { it.key }.toSet()
         val sounds = BabbleBank.sounds(app, keys)
         val plan = Babble.plan(say, units, voice, sounds::length, sounds::hz)
@@ -168,8 +168,19 @@ class KayBabble(context: Context, private val prefs: Prefs) : KaySpeaker {
         fun at(p: Babble.Plan, ms: Long, length: Int): KayVoice.Now {
             var upto = 0
             while (upto < p.revealMs.size && p.revealMs[upto] <= ms) upto++
-            val next = if (upto < p.revealMs.size) p.revealMs[upto] - ms else (p.totalMs - ms).coerceAtLeast(16)
-            val sounding = p.units.any { ms >= it.startMs && ms < it.startMs + 90 }
+            var next = if (upto < p.revealMs.size) p.revealMs[upto] - ms else (p.totalMs - ms).coerceAtLeast(16)
+            var sounding = false
+            for (u in p.units) {
+                if (u.startMs > ms) {
+                    next = minOf(next, kotlin.math.ceil(u.startMs - ms).toLong())
+                    break
+                }
+                val remaining = u.startMs + u.durationMs - ms
+                if (remaining > 0) {
+                    sounding = true
+                    next = minOf(next, kotlin.math.ceil(remaining).toLong())
+                }
+            }
             return KayVoice.Now(upto.coerceAtMost(length), false, next.coerceIn(16, 400), sounding)
         }
     }

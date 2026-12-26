@@ -58,13 +58,15 @@ class TypingPathTest {
         val text: Editable = SpannableStringBuilder().also { Selection.setSelection(it, 0) }
         override fun getEditable(): Editable = text
         var exposeSelection = false
+        var windowStart = 0
         override fun getExtractedText(request: ExtractedTextRequest?, flags: Int): ExtractedText? {
             if (!exposeSelection) return null
             return ExtractedText().apply {
-                text = this@Field.text
+                startOffset = windowStart
+                text = if (windowStart == 0) this@Field.text else this@Field.text.subSequence(windowStart, this@Field.text.length)
                 partialStartOffset = -1
-                selectionStart = Selection.getSelectionStart(text)
-                selectionEnd = Selection.getSelectionEnd(text)
+                selectionStart = Selection.getSelectionStart(this@Field.text) - windowStart
+                selectionEnd = Selection.getSelectionEnd(this@Field.text) - windowStart
             }
         }
     }
@@ -987,6 +989,87 @@ class TypingPathTest {
     }
 
     private fun caret() = Selection.getSelectionStart(field.text) to Selection.getSelectionEnd(field.text)
+
+    @Test fun backspaceAndUndoAgreeOnVisibleCharacters() {
+        val editor = ime.editor
+        for (app in listOf("test.app", "com.samsung.android.app.notes")) {
+            editor.app = app
+            for (exposed in listOf(false, true)) {
+                field.exposeSelection = exposed
+                for (unit in listOf("👨‍👩‍👧‍👦", "👩🏽‍💻", "🇨🇳", "е\u0301", "❤️", "\r\n")) {
+                    fieldHas("甲" + unit + "乙")
+                    val end = 1 + unit.length
+                    Selection.setSelection(field.text, end)
+                    editor.onSelection(end, end)
+                    assertTrue(editor.deleteBackward())
+                    assertEquals("$app ($exposed) $unit", "甲乙", text)
+                    assertEquals(1 to 1, caret())
+                    editor.undo()
+                    assertEquals("甲" + unit + "乙", text)
+                    assertEquals(end to end, caret())
+                }
+            }
+        }
+    }
+
+    @Test fun deletingJoinedEmojiKeepsEarlierChineseSyllablesAligned() {
+        fieldHas("")
+        val editor = ime.editor
+        editor.type("海", syllables = listOf("hai"))
+        editor.type("👩🏽‍💻")
+        editor.deleteBackward()
+        assertEquals("海", text)
+        editor.deleteBackward()
+        assertEquals("", text)
+        assertEquals(listOf("hai"), editor.deletedRun.toList())
+    }
+
+    @Test fun offsetOnlyEditorsReverseSelectionsByGraphemeAndKeepTheAnchor() {
+        field.exposeSelection = false
+        val left = "甲👩🏽‍💻"
+        val right = "е\u0301"
+        fieldHas(left + right + "\r\n末")
+        val anchor = left.length
+        Selection.setSelection(field.text, anchor)
+        ime.editor.onSelection(anchor, anchor)
+        ime.editor.selectMode = true
+        edit(Fn.LEFT)
+        assertEquals(anchor to 1, caret())
+        edit(Fn.RIGHT)
+        assertEquals(anchor to anchor, caret())
+        edit(Fn.RIGHT)
+        assertEquals(anchor to anchor + right.length, caret())
+        edit(Fn.RIGHT)
+        assertEquals(anchor to anchor + right.length + 2, caret())
+        edit(Fn.HOME)
+        assertEquals(anchor to anchor + right.length + 2, caret())
+        edit(Fn.LEFT)
+        assertEquals(anchor to anchor + right.length, caret())
+        edit(Fn.HOME)
+        assertEquals(anchor to 0, caret())
+        edit(Fn.END)
+        assertEquals(anchor to anchor + right.length, caret())
+    }
+
+    @Test fun clearingAndUndoRestoresFormattedTextAndDirectionalSelection() {
+        for (exposed in listOf(false, true)) {
+            field.exposeSelection = exposed
+            fieldHas("甲🦈乙")
+            field.text.setSpan(android.text.style.UnderlineSpan(), 1, 3, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            Selection.setSelection(field.text, 3, 1)
+            ime.editor.onSelection(3, 1)
+            assertTrue(ime.editor.clearAll())
+            assertEquals("", text)
+            ime.editor.undo()
+            assertEquals("甲🦈乙", text)
+            assertEquals(3 to 1, caret())
+            assertEquals(1, field.text.getSpans(1, 3, android.text.style.UnderlineSpan::class.java).size)
+        }
+        field.windowStart = 1
+        assertTrue(!ime.editor.clearAll())
+        assertEquals("甲🦈乙", text)
+        assertEquals(3 to 1, caret())
+    }
 
     @Test fun directionalSelectionSurvivesHistoryAndAnImmediateReverse() {
         field.exposeSelection = true

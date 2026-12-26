@@ -7,6 +7,7 @@ import android.os.Looper
 import android.view.MotionEvent
 import android.widget.FrameLayout
 import com.kk.shurufa.keyboard.KayHome
+import com.kk.shurufa.keyboard.SharkTalk
 import com.kk.shurufa.keyboard.KbTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -25,6 +26,45 @@ import java.time.Duration
 @Config(sdk = [35], qualifiers = "w400dp-h860dp-xxhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class KayHomeTest {
+    @Test fun aTapIsAnAnswerOnlyWhileTheThoughtIsFresh() {
+        val act = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val prefs = Prefs(act).apply { put(Prefs.KAY_QUIET, true); put(Prefs.ANIMATIONS, true) }
+        val home = KayHome(act, prefs).apply { theme = KbTheme.resolve(act, prefs); hour = { 13 } }
+        val said = mutableListOf<String>()
+        val scenes = mutableListOf<Pair<SharkTalk.Scene?, Boolean>>()
+        home.voiceOn = true
+        home.speak = { said.add(it) }
+        home.onScene = { s, reply -> scenes.add(s to reply) }
+        val poke = KayHome::class.java.getDeclaredMethod("poke").apply { isAccessible = true }
+        fun tap(after: Long) {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(after))
+            poke.invoke(home)
+        }
+        try {
+            home.entered()
+            tap(100)
+            val opening = scenes.last().first!!
+            assertEquals(listOf(opening.first), said)
+            tap(210)
+            assertEquals(1, said.size)
+            tap(1400)
+            assertEquals(listOf(opening.first, opening.second), said)
+            tap(9000)
+            assertTrue(scenes.last().first != null && !scenes.last().second)
+            home.wake()
+            val awake = scenes.last().first!!
+            tap(180)
+            assertEquals(awake.first, said.last())
+            tap(8700)
+            assertTrue(scenes.last().first?.waking == false && !scenes.last().second)
+            home.entered()
+            home.hour = { 2 }
+            tap(100)
+            assertTrue(scenes.last().first in SharkTalk.QUIET)
+            assertTrue(!scenes.last().second)
+        } finally { prefs.put(Prefs.KAY_QUIET, false) }
+    }
+
     @Test fun alive() {
         val act = Robolectric.buildActivity(Activity::class.java).setup().get()
         val prefs = Prefs(act).apply { put(Prefs.ANIMATIONS, true) }
@@ -48,22 +88,27 @@ class KayHomeTest {
         }
         step(2200)
         // Resting and scripted naps used to be lost before the finger came up.
-        var wakes = 0
-        home.onWake = { wakes++ }
+        val scenes = mutableListOf<Pair<SharkTalk.Scene?, Boolean>>()
+        home.onScene = { s, reply -> scenes.add(s to reply) }
         field("touchedAt").setLong(home, android.os.SystemClock.uptimeMillis() - 600000L)
         step(66)
         val stamp = android.os.SystemClock.uptimeMillis()
         for (a in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP))
             home.dispatchTouchEvent(MotionEvent.obtain(stamp, stamp, a, w * .25f, h * .72f, 0))
-        assertEquals(1, wakes)
+        val wake = scenes.single().first!!
+        assertTrue(wake.waking)
         step(1200)
-        assertTrue((field("bubble").get(home) as String) in com.kk.shurufa.keyboard.SharkTalk.WOKE)
+        assertEquals(wake.first, field("bubble").get(home))
         // poked a few times: it moves, answers, and is back in its place a while later
         val sx = w * 0.25f; val sy = h * 0.72f
-        repeat(3) {
+        repeat(3) { i ->
             val t0 = android.os.SystemClock.uptimeMillis()
             home.dispatchTouchEvent(MotionEvent.obtain(t0, t0, MotionEvent.ACTION_DOWN, sx, sy, 0))
             home.dispatchTouchEvent(MotionEvent.obtain(t0, t0 + 60, MotionEvent.ACTION_UP, sx, sy, 0))
+            if (i == 0) {
+                assertEquals(wake.second, field("bubble").get(home))
+                assertEquals(wake to true, scenes.last())
+            }
             step(1500)
         }
         // Isolate the return animation from the random idle actions, which can wander again.
