@@ -200,12 +200,31 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         if (canChatter && Motion.now() + ms - touchedAt < PLAY_MS) postDelayed(idleTick, ms)
     }
 
-    /** Only one punchline, fortune or greeting can be waiting. A new gesture takes precedence. */
-    private fun after(ms: Long, action: () -> Unit) {
+    /** Only an accepted new topic can cancel the previous one. Touch down can still be a drag. */
+    private fun cancelLine() {
         nextLine?.let { removeCallbacks(it) }
-        nextLine = Runnable {
-            nextLine = null
-            if (isShown && windowVisibility == VISIBLE) action()
+        nextLine = null
+    }
+
+    private fun speaking() = if (voiceOn && voiced.isNotEmpty()) voiceAt?.invoke(voiced) else null
+
+    /** A replay can start in the middle of a joke. Wait for the end of the actual clip,
+     * including its internal pauses, but never let a stalled reader block the page. */
+    private fun after(ms: Long, action: () -> Unit) {
+        cancelLine()
+        val limit = Motion.now() + ms + 8000L
+        nextLine = object : Runnable {
+            override fun run() {
+                if (nextLine !== this) return
+                if (!isShown || windowVisibility != VISIBLE) { nextLine = null; return }
+                val voice = speaking()
+                if (voice != null && Motion.now() < limit) {
+                    postDelayed(this, voice.nextMs.coerceIn(90L, 240L))
+                    return
+                }
+                nextLine = null
+                action()
+            }
         }.also { postDelayed(it, ms) }
     }
 
@@ -215,17 +234,15 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         sleepingAtDown = animated && now >= recoverAt && (now - touchedAt >= PLAY_MS ||
             (override?.face == Shark.Face.SLEEP && now < overrideUntil) || SharkLife.sleeping(now))
         touchedAt = now; activeAt = touchedAt
-        nextLine?.let { removeCallbacks(it) }; nextLine = null
         removeCallbacks(idleTick)
         removeCallbacks(release)
         removeCallbacks(longPress)
         longFired = false
-        joking = false
     }
 
     private fun stopCallbacks() {
         pendingScene = null
-        nextLine?.let { removeCallbacks(it) }; nextLine = null
+        cancelLine()
         removeCallbacks(idleTick); removeCallbacks(release); removeCallbacks(longPress)
         pressed = null; longFired = false; pressT.set(0f)
     }
@@ -262,19 +279,23 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     /** About how long [text] takes to come out: typed, or (朗读 on) said, which is slower. */
-    private fun sayTime(text: String) = if (voiceOn) text.length * VOICE_MS + 700L else text.length * CHAR_MS
+    private fun sayTime(text: String) = when {
+        !voiceOn -> text.length * CHAR_MS
+        prefs.kaySound == "read" -> text.length * VOICE_MS + 700L
+        else -> text.length * 1000L / prefs.kayTalkSpeed.coerceIn(8, 18)
+    }
 
     /** 朗读 turned on: what is in the bubble is said again from the start, out loud; else a hello. */
     fun voiceTurnedOn() {
         if (bubble.isNotEmpty() && Motion.now() < bubbleUntil) say(bubble, 3200, replay = true)
-        else say(SharkTalk.VOICE_ON.random(), 2600)
+        else if (nextLine == null) say(SharkTalk.deal(SharkTalk.VOICE_ON), 2600)
         quietAgain(9000)
     }
 
     /** Nobody has done anything for a while: it talks in threads; out of threads, it tells jokes. */
     private fun idle() {
         if (!isShown || windowVisibility != VISIBLE || !canChatter || Motion.now() - touchedAt >= PLAY_MS) return
-        if (voiceOn && voiced.isNotEmpty() && voiceAt?.invoke(voiced) != null) {
+        if (nextLine != null || speaking() != null) {
             quietAgain(1000)
             return
         }
@@ -351,6 +372,8 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     /** Held: today's fortune, drawn once a day (asked again, it says what came out). */
     private fun fortune() {
+        cancelLine()
+        thread = emptyList(); threadAt = 0
         val st = prefs.state
         val today = java.time.LocalDate.now().toString()
         val had = if (privatePage) "" else st.getString(FORTUNE, "").orEmpty()
@@ -374,6 +397,8 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
     /** Poked: something to do, and an answer that knows how often it was poked. */
     fun wake() {
         touchStarted()
+        cancelLine()
+        joking = false
         sleepingAtDown = false
         override = null
         thread = emptyList(); threadAt = 0
@@ -404,6 +429,8 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val fast = t - lastPatBeforeTap < 400L
         lastPat = t
         if (beat == 5) {
+            cancelLine()
+            joking = false
             move("dizzy")
             say(SharkTalk.deal(SharkTalk.DIZZY), 1550)
             onPoke?.invoke()
@@ -416,6 +443,10 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
             move(if (beat == 2) "wiggle" else "shake")
             onPoke?.invoke(); quietAgain(6500); return
         }
+        // The finger gets an immediate response. Queue at most one second line if
+        // the first is still audible, even for a slow phone reader or repeated touches.
+        joking = false
+        cancelLine()
         if (lastPatBeforeTap == 0L || t - lastPatBeforeTap > 8500L) pokes = 0
         val late = hour() in 0..4
         val pair = when {
@@ -450,8 +481,17 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         }
         // a line and its follow-up: the second goes on after the first
         val first = l.substringBefore('|'); val then = l.substringAfter('|', "")
-        say(first, if (then.isEmpty()) 2800 else 1000, scene = pair, reply = scene != null)
-        if (then.isNotEmpty()) after(sayTime(first) + 900L) { say("$first\n$then", 2800, from = first.length) }
+        if (scene != null && speaking() != null) {
+            after(100L) {
+                if (pendingScene == scene && !privatePage) {
+                    say(scene.second, 2800, scene = scene, reply = true)
+                    quietAgain(6500)
+                }
+            }
+        } else {
+            say(first, if (then.isEmpty()) 2800 else 1000, scene = pair, reply = scene != null)
+            if (then.isNotEmpty()) after(sayTime(first) + 900L) { say("$first\n$then", 2800, from = first.length) }
+        }
         onPoke?.invoke()
         quietAgain(if (pendingScene != null) 9500 else 6500)
     }
@@ -701,6 +741,7 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private var partFor = -1; private var partLay: StaticLayout? = null
 
     private fun choose(id: String) {
+        if (id != "poke" && id != "voice") cancelLine()
         when (id) {
             "poke" -> poke()
             "voice" -> {

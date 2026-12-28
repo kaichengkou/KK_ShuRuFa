@@ -30,7 +30,11 @@ class MenuTest {
     private fun ev(v: View, a: Int, x: Float, y: Float) { val t = SystemClock.uptimeMillis(); v.dispatchTouchEvent(MotionEvent.obtain(t, t, a, x, y, 0)) }
     private fun idle(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
 
-    @Test fun candidateMenuStaysAndTakesATap() {
+    @Test fun candidateMenuStaysAndTakesATap() = pressAndPick(insertAfterLift = false)
+
+    @Test fun stickyCandidateMenuStillActsOnTheOriginalWordAfterAnAiInsert() = pressAndPick(insertAfterLift = true)
+
+    private fun pressAndPick(insertAfterLift: Boolean) {
         val prefs = Prefs(ctx); prefs.put(Prefs.ANIMATIONS, false)
         val root = FrameLayout(ctx)
         val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
@@ -55,12 +59,21 @@ class MenuTest {
         root.draw(android.graphics.Canvas(android.graphics.Bitmap.createBitmap(w, 1200, android.graphics.Bitmap.Config.ARGB_8888)))
         val y = bar.height * 0.7f
         // long-press the second candidate; the finger trembles a little, as on a real screen, then lifts
-        ev(root, MotionEvent.ACTION_DOWN, 200f, y); idle(600)
-        ev(root, MotionEvent.ACTION_MOVE, 203f, y + 2f); ev(root, MotionEvent.ACTION_MOVE, 199f, y - 3f)
-        ev(root, MotionEvent.ACTION_UP, 199f, y - 3f)
+        val second = android.graphics.Rect()
+        @Suppress("DEPRECATION")
+        bar.accessibilityNodeProvider!!.createAccessibilityNodeInfo(2)!!.getBoundsInParent(second)
+        val x = second.exactCenterX()
+        ev(root, MotionEvent.ACTION_DOWN, x, y); idle(600)
+        ev(root, MotionEvent.ACTION_MOVE, x + 3f, y + 2f); ev(root, MotionEvent.ACTION_MOVE, x - 1f, y - 3f)
+        ev(root, MotionEvent.ACTION_UP, x - 1f, y - 3f)
         idle(300)
         assertEquals(events.toString(), true, overlay.sticky)
         assertEquals(events.toString(), true, events.none { it.startsWith("cand:") })
+        if (insertAfterLift) {
+            bar.showCandidates("ni hao", listOf("你好", "倪好", "拟好", "你"), listOf("", "AI"))
+            root.draw(android.graphics.Canvas(android.graphics.Bitmap.createBitmap(w, 1200, android.graphics.Bitmap.Config.ARGB_8888)))
+            assertEquals(true, overlay.sticky)
+        }
         // the menu is below the candidate; tap its second option (rows run outwards from the key)
         val f = PopupOverlay::class.java.getDeclaredField("opRect").apply { isAccessible = true }
         val r = f.get(overlay) as android.graphics.RectF
@@ -69,6 +82,7 @@ class MenuTest {
         idle(300)
         println("events=$events")
         assertEquals(false, overlay.sticky)
-        assertEquals(true, events.any { it.startsWith("opt:") })
+        val index = if (insertAfterLift) 2 else 1
+        assertEquals(events.toString(), true, events.any { it.startsWith("opt:$index:") })
     }
 }

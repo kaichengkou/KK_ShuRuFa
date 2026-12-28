@@ -30,7 +30,7 @@ class AiCandidate(private val prefs: Prefs, private val onReady: () -> Unit) {
         if (!prefs.aiCandidate || !allowed || syllables < prefs.aiCandSyllables || input.length < 6) { clear(); return }
         val target = Llm.resolve(prefs, prefs.quickTarget.ifEmpty { prefs.aiProvider }) ?: return clear()
         val limit = prefs.aiCandContext.coerceIn(0, 80)
-        val context = if (limit == 0) "" else before().takeLast(limit).substringAfterLast('\n')
+        val context = if (limit == 0) "" else CloudPredict.lastLine(before(), limit)
         if (QuickAsk.privateContext(context) || QuickAsk.privateContext(first)) { clear(); return }
         val key = listOf(input, context, first, target, prefs.zhTraditional.toString()).joinToString("\u0000")
         if (key == forRequest || ask.pending(key)) return

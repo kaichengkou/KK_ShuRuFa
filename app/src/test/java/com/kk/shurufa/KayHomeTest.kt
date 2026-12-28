@@ -65,6 +65,73 @@ class KayHomeTest {
         } finally { prefs.put(Prefs.KAY_QUIET, false) }
     }
 
+    @Test fun replayOrBlankTapDoesNotEatAFortuneAndSlowSpeechCanFinish() {
+        val act = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val prefs = Prefs(act).apply { put(Prefs.KAY_QUIET, true); put(Prefs.ANIMATIONS, true) }
+        val home = KayHome(act, prefs).apply { theme = KbTheme.resolve(act, prefs); hour = { 13 } }
+        val density = act.resources.displayMetrics.density
+        val w = act.resources.displayMetrics.widthPixels
+        val h = (250 * density).toInt()
+        act.setContentView(FrameLayout(act).apply { addView(home, FrameLayout.LayoutParams(w, h)) })
+        val looper = shadowOf(Looper.getMainLooper())
+        val canvas = Canvas(Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888))
+        val said = mutableListOf<String>()
+        val scenes = mutableListOf<Pair<SharkTalk.Scene?, Boolean>>()
+        var playing = false
+        home.onVoice = { home.voiceOn = !home.voiceOn; if (home.voiceOn) home.voiceTurnedOn() }
+        home.speak = { said.add(it) }
+        home.voiceAt = { if (playing) KayHome.Voice(1, false, 90, false) else null }
+        home.onScene = { s, reply -> scenes.add(s to reply) }
+        fun waitFor(ms: Long) { looper.idleFor(Duration.ofMillis(ms)); home.draw(canvas) }
+        fun tap(x: Float, y: Float, held: Long = 0) {
+            val t = android.os.SystemClock.uptimeMillis()
+            fun send(action: Int) {
+                val e = MotionEvent.obtain(t, android.os.SystemClock.uptimeMillis(), action, x, y, 0)
+                home.dispatchTouchEvent(e)
+                e.recycle()
+            }
+            send(MotionEvent.ACTION_DOWN)
+            if (held > 0) waitFor(held)
+            send(MotionEvent.ACTION_UP)
+        }
+        try {
+            looper.idle()
+            home.entered()
+            waitFor(1000)
+            tap(w * .25f, h * .72f, 750)
+            tap(density * 27, h - density * 26)
+            assertEquals(SharkTalk.DRAWING, said.single())
+            tap(w * .48f, h * .20f)
+            waitFor(1700)
+            assertTrue(said.last(), said.last().startsWith("今日运势"))
+            home.entered()
+            waitFor(700)
+            playing = true
+            tap(w * .25f, h * .72f)
+            val first = scenes.last().first!!
+            waitFor(700)
+            tap(w * .25f, h * .72f)
+            waitFor(170)
+            assertEquals(first.first, said.last())
+            assertEquals(first to false, scenes.last())
+            playing = false
+            waitFor(260)
+            assertEquals(first.second, said.last())
+            assertEquals(first to true, scenes.last())
+            home.entered()
+            waitFor(800)
+            playing = true
+            tap(w * .25f, h * .72f)
+            waitFor(810)
+            tap(w * .25f, h * .72f)
+            val count = said.size
+            home.visibility = android.view.View.GONE
+            playing = false
+            waitFor(500)
+            assertEquals(count, said.size)
+        } finally { prefs.put(Prefs.KAY_QUIET, false) }
+    }
+
     @Test fun alive() {
         val act = Robolectric.buildActivity(Activity::class.java).setup().get()
         val prefs = Prefs(act).apply { put(Prefs.ANIMATIONS, true) }

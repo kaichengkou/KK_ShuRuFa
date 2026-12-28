@@ -17,6 +17,10 @@ import com.kk.shurufa.Tool
 import com.kk.shurufa.ime.Kay
 import com.kk.shurufa.ime.KayLines
 import com.kk.shurufa.ime.KkImeService
+import com.kk.shurufa.ime.AiFeature
+import com.kk.shurufa.ime.Panel
+import com.kk.shurufa.ime.TranslateFeature
+import com.kk.shurufa.keyboard.SharkLife
 import com.kk.shurufa.keyboard.SharkTalk
 import com.kk.shurufa.keyboard.Fn
 import com.kk.shurufa.keyboard.ChatTimeline
@@ -411,6 +415,104 @@ class KayTest {
     private class Field(view: View) : BaseInputConnection(view, true) {
         val text: Editable = SpannableStringBuilder().also { Selection.setSelection(it, 0) }
         override fun getEditable(): Editable = text
+    }
+
+    private fun withKay(block: (KkImeService, TranslateFeature, Kay) -> Unit) {
+        val prefs = Prefs(ctx)
+        val settings = listOf(Prefs.ANIMATIONS, Prefs.LANGUAGES, Prefs.KAY_GREET, Prefs.KAY_AI_GREET, Prefs.KAY_SPACE)
+        val old = prefs.sp.all
+        val oldPrivacy = SharkLife.privateInput
+        val lastGreeting = prefs.state.getString(Prefs.KAY_GREETED, null)
+        prefs.put(Prefs.ANIMATIONS, false)
+        prefs.put(Prefs.LANGUAGES, "en,zh")
+        prefs.put(Prefs.KAY_GREET, false)
+        prefs.put(Prefs.KAY_AI_GREET, false)
+        prefs.put(Prefs.KAY_SPACE, false)
+        val ime = Robolectric.buildService(KkImeService::class.java).create().get()
+        try {
+            val field = Field(ime.onCreateInputView())
+            android.inputmethodservice.InputMethodService::class.java.getDeclaredField("mStartedInputConnection")
+                .apply { isAccessible = true }.set(ime, field)
+            ime.onStartInputView(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT; packageName = "test.app" }, false)
+            val tool = KkImeService::class.java.getDeclaredField("translate").apply { isAccessible = true }.get(ime) as TranslateFeature
+            val kay = AiFeature::class.java.getDeclaredField("kay").apply { isAccessible = true }.get(tool.ai) as Kay
+            block(ime, tool, kay)
+        } finally {
+            ime.onDestroy()
+            SharkLife.privateInput = oldPrivacy
+            prefs.state.edit().putString(Prefs.KAY_GREETED, lastGreeting).apply()
+            prefs.sp.edit().apply {
+                for (k in settings) when (val v = old[k]) {
+                    is Boolean -> putBoolean(k, v)
+                    is String -> putString(k, v)
+                    else -> remove(k)
+                }
+            }.apply()
+        }
+    }
+
+    @Test fun viewingHistoryPreservesBothTheDraftAndTheSpokenScene() = withKay { ime, tool, kay ->
+        ime.openStrip("chat")
+        ime.query.append("另外半个呢？")
+        ime.queryCaret = 2
+        val moon = SharkTalk.Scene.MOON
+        kay.sceneHeard(moon, true)
+        tool.strip.onPick?.invoke("opt", "all")
+        assertEquals(Panel.AI, ime.panel)
+        assertTrue(tool.ai.back())
+        assertEquals(Panel.LETTERS, ime.panel)
+        assertEquals("另外半个呢？", ime.query.toString())
+        assertEquals(2, ime.queryCaret)
+        val prompt = kay.chatUser(ime.query.toString())
+        assertTrue(moon.first in prompt && moon.second in prompt)
+    }
+
+    @Test fun replyingToTodaysGreetingKeepsOlderTurnsAndStartsANewTopic() = withKay { ime, tool, kay ->
+        val moon = SharkTalk.Scene.MOON
+        kay.heard("早", "星期五见。")
+        kay.sceneHeard(moon, true)
+        val greeting = "早，水温刚好。"
+        KkImeService::class.java.getDeclaredField("greeting").apply { isAccessible = true }.set(ime, greeting)
+        ime.onGreeting("chat")
+        assertEquals("chat", tool.mode)
+        assertEquals(greeting, tool.ai.lastAnswer())
+        tool.ai.recallLine(greeting)
+        assertEquals(listOf("早", "星期五见。", greeting), kay.talk.map { it.text })
+        val prompt = kay.chatUser("几度？")
+        assertTrue(greeting in prompt && moon.first !in prompt)
+    }
+
+    @Test fun hiddenSpaceSharkNeverReplacesTheLanguageLabel() = withKay { ime, _, _ ->
+        assertFalse(ime.kayOnSpace())
+        val label = ime.spaceLabel()
+        KkImeService::class.java.getDeclaredField("greeting").apply { isAccessible = true }.set(ime, "早。")
+        ime.onGreeting("seen")
+        assertEquals(label, ime.spaceLabel())
+        ime.onKayPat()
+        assertEquals(label, ime.spaceLabel())
+    }
+
+    @Test fun aPrivateRestartForgetsTheCueWithoutSpendingTheDailyGreeting() = withKay { ime, tool, kay ->
+        val moon = SharkTalk.Scene.MOON
+        kay.sceneHeard(moon, true)
+        fun info(privateField: Boolean) = EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            packageName = "test.app"
+            if (privateField) imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        }
+        ime.onStartInputView(info(false), true)
+        assertTrue(moon.first in kay.chatUser("嗯？"))
+        kay.sceneHeard(moon, true)
+        ime.onStartInputView(info(true), true)
+        ime.onStartInputView(info(false), true)
+        assertFalse(moon.first in kay.chatUser("嗯？"))
+        val prefs = Prefs(ctx)
+        prefs.put(Prefs.KAY_GREET, true)
+        prefs.state.edit().remove(Prefs.KAY_GREETED).apply()
+        ime.onStartInputView(info(true), false)
+        assertFalse(prefs.state.contains(Prefs.KAY_GREETED))
+        tool.ai.recallLine("私密场景跳过这句。")
+        assertTrue(kay.talk.isEmpty())
     }
 
     /**

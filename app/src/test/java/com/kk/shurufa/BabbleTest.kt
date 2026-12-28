@@ -77,6 +77,20 @@ class BabbleTest {
         assertTrue("and rises within the syllable", q.last() > q.first())
     }
 
+    @Test fun aQuestionCanFollowSeveralPausesAndAFastVoiceKeepsItsPace() {
+        val ask = planOf("真的……？")
+        val flat = planOf("真的……")
+        assertTrue(ask.units.last().curve.last() > flat.units.last().curve.last() * 1.15f)
+        assertTrue(ask.totalMs - flat.totalMs < 120L)
+        val pace = listOf(8f, 10f, 14f, 18f).map {
+            planOf("你说你说你说你说", Babble.Voice(560f, it))
+        }
+        pace.zipWithNext().forEach { (slow, fast) ->
+            assertTrue(slow.revealMs.last() > fast.revealMs.last())
+            assertTrue(slow.totalMs > fast.totalMs)
+        }
+    }
+
     @Test fun itSoundsAndTheBubbleKeepsUp() {
         val p = planOf("你好呀，我是小K！")
         val bank = BabbleBank.sounds(ctx, p.units.map { it.unit.key }.toSet())

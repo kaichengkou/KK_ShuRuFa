@@ -44,7 +44,7 @@ class CloudPredict(private val prefs: Prefs, private val onReady: () -> Unit) {
      * (a new line in a chat is a new message, often in another language: the one before would
      * only lead the continuations astray).
      */
-    private fun keyOf(before: String) = before.takeLast(prefs.cloudContext).substringAfterLast('\n')
+    private fun keyOf(before: String) = lastLine(before, prefs.cloudContext)
 
     /** A field boundary also ends reuse of the previous field's private context. */
     fun clear() {
@@ -112,7 +112,7 @@ class CloudPredict(private val prefs: Prefs, private val onReady: () -> Unit) {
         return Unit
     }
 
-    private fun continued(key: String) = continuation(cache.entries.map { it.key to it.value }.asReversed(), key)
+    private fun continued(key: String) = continuation(cache.entries.map { it.key to it.value }.asReversed(), key, prefs.cloudContext)
 
     /** Opens the connection to the service ahead of the first request (when the keyboard opens). */
     fun warm() {
@@ -131,17 +131,43 @@ class CloudPredict(private val prefs: Prefs, private val onReady: () -> Unit) {
          * What is left of a continuation given before (in [given], text and its continuations,
          * the latest first), when the text typed since is how that continuation began.
          */
-        fun continuation(given: List<Pair<String, List<String>>>, key: String): List<String>? {
+        fun continuation(given: List<Pair<String, List<String>>>, key: String, window: Int = Int.MAX_VALUE): List<String>? {
             for ((k, list) in given) {
-                if (k.length >= key.length || !key.startsWith(k)) continue
-                val typed = key.substring(k.length).trimStart()
+                val n = when {
+                    key == k -> return null
+                    key.startsWith(k) -> k.length
+                    // A long sentence slides past the context limit. Require substantial,
+                    // exact overlap at this boundary, never just a matching last word.
+                    key.length == window && k.length >= 9 -> {
+                        val minimum = maxOf(8, k.length * 2 / 3)
+                        (minOf(k.length, key.length - 1) downTo minimum).firstOrNull {
+                            k.regionMatches(k.length - it, key, 0, it)
+                        } ?: continue
+                    }
+                    else -> continue
+                }
+                val typed = key.substring(n).trimStart()
                 if (typed.isEmpty()) continue
-                val rest = list.filter { it.length > typed.length && it.startsWith(typed) }
-                    .map { it.substring(typed.length).trim() }.filter { it.isNotEmpty() }.distinct()
+                val rest = list.mapNotNull {
+                    if (it.length <= typed.length || !it.startsWith(typed, ignoreCase = true) ||
+                        joinsWord(it[typed.lastIndex], it[typed.length])) null
+                    else it.substring(typed.length).trim().ifEmpty { null }
+                }.distinct()
                 if (rest.isNotEmpty()) return rest
             }
             return null
         }
+
+        /** Stay within this paragraph and don't start the request on a dangling surrogate. */
+        internal fun lastLine(before: String, limit: Int): String {
+            val text = before.takeLast(limit.coerceAtLeast(0))
+            val from = text.indexOfLast { it == '\n' || it == '\r' || it == '\u2028' || it == '\u2029' } + 1
+            return text.substring(from).dropWhile { it.isLowSurrogate() }
+        }
+
+        private fun joinsWord(a: Char, b: Char): Boolean =
+            (WordPredictor.isWordChar(a) && WordPredictor.isWordChar(b)) ||
+                (a.isDigit() && b.isDigit()) || (a.isHighSurrogate() && b.isLowSurrogate())
 
         /** The text ends a sentence or a clause: a natural pause, so it is asked at once. */
         fun sentenceEnd(text: String): Boolean = text.trimEnd().lastOrNull()?.let { it in "，。！？；：…,.!?;:" } == true
@@ -156,15 +182,36 @@ class CloudPredict(private val prefs: Prefs, private val onReady: () -> Unit) {
                 "as the end of the text, written as the user. Match their tone and avoid assuming gender. Do not repeat the " +
                 "text. One per line, nothing else."
 
-        /** Up to three clean lines: no numbering, quotes or repeats of the text, of a sensible length. */
+        // A decimal, a negative temperature or an apostrophe can be the answer itself.
+        private val bullet = Regex("""^(?:[-•*]\s+|[•*]|\d{1,2}(?:[、)）]|\.(?!\d)))\s*""")
+        private val wrappers = setOf("\"\"", "“”", "「」", "‘’", "''", "«»")
+
+        private fun trimEcho(line: String, context: String): String {
+            if (context.isEmpty() || line.isEmpty()) return line
+            if (context.endsWith(line, ignoreCase = true)) return ""
+            // A model sometimes returns the full sentence. Only trim a repeated prompt
+            // or a substantial suffix, keeping partial words and single characters intact.
+            for (n in minOf(line.length - 1, context.length) downTo 2) {
+                val start = context.length - n
+                if (!context.regionMatches(start, line, 0, n, ignoreCase = true)) continue
+                if (joinsWord(line[n - 1], line[n]) || (start > 0 && joinsWord(context[start - 1], context[start]))) continue
+                val echoed = line.take(n)
+                val enough = if (start == 0) echoed.count { it.isLetterOrDigit() } >= 2
+                    else echoed.count { isCjk(it) } >= 3 || (n >= 6 && echoed.trim().any { it.isWhitespace() })
+                if (enough) return line.drop(n).trimStart()
+            }
+            return line
+        }
+
         fun parse(raw: String, before: String, max: Int = 3): List<String> {
-            val tail = before.trimEnd().takeLast(12)
-            return raw.lines().map { l ->
-                l.trim().trimStart('-', '•', '*', ' ').replace(Regex("^\\d+[.、)]\\s*"), "")
-                    .trim('"', '“', '”', '「', '」', '\'', ' ')
-            }.filter { s ->
-                s.isNotEmpty() && s.length <= 40 && !tail.endsWith(s) && s != before.trim()
-            }.distinct().take(max)
+            val context = before.trim()
+            return raw.lineSequence().map { line ->
+                val item = line.trim().replaceFirst(bullet, "")
+                val plain = if (item.length >= 2 && item.first().toString() + item.last() in wrappers)
+                    item.substring(1, item.lastIndex).trim() else item
+                trimEcho(plain, context)
+            }.filter { it.isNotBlank() && it.length <= 40 }
+                .distinctBy { it.lowercase() }.take(max.coerceAtLeast(0)).toList()
         }
     }
 }

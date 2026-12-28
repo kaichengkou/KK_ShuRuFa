@@ -257,7 +257,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 val detail = if (!next && i == markedCandidate && markedCharacter >= 0)
                     "，第" + (markedCharacter + 1) + "字为" + candidates[i][markedCharacter] else ""
                 val name = if (note.isEmpty()) candidates[i] else "${candidates[i]}，$note" + detail
-                out += Readable(name, r) { listener?.onCandidate(if (next) -1 - i else i) }
+                out += Readable(name, r) { listener?.onCandidate(listenerIndex(i)) }
             }
         }
         for ((id, r) in hits.all()) said(id)?.let { out += Readable(it, r) { tap(id) } }
@@ -364,7 +364,58 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
     private var pressedGreet: String? = null
 
+    /** The service inserts online answers after the first local word. While a finger, menu or
+     * fling owns the old row, keep its geometry but address the service's new indices. Only
+     * an exact insertion is safe. A change to any previous word or note cancels as usual. */
+    private class Insertion(val words: List<String>, val marks: List<String>, val count: Int)
+    private var insertion: Insertion? = null
+
+    private fun listenerIndex(cell: Int): Int {
+        val i = if (cell == 0) 0 else cell + (insertion?.count ?: 0)
+        return if (mode == Mode.PREDICTIONS) -1 - i else i
+    }
+
+    private fun stageInsertion(words: List<String>, marks: List<String>, source: String): Boolean {
+        if (candCount == 0 || words.size <= candidates.size || marks.getOrNull(1) != source || source in notes) return false
+        var n = 1
+        while (marks.getOrNull(1 + n) == source) n++
+        if (words.size - n < candidates.size) return false
+        for (i in candidates.indices) {
+            val j = if (i == 0) 0 else i + n
+            if (words[j] != candidates[i] || marks.getOrNull(j).orEmpty() != notes.getOrNull(i).orEmpty()) return false
+        }
+        // A newly fetched local page can still extend the row during a drag.
+        if (words.size - n > candidates.size) {
+            candidates = words.take(1) + words.drop(n + 1)
+            notes = marks.take(1) + marks.drop(n + 1)
+        }
+        insertion = Insertion(words, marks, n)
+        rowReaderDirty = true
+        invalidate()
+        return true
+    }
+
+    private fun applyInsertion(size: Float, noteSize: Float) {
+        val add = insertion ?: return
+        if (rowGesture || pressedPreedit || pressedTarget != null || dragging || menuOpen ||
+            overlay?.sticky == true || !scroller.isFinished) return
+        insertion = null
+        // Preserve the local word being read farther along the strip. At rest on the left,
+        // keep the first word fixed so a fresh AI suggestion is immediately visible.
+        val anchor = if (scrollX0 > 0f && candCount > 1) firstAfter(scrollX0).coerceIn(1, candCount - 1) else 0
+        val oldX = if (anchor > 0) cells[anchor].bounds.left else 0f
+        if (markedCandidate > 0) markedCandidate += add.count
+        if (moreAskedAt == candidates.size) moreAskedAt += add.count
+        candidates = add.words
+        notes = add.marks
+        candCount = 0
+        measureCandidates(size, noteSize)
+        if (anchor > 0) scrollX0 = (scrollX0 + cells[anchor + add.count].bounds.left - oldX).coerceIn(0f, scrollMax)
+        rowReaderDirty = true
+    }
+
     private fun resetRow() {
+        insertion = null
         handler.removeCallbacks(requestPage)
         moreAskedAt = -1
         scroller.forceFinished(true)
@@ -381,6 +432,8 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     fun showCandidates(pre: String, cands: List<String>, annotations: List<String> = emptyList(), caretIndex: Int = -1) {
         dismissUndo()
         val entering = mode != Mode.CANDIDATES
+        if (!entering && pre == preedit && caretIndex == caret && stageInsertion(cands, annotations, "AI")) return
+        insertion = null
         // A service refresh, including an exhausted next page, must not rewind the strip or
         // ask for the same page again. A changed annotation can move a word under the finger.
         val sameRow = !entering && pre == preedit && cands.size >= candidates.size &&
@@ -414,6 +467,8 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     fun showPredictions(words: List<String>, label: String = "", marks: List<String> = emptyList()) {
+        if (mode == Mode.PREDICTIONS && label == predictionLabel && stageInsertion(words, marks, "云")) return
+        insertion = null
         if (mode != Mode.PREDICTIONS || words != candidates || marks != notes || label != predictionLabel) {
             cancelCandidateTouch()
             resetRow()
@@ -698,6 +753,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val size = minOf(sp(Ui.CANDIDATE * prefs.candidateScale), dp(27f))
         val noteSize = minOf(sp(Ui.HINT), dp(14f))
         val r = dp(prefs.keyRadiusDp)
+        applyInsertion(size, noteSize)
         measureCandidates(size, noteSize)
         c.save()
         c.clipRect(0f, top, rowRight, height.toFloat())
@@ -1098,7 +1154,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val i = pressedCand
         if (i < 0 || dragging || i >= candCount) return@Runnable
         // the associations' index is told the way their taps are: -1 for the first
-        val opts = listener?.candidateOptions(if (mode == Mode.PREDICTIONS) -1 - i else i).orEmpty()
+        val opts = listener?.candidateOptions(listenerIndex(i)).orEmpty()
         if (opts.isEmpty()) return@Runnable
         locateIn(overlay)
         val r = RectF(cells[i].bounds).apply {
@@ -1235,9 +1291,10 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 }
                 when {
                     menuOpen -> {
-                        val idx = if (mode == Mode.PREDICTIONS) -1 - pressedCand else pressedCand
+                        val cell = pressedCand
                         menuOpen = false
-                        overlay?.finishMenu(this) { listener?.onCandidateOption(idx, it) }
+                        // A sticky menu may outlive another online result. Resolve at selection time.
+                        overlay?.finishMenu(this) { listener?.onCandidateOption(listenerIndex(cell), it) }
                     }
                     dragging -> {
                         vt?.computeCurrentVelocity(1000)
@@ -1257,7 +1314,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                     pressedCand >= 0 -> {
                         val i = pressedCand
                         if (list && candidateAt(e.x, e.y) == i) {
-                            listener?.onCandidate(if (mode == Mode.PREDICTIONS) -1 - i else i)
+                            listener?.onCandidate(listenerIndex(i))
                         }
                     }
                     else -> pressedTarget?.takeIf { it == hits.at(e.x, e.y) }?.let { tap(it) }
@@ -1268,7 +1325,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 vt?.recycle(); vt = null
                 invalidate()
             }
-            MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
                 editSelecting = false
                 if (vDrag) { onVerticalDrag?.invoke(2, e.rawY, 0f); vDrag = false }
                 handler.removeCallbacks(longRunnable)

@@ -410,6 +410,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             (info.inputType and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) == 0
         learnHere = wordsHere && !noLearning
         SharkLife.privateInput = !learnHere
+        if (!learnHere) kay.sceneHeard(null, false)
         if (privateInput) clipboard.privacyChanged()
         tapLearn = learnHere
         if (!learnHere) {
@@ -672,6 +673,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        // A restart resets the panel directly below, bypassing showPanel's exit hooks.
+        if (panel == Panel.AI) { ai.discardDraft(); ai.mute() }
         if (panel == Panel.VOICE) voice.onClosed()
         if (panel == Panel.CLIPBOARD) clipboard.onClosed()
         if (built && panel == Panel.CURSOR) editPanel.cancelGesture()
@@ -682,6 +685,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         if (!restarting) {
             localMenu.clear()
             zhMemory.endSession()
+            kay.sceneHeard(null, false)
             predictionContext = ""
             cloudShown = emptyList()
             ai.discardDraft()
@@ -726,7 +730,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         shift = Shift.OFF; autoShift = false
         // 小K's line of the day: the first time the keyboard opens on a plain, empty text field
         greeting = null
-        if (!restarting && panel == Panel.LETTERS && wordsHere && !prefs.incognito && !clipboard.hasPreview() && kay.greetingDue() &&
+        if (!restarting && panel == Panel.LETTERS && learnHere && !clipboard.hasPreview() && kay.greetingDue() &&
             editor.textBefore(1).isEmpty() && editor.textAfter(1).isEmpty()) {
             greeting = kay.line(); kay.markGreeted(line = greeting); greetingAt = SystemClock.uptimeMillis()
             SharkLife.greet(greetingAt)
@@ -746,26 +750,14 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         updateAutoCap()
     }
 
-    /** The line of the day goes (a key, a tap, the field changing); [wave]: 小K waves on the space key. */
-    private fun dropGreeting(wave: Boolean = false) {
+    /** The line of the day goes on a key, a tap or a change of field. */
+    private fun dropGreeting() {
         if (greeting == null) return
         greeting = null
-        if (wave && !kayOnSpace()) spaceSay("(・ω・)ﾉ")
         if (built) syncBar()
     }
 
     // ---- the space key: 小K's little window ----
-
-    private var spaceNote: String? = null
-    private var spaceNoteUntil = 0L
-
-    /** 小K says [text] on the space key for a moment. */
-    private fun spaceSay(text: String, ms: Long = 2600) {
-        if (!built) return
-        spaceNote = text; spaceNoteUntil = SystemClock.uptimeMillis() + ms
-        keyboard.invalidate()
-        keyboard.postDelayed({ if (SystemClock.uptimeMillis() >= spaceNoteUntil) { spaceNote = null; keyboard.invalidate() } }, ms + 20)
-    }
 
     override fun stripActionActive() = pinyinEdit || sink == Sink.TRANSLATE
     override fun kayOnSpace() = prefs.kayOnSpace && !keyboardPhone && !editor.secret && !pinyinEdit &&
@@ -776,14 +768,14 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     override fun onKayPat() {
         SharkLife.pat(SystemClock.uptimeMillis())
         haptics.play(HapticEvent.OPTION)
-        // on the space key it simply smiles; otherwise it says so there
-        if (kayOnSpace()) keyboard.invalidate() else spaceSay(listOf("嘿嘿 (｡>ω<｡)", "再摸一下 (〃∀〃)", "${kay.name}在呢 (・ω・)").random())
+        // The language label is always usable, even when the shark is hidden.
+        if (kayOnSpace()) keyboard.invalidate()
         bar.invalidate()
     }
 
     override fun onGreeting(action: String) {
         val line = greeting
-        dropGreeting(wave = action != "chat")
+        dropGreeting()
         if (action == "chat") ai.openChat(line)
     }
 
@@ -1583,12 +1575,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             }
         }
         val name = layout(curLang).label
-        val note = spaceNote?.takeIf { SystemClock.uptimeMillis() < spaceNoteUntil }
-        return when {
-            prefs.incognito -> "$name · 临时"
-            note != null -> note
-            else -> name
-        }
+        return if (prefs.incognito) "$name · 临时" else name
     }
 
     override fun flickLabel(key: Key, output: Output): String =

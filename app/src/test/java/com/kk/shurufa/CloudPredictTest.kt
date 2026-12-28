@@ -26,6 +26,32 @@ class CloudPredictTest {
         assertEquals(null, CloudPredict.continuation(given, "我今天"))
     }
 
+    @Test fun anEchoDoesNotInsertTheSentenceTwice() {
+        assertEquals(listOf("看电影", "喝茶"),
+            CloudPredict.parse("1. 我们今晚去看电影\n2. 看电影\n3. 今晚去喝茶", "我们今晚去"))
+        assertEquals(listOf("home"), CloudPredict.parse("I am home\nhome\nHOME", "I am "))
+        assertEquals(listOf("дела?"), CloudPredict.parse("«КАК дела?»", "Как "))
+        assertEquals(listOf("hello"), CloudPredict.parse("hello", "he"))
+        assertEquals(listOf("3.14", "-5°C", "'tis fine"), CloudPredict.parse("3.14\n-5°C\n‘'tis fine’", "温度"))
+    }
+
+    @Test fun aLongSentenceCanReuseItsTailWithoutCuttingAWordInHalf() {
+        val recent = listOf("明天下午我们一起去公园" to listOf("散步聊天", "看电影"))
+        assertEquals(listOf("聊天"), CloudPredict.continuation(recent, "下午我们一起去公园散步", 11))
+        assertEquals(null, CloudPredict.continuation(recent, "下午我们一起去公园散步"))
+        val english = listOf("I am " to listOf("going home"))
+        assertEquals(null, CloudPredict.continuation(english, "I am go"))
+        assertEquals(listOf("home"), CloudPredict.continuation(english, "I am Going "))
+    }
+
+    @Test fun cloudContextStartsWithAWholeCharacterInThisParagraph() {
+        for (sep in listOf("\n", "\r", "\r\n", "\u2028", "\u2029")) {
+            assertEquals("新行", CloudPredict.lastLine("上一行" + sep + "新行", 40))
+        }
+        assertEquals("去海边", CloudPredict.lastLine("好🦈去海边", 4))
+        assertEquals("", CloudPredict.lastLine("你好", 0))
+    }
+
     @Test fun sentenceEnds() {
         for (t in listOf("好的。", "真的吗？", "我想想，", "OK. ", "Да!")) assertEquals(t, true, CloudPredict.sentenceEnd(t))
         for (t in listOf("我想去", "how are ", "")) assertEquals(t, false, CloudPredict.sentenceEnd(t))

@@ -95,6 +95,9 @@ class AiFeature(private val host: Host, private val kay: Kay) {
     fun onOpened() {
         host.finishComposing()
         mute()
+        // Showing the transcript from the composer also mounts Panel.AI. The home
+        // screen must not wake 小K, replace the current scene or fetch new chatter.
+        if (openingTranscript) return
         showHome(animate = false)
         home.entered()
         // 小K says hello when it has not for a while
@@ -104,6 +107,7 @@ class AiFeature(private val host: Host, private val kay: Kay) {
     }
     private var lastWave = 0L
     private var inConversation = false
+    private var openingTranscript = false
 
     private var returnToDraft: (() -> Unit)? = null
 
@@ -135,13 +139,18 @@ class AiFeature(private val host: Host, private val kay: Kay) {
 
     /** The whole conversation, on 小K's page. */
     fun showConversation(onReturn: (() -> Unit)? = null) {
-        if (host.panel != Panel.AI) host.show(Panel.AI)
+        val fromHome = host.panel == Panel.AI
+        if (!fromHome) {
+            openingTranscript = true
+            try { host.show(Panel.AI) } finally { openingTranscript = false }
+            panel.dismissPicker()
+            showPlace(force = false, cachedOnly = true)
+        } else mute()
         returnToDraft = onReturn
         inConversation = true
-        mute()
         panel.kayName = kay.name
         syncHeader(); syncChat()
-        crossfade(home, panel, animate = true)
+        crossfade(home, panel, animate = fromHome)
     }
 
     /** [from] fades out as [to] fades in, rising a little. */
@@ -157,7 +166,7 @@ class AiFeature(private val host: Host, private val kay: Kay) {
     }
 
     /** IP 属地: looked up when the page opens (at most every few minutes), or on a tap. */
-    private fun showPlace(force: Boolean) {
+    private fun showPlace(force: Boolean, cachedOnly: Boolean = false) {
         if (!prefs.kayShowIp || host.privateInput) { panel.place = null; home.place = null; return }
         fun put() {
             val l = com.kk.shurufa.online.IpPlace.label(); val ok = com.kk.shurufa.online.IpPlace.geminiOk()
@@ -165,6 +174,7 @@ class AiFeature(private val host: Host, private val kay: Kay) {
             panel.invalidate(); home.invalidate()
         }
         put()
+        if (cachedOnly) return
         com.kk.shurufa.online.IpPlace.refresh(force) {
             if (prefs.kayShowIp && !host.privateInput && host.panel == Panel.AI) put()
         }
@@ -230,17 +240,22 @@ class AiFeature(private val host: Host, private val kay: Kay) {
         }
     }
 
-    /** 一言: today's line comes back into the conversation (once, at the bottom). */
-    fun recallLine() {
-        val l = kay.todayLine()
-        if (kay.talk.lastOrNull()?.let { !it.mine && it.text == l } != true) kay.talk += Kay.Turn(false, l)
+    /** A greeting is a new topic, even when older chat turns are still visible. */
+    fun recallLine(shown: String? = null) {
+        kay.sceneHeard(null, false)
+        if (host.privateInput || SharkLife.privateInput) return
+        val line = shown ?: kay.todayLine()
+        if (line.isBlank()) return
+        if (kay.talk.lastOrNull()?.let { !it.mine && it.text == line } == true) return
+        kay.talk += Kay.Turn(false, line)
+        while (kay.talk.size > 20) kay.talk.removeAt(0)
     }
 
     fun forget() { cancel(); kay.forgetTalk(); panel.status = "" }
 
     /** 接着聊 from the line of the day: it starts the conversation, and the strip is ready to answer. */
     fun openChat(first: String?) {
-        if (first != null && kay.talk.isEmpty()) kay.talk += Kay.Turn(false, first)
+        if (first != null) recallLine(first)
         host.openStrip("chat")
     }
 

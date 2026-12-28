@@ -105,6 +105,101 @@ class CandidateBarTest {
         assertEquals(listOf(0), picked)
     }
 
+    private fun center(i: Int): Float {
+        val rect = Rect()
+        @Suppress("DEPRECATION")
+        node(i).getBoundsInParent(rect)
+        return rect.exactCenterX()
+    }
+
+    @Test fun lateAiInsertionPreservesTheWordUnderTheFingerUntilRelease() {
+        val words = listOf("明天", "明添", "名田")
+        bar.showCandidates("ming tian", words)
+        draw()
+        val x = center(2)
+        touch(MotionEvent.ACTION_DOWN, x)
+        bar.showCandidates("ming tian", listOf("明天", "明天见", "明添", "名田"), listOf("", "AI"))
+        draw()
+        assertEquals("明添", label(2))
+        touch(MotionEvent.ACTION_UP, x)
+        // The listener's model has already inserted the AI slot before the word.
+        assertEquals(listOf(2), picked)
+        draw()
+        assertEquals("明天见，AI 候选", label(2))
+        tap(center(2))
+        assertEquals(listOf(2, 1), picked)
+    }
+
+    @Test fun cloudArrivingBetweenFramesUsesTheLastDrawnCellAndRespectsCancel() {
+        val words = listOf("早", "晚上", "明天")
+        val merged = listOf("早", "早上好", "起床了", "晚上", "明天")
+        bar.showPredictions(words)
+        draw()
+        val x = center(1)
+        bar.showPredictions(merged, marks = listOf("", "云", "云"))
+        // The user can touch the old painted word before Android has drawn the new model.
+        touch(MotionEvent.ACTION_DOWN, x)
+        draw()
+        assertEquals("晚上", label(1))
+        touch(MotionEvent.ACTION_UP, x)
+        assertEquals(listOf(-4), picked)
+        draw()
+        assertEquals("早上好，云联想", label(1))
+        for (cancel in listOf(MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN)) {
+            bar.showPredictions(words)
+            draw()
+            touch(MotionEvent.ACTION_DOWN, x)
+            bar.showPredictions(merged, marks = listOf("", "云", "云"))
+            touch(cancel, x)
+            touch(MotionEvent.ACTION_UP, x)
+            draw()
+            assertEquals("早上好，云联想", label(1))
+            assertEquals(listOf(-4), picked)
+        }
+    }
+
+    @Test fun newLocalWordsAndFieldChangesStillInvalidateAnOnlineInsertion() {
+        bar.showCandidates("ni", listOf("你", "尼"))
+        draw()
+        val x = center(2)
+        touch(MotionEvent.ACTION_DOWN, x)
+        bar.showCandidates("ni", listOf("你", "妮", "尼"), listOf("", "AI"))
+        bar.showCandidates("ni", listOf("你", "妮", "泥"), listOf("", "AI"))
+        draw()
+        touch(MotionEvent.ACTION_UP, x)
+        assertTrue(picked.isEmpty())
+        bar.showCandidates("ni", listOf("你", "尼"))
+        draw()
+        touch(MotionEvent.ACTION_DOWN, x)
+        bar.showCandidates("ni", listOf("你", "妮", "尼"), listOf("", "AI"))
+        bar.showToolbar()
+        bar.showCandidates("hao", listOf("好", "号"))
+        draw()
+        touch(MotionEvent.ACTION_UP, x)
+        assertEquals("号", label(2))
+        assertTrue(picked.isEmpty())
+    }
+
+    @Test fun lateAiWithAnotherPageKeepsTheScrollAnchor() {
+        bar.showCandidates("di", many)
+        draw()
+        touch(MotionEvent.ACTION_DOWN, 254f)
+        touch(MotionEvent.ACTION_MOVE, 56f)
+        draw()
+        val word = label(1)
+        val x = center(1)
+        assertNotEquals(many.first(), word)
+        bar.showCandidates("di", many.take(1) + "第一段文字" + many.drop(1) + "新一页", listOf("", "AI"))
+        draw()
+        assertEquals(word, label(1))
+        touch(MotionEvent.ACTION_CANCEL, 56f)
+        draw()
+        assertEquals(word, label(1))
+        assertEquals(x, center(1), 1f)
+        assertTrue(bar.accessibilityNodeProvider!!.performAction(1, AccessibilityNodeInfo.ACTION_CLICK, null))
+        assertEquals(listOf(many.indexOf(word) + 1), picked)
+    }
+
     @Test fun exhaustedPageIsAskedForOnlyOnceAndOldRequestsAreCancelled() {
         fun refresh(pre: String) {
             bar.showCandidates(pre, listOf("你", "尼"))

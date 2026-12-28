@@ -62,6 +62,23 @@ def raise_pitch(x, factor):
     return (y + x * np.maximum(1 - weights, 0)) / np.maximum(weights, 1)
 
 
+def balance_vowel(x):
+    """Keep long closed vowels such as /i/ from turning into a whistle at high pitch."""
+    freq = np.fft.rfftfreq(len(x), 1 / 22050)
+    power = abs(np.fft.rfft(x * np.hanning(len(x)))) ** 2
+    peak = freq[power.argmax()]
+    concentration = power[abs(freq - peak) < 100].sum() / power.sum()
+    if not (400 <= peak < 720 and concentration > .63):
+        return x
+    # Keep the original articulation and breath. Taper only a dominant fundamental,
+    # matching RMS so these vowels don't disappear between open-mouth sounds.
+    gain = np.clip(np.sqrt((1 - concentration) * 1.18 / concentration), .21, 1)
+    response = np.interp(freq, [250, peak * .76, peak * 1.25, peak * 1.72, 1800, 3000, 6000, 8000],
+                         [.24, gain, gain, 1, .96, .80, .50, .05])
+    y = np.fft.irfft(np.fft.rfft(x) * response, n=len(x))
+    return y * np.sqrt(np.mean(x ** 2) / np.mean(y ** 2))
+
+
 def grain(cue: str, cache: Path | None) -> bytes:
     # Optionally use the raw 16 kHz mono cues from the previous bank.
     if cache:
@@ -94,6 +111,8 @@ def grain(cue: str, cache: Path | None) -> bytes:
         # The isolated nasal has an audible double attack. Keep the second vowel.
         y = y[round(22050 * .05):]
     assert 480 <= len(y) <= 3200, (cue, len(y))
+    y = balance_vowel(y)
+    assert np.max(abs(y)) <= 1, cue
     y *= np.interp(np.arange(len(y)), [0, 46, len(y) - 120, len(y) - 1], [0, 1, 1, 0])
     return np.rint(np.sign(y) * np.sqrt(abs(y)) * 127).astype(np.int8).tobytes()
 

@@ -36,7 +36,7 @@ object Babble {
     /** Seconds behind the text past which the voice drops weak characters (twice this: any but a phrase's last two). */
     const val MAX_LAG = .19
 
-    /** Seconds the voice keeps silent after each pause mark; marks in a row add up. */
+    /** Adjacent marks share a single pause. */
     private val VOICE_GAP = mapOf(
         ',' to .14, '，' to .14, '、' to .14, ';' to .2, '；' to .2, ':' to .2, '：' to .2,
         '.' to .26, '。' to .26, '!' to .27, '！' to .27, '?' to .3, '？' to .3, '…' to .3, '~' to .1, '～' to .1,
@@ -95,7 +95,20 @@ object Babble {
             while (m < marks.size && marks[m] < u.at) m++
             phrases.getOrPut(m) { ArrayList() } += u
         }
-        for ((mi, g) in phrases) g.forEachIndexed { k, u -> u.pos = k; u.of = g.size; u.end = marks.getOrNull(mi)?.let { text[it] } }
+        for ((mi, group) in phrases) {
+            val boundary = marks.getOrNull(mi)
+            val end = boundary?.let { start ->
+                // “嗯……？” and “真的！？” are still questions.
+                var mark = text[start]
+                var j = start + 1
+                while (j < text.length && isMark(text[j])) {
+                    if (text[j] == '？' || text[j] == '?') mark = text[j]
+                    j++
+                }
+                mark
+            }
+            group.forEachIndexed { k, u -> u.pos = k; u.of = group.size; u.end = end }
+        }
         return out
     }
 
@@ -225,10 +238,14 @@ object Babble {
     fun plan(text: String, units: List<Unit>, voice: Voice, length: (String) -> Double?, unitHz: (String) -> Float, seed: Int = text.hashCode()): Plan {
         val reveal = LongArray(text.length)
         var t = 0.0
+        val pace = voice.perSecond.coerceIn(8f, 18f)
+        // Keep the text in step with the speed slider. Punctuation still has time to breathe.
+        val letterMs = STEP_MS * (DEFAULT_SPEED / pace).coerceIn(.63f, 1.25f).toDouble()
         for (i in text.indices) {
             reveal[i] = t.toLong()
             val repeatedMark = i > 0 && isMark(text[i]) && isMark(text[i - 1])
-            t += (if (repeatedMark) LETTER_STEP else steps(text[i])) * STEP_MS
+            val stepMs = if (isMark(text[i])) STEP_MS.toDouble() else letterMs
+            t += (if (repeatedMark) LETTER_STEP else steps(text[i])) * stepMs
         }
         val clock = Clock()
         var rnd = (seed.toLong() and 0x7fffffff).coerceAtLeast(1)
@@ -244,7 +261,7 @@ object Babble {
                 val pitches = curve(u, rate, random())
                 // Render advances within the source sample, so integrate reciprocal rates.
                 val duration = own / 7 * (0..6).sumOf { 2.0 / (pitches[it] + pitches[it + 1]) }
-                val start = clock.place(now, u.weak, u.pos >= u.of - 2, voice.perSecond.coerceIn(8f, 18f), duration) ?: continue
+                val start = clock.place(now, u.weak, u.pos >= u.of - 2, pace, duration) ?: continue
                 val gain = when {
                     u.weak -> .80f
                     u.pos == 0 -> 1.06f
