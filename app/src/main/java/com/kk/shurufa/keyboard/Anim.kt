@@ -27,6 +27,8 @@ object Motion {
     val MOVE: Interpolator = PathInterpolator(0.25f, 0.1f, 0f, 1f)
     /** Popping up: a touch past full size and back, like something light landing. */
     val POP: Interpolator = PathInterpolator(0.34f, 1.18f, 0.64f, 1f)
+    /** Drying, dimming: stays a moment, then goes evenly, so what is left behind can be seen going. */
+    val FADE: Interpolator = PathInterpolator(0.3f, 0f, 0.35f, 1f)
     val LINEAR: Interpolator = LinearInterpolator()
 
     // Durations in ms, before the 动画时长 factor.
@@ -37,6 +39,8 @@ object Motion {
     const val PRESS = 0L
     /** A key coming back up. */
     const val RELEASE = 130L
+    /** 落墨: the ink on a pressed key, spreading as it goes down and drying as it comes up. */
+    const val INK = 240L
     /** Content swapping in place (candidates, labels). */
     const val SWAP = 110L
     /** A popup or bubble appearing. */

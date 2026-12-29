@@ -56,6 +56,75 @@ class PopupOverlay(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private val pvScale = Spring(0f, stiffness = 1500f, dampingRatio = 0.8f)
     private val pvSwap = Tween(1f)
 
+    /**
+     * The bubble comes and goes with every key. This layer is as tall as the window: to paint it for
+     * each frame of a bubble is to paint all of that again. On a view just its size, only that
+     * corner is. (Not attached yet, or a bubble too big for it: drawn here, as the menus are.)
+     */
+    private inner class Bubble : View(context) {
+        init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO; isClickable = false; isFocusable = false }
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(event: MotionEvent) = false
+
+        override fun onDraw(c: Canvas) {
+            if (!onBubble) return
+            c.save()
+            c.translate(-translationX, -translationY)
+            if (paintPreview(c)) postInvalidateOnAnimation()
+            c.restore()
+        }
+    }
+    private var bubbleView: Bubble? = null
+    private var onBubble = false
+    /** Room round the bubble for its shadow. */
+    private val pvMargin get() = dp(13f)
+
+    private val addBubble = Runnable {
+        val host = parent as? android.widget.FrameLayout ?: return@Runnable
+        if (bubbleView?.parent === host) return@Runnable
+        val v = Bubble()
+        bubbleView = v
+        host.addView(v, android.widget.FrameLayout.LayoutParams(dp(96f).toInt(), dp(96f).toInt(), android.view.Gravity.TOP or android.view.Gravity.LEFT))
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        // the parent is still adding this view: its other children wait a moment
+        post(addBubble)
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(addBubble)
+        super.onDetachedFromWindow()
+    }
+
+    /** Puts the bubble's own view where [r] is; false when it has none that fits. */
+    private fun placeBubble(r: RectF): Boolean {
+        val v = bubbleView ?: return false
+        val w = r.width() + 2 * pvMargin; val h = r.height() + 2 * pvMargin
+        if (v.parent !== parent || !v.isLaidOut) return false
+        if (v.width < w || v.height < h) {
+            // bigger keys than it was made for: ready for the next one
+            v.layoutParams = v.layoutParams.apply { width = maxOf(v.width, w.toInt() + 1); height = maxOf(v.height, h.toInt() + 1) }
+            return false
+        }
+        v.translationX = r.centerX() - v.width / 2f
+        v.translationY = r.bottom + pvMargin - v.height
+        return true
+    }
+
+    private fun repaintPreview() { val v = bubbleView; if (onBubble && v != null) v.invalidate() else invalidate() }
+
+    /** Draws the bubble as it is now; true while it still moves. */
+    private fun paintPreview(c: Canvas): Boolean {
+        val a = pvAlpha.value
+        if (a <= 0.01f || opShow.value >= 0.5f) return false
+        if (pvScale.running) pvScale.step()
+        drawPreview(c, a, pvScale.value)
+        return pvAlpha.running || pvSwap.running || pvScale.running
+    }
+
     fun showPreview(r: RectF, label: String, dir: Dir?) {
         val wasVisible = pvAlpha.target > 0.5f
         if (wasVisible && label != pvLabel) {
@@ -75,13 +144,16 @@ class PopupOverlay(context: Context, prefs: Prefs) : KbView(context, prefs) {
         pvAlpha.set(1f)
         pvScale.enabled = Motion.on(prefs)
         pvScale.animateTo(1f)
-        invalidate()
+        val had = onBubble
+        onBubble = placeBubble(r)
+        if (had && !onBubble) bubbleView?.invalidate()
+        repaintPreview()
     }
 
     fun hidePreview() {
         if (pvAlpha.target == 0f) return
         pvAlpha.animateTo(0f, dur(Motion.POP_OUT), Motion.EXIT)
-        invalidate()
+        repaintPreview()
     }
 
     // ---- long-press options ----
@@ -388,12 +460,7 @@ class PopupOverlay(context: Context, prefs: Prefs) : KbView(context, prefs) {
         var short = false
         val ta = toastAnim.value
         if (ta > 0.01f && toastText.isNotEmpty()) { drawToast(c, ta); again = toastAnim.running }
-        val pa = pvAlpha.value
-        if (pa > 0.01f && opShow.value < 0.5f) {
-            if (pvScale.running) pvScale.step()
-            short = pvAlpha.running || pvSwap.running || pvScale.running
-            drawPreview(c, pa, pvScale.value)
-        }
+        if (!onBubble) short = paintPreview(c)
         val os = opShow.value
         if (os > 0.01f && rows.isNotEmpty()) {
             for (s in arrayOf(selX, selY, selW)) if (s.running) { s.step(); again = true }

@@ -11,11 +11,13 @@ import com.kk.shurufa.keyboard.Feel
 import com.kk.shurufa.keyboard.Fn
 import com.kk.shurufa.keyboard.GridPanel
 import com.kk.shurufa.keyboard.Key
+import com.kk.shurufa.keyboard.KeyboardView
 import com.kk.shurufa.keyboard.Output
 import com.kk.shurufa.keyboard.Ui
 
 /**
- * 表情: the emoji panel (查找 · 最近 · the Unicode groups · 颜文字), skin tones on long-press, the
+ * 表情: the emoji panel (the Unicode groups and 颜文字 on the left; 查找, 最近, 删除 and 回车 down
+ * the right, on the letters' own rows), skin tones on long-press, the
  * recent lists, and 表情查找 (the keyboard types a word, the bar shows matching emoji). The data
  * is read and checked against the phone's font in the background; only emoji the phone can draw
  * are shown.
@@ -70,7 +72,7 @@ class EmojiFeature(private val host: Host) {
     // ---- the panel ----
     private var built = false
     private lateinit var rail: GridPanel
-    private lateinit var shortcuts: GridPanel
+    private lateinit var side: KeyboardView
     private lateinit var cells: GridPanel
     /** Tab of the emoji panel: 0 最近, 1..n the groups, n+1 颜文字. */
     private var tab = if (recent.isEmpty()) 1 else 0
@@ -100,40 +102,30 @@ class EmojiFeature(private val host: Host) {
         }
         val dp = ctx.resources.displayMetrics.density
         val fill = ViewGroup.LayoutParams.MATCH_PARENT
-        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
         panel.addView(rail, LinearLayout.LayoutParams((62 * dp).toInt(), fill))
         panel.addView(cells, LinearLayout.LayoutParams(0, fill, 1f))
-        // Two separate touch regions. Even the last row can scroll completely clear of the keys.
-        shortcuts = GridPanel(ctx, prefs).apply {
-            theme = host.kbTheme; columns = 1; rowHeightDp = 38f; textSp = Ui.BODY
-            cellStyle = GridPanel.CellStyle.RAIL; cellGapDp = 2f; cellPadDp = 2f
-            setItems(listOf("查找", "最近"))
-            onFeedback = { host.haptics.play(HapticEvent.FUNCTION) }
-            onItem = { if (it == 0) startSearch() else { tab = 0; refresh() } }
+        // four keys where the letters have their four rows: 删除 and 回车 are where the thumb left
+        // them, and even the last row of emoji can scroll completely clear of them
+        side = host.newKeyboard().apply {
+            setRows(listOf(Fn.FIND, Fn.RECENT, Fn.BACKSPACE, Fn.ENTER).map { listOf(Key(fn = it)) })
         }
-        val keys = host.newKeyboard().apply {
-            padTopDp = 0f
-            setRows(listOf(listOf(Key(fn = Fn.BACKSPACE)), listOf(Key(fn = Fn.ENTER))))
-        }
-        val dock = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(shortcuts, LinearLayout.LayoutParams(fill, 0, 1f))
-            addView(keys, LinearLayout.LayoutParams(fill, wrap))
-        }
-        panel.addView(dock, LinearLayout.LayoutParams((60 * dp).toInt(), fill))
+        panel.addView(side, LinearLayout.LayoutParams((60 * dp).toInt(), fill))
         panel.addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
             val w = ((right - left) * .155f).toInt().coerceIn((51 * dp).toInt(), (82 * dp).toInt())
-            if (dock.layoutParams.width != w) dock.layoutParams = dock.layoutParams.apply { width = w }
+            if (side.layoutParams.width != w) side.layoutParams = side.layoutParams.apply { width = w }
         }
         built = true
         return panel
     }
 
+    /** 最近, beside the groups. */
+    fun showRecent() { tab = 0; refresh() }
+
     fun refresh() {
         if (!built) return
         val kaoTab = groups.size + 1
         tab = tab.coerceIn(0, kaoTab)
-        shortcuts.selectedIndex = if (tab == 0) 1 else -1
+        side.openFn = if (tab == 0) Fn.RECENT else null
         rail.selectedIndex = tab - 1
         rail.setItems(groups.map { it.first } + "颜文字", resetScroll = false)
         val kao = tab == kaoTab && groups.isNotEmpty()

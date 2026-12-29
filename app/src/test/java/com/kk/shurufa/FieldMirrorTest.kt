@@ -29,7 +29,7 @@ import java.io.File
 import java.time.Duration
 
 /** A field as an app has it: each change is reported afterwards, on the app's own time, old and new. */
-internal class AppField(view: View, private val ime: KkImeService) : BaseInputConnection(view, true) {
+internal open class AppField(view: View, private val ime: KkImeService) : BaseInputConnection(view, true) {
     val text: Editable = SpannableStringBuilder().also { Selection.setSelection(it, 0) }
     var reads = 0
     private var reported = 0 to 0

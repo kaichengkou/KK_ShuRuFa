@@ -79,6 +79,9 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Swipe
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Vibration
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.ui.platform.LocalContext
@@ -118,7 +121,7 @@ class SettingsActivity : ComponentActivity() {
             val kb = remember(accentTick, dark) { KbTheme.resolve(this, prefs) }
             val scheme = remember(kb) { settingsColors(kb) }
             MaterialTheme(colorScheme = scheme) {
-                Surface(color = MaterialTheme.colorScheme.background) { SettingsApp(prefs, intent.getStringExtra("page") ?: "home") }
+                Surface(color = MaterialTheme.colorScheme.background) { SettingsApp(prefs, intent.getStringExtra("page") ?: "home", intent.getStringExtra("find"), intent.getStringExtra("search").orEmpty()) }
             }
         }
     }
@@ -153,7 +156,7 @@ private fun settingsColors(kb: KbTheme): androidx.compose.material3.ColorScheme 
     )
 }
 
-private data class PageInfo(val id: String, val title: String, val summary: String)
+
 
 /** The home page in sections, each page with its icon. */
 private val SECTIONS = listOf(
@@ -173,34 +176,46 @@ private val PAGE_ICONS: Map<String, ImageVector> = mapOf(
     "files" to Icons.Outlined.Code, "stats" to Icons.Outlined.Insights, "backup" to Icons.Outlined.Backup, "about" to Icons.Outlined.Info,
 )
 
-private val PAGES = listOf(
-    PageInfo("look", "外观", "主题、主体色、按键尺寸与字号"),
-    PageInfo("motion", "动效", "动画开关与时长、按键气泡"),
-    PageInfo("haptics", "振动与声音", "每类按键的振动效果都可以单独搭配"),
-    PageInfo("gestures", "手势", "滑动、长按、空格与删除键"),
-    PageInfo("keys", "键位编辑", "改任意键的四向滑动字符和长按选项"),
-    PageInfo("languages", "语言", "启用的语言、顺序、自动大写、俄语重音"),
-    PageInfo("chinese", "中文", "简繁、emoji、联想、纠错、拼音模式"),
-    PageInfo("dict", "自定义词库", "添加、修改、删除自己的词"),
-    PageInfo("packs", "扩展词库", "语法模型、导入搜狗词库、古诗文、雾凇词库更新"),
-    PageInfo("symbols", "符号与数学", "括号配对、数字后标点、数学键盘"),
-    PageInfo("clipboard", "剪贴板", "保留条数、复制后的粘贴提示"),
-    PageInfo("toolbar", "工具栏", "选择和排列键盘上方的按钮"),
-    PageInfo("voice", "语音输入", "本地识别模型、识别语言、系统识别"),
-    PageInfo("ai", "AI 服务", "填 Key、选模型、今天的用量"),
-    PageInfo("online", "小鲨鱼", "名字、每日一句、聊天、改写、提示词、思考深度"),
-    PageInfo("backup", "备份与恢复", "设置、学到的词和自定义词库，换手机不丢"),
-    PageInfo("files", "布局文件", "导出和重新加载 YAML 布局"),
-    PageInfo("stats", "打字数据", "每天的字数、时段、常用词云"),
-    PageInfo("about", "关于与更新", "版本、检查更新、隐私、开源许可"),
+private val PAGES = linkedMapOf(
+    "look" to "外观", "motion" to "动效", "haptics" to "振动与声音", "gestures" to "手势", "keys" to "键位编辑",
+    "languages" to "语言", "chinese" to "中文", "dict" to "自定义词库", "packs" to "扩展词库", "symbols" to "符号与数学",
+    "clipboard" to "剪贴板", "toolbar" to "工具栏", "voice" to "语音输入", "ai" to "AI 服务", "online" to "小鲨鱼",
+    "backup" to "备份与恢复", "files" to "布局文件", "stats" to "打字数据", "about" to "关于与更新",
 )
 
+/** How a page stands now, in a few words: what the home page shows beside its name. Empty: nothing worth saying. */
+private fun standing(ctx: Context, prefs: Prefs, page: String): String = when (page) {
+    "look" -> (if (prefs.style == "paper") "纸墨" else "简约") + " · " + (KbTheme.ACCENTS[prefs.accent]?.first ?: "自定义")
+    "motion" -> if (prefs.animations) "" else "已关闭"
+    "haptics" -> listOfNotNull("振动".takeIf { prefs.vibrate }, "按键音".takeIf { prefs.sound }).joinToString("、").ifEmpty { "都关着" }
+    "gestures" -> when (prefs.spaceSwipe) { com.kk.shurufa.SpaceSwipe.LANGUAGE -> "滑空格切换语言"; com.kk.shurufa.SpaceSwipe.CURSOR -> "滑空格移动光标"; else -> "" }
+    "keys" -> prefs.sp.all.keys.filter { it.startsWith("key_ovr_") }.sumOf { KeyOverrides.load(prefs, it.removePrefix("key_ovr_")).size }.let { if (it > 0) "改过 $it 个键" else "" }
+    "languages" -> prefs.languages.joinToString("、") { mapOf("zh" to "中文", "ru" to "俄语", "en" to "英语")[it] ?: it }
+    "chinese" -> listOfNotNull("繁体".takeIf { prefs.zhTraditional }, "输出拼音".takeIf { prefs.pinyinMode }).joinToString("、")
+    "dict" -> phraseCount(ctx).let { if (it > 0) "$it 个词" else "" }
+    "packs" -> com.kk.shurufa.rime.ImportedDicts.list(ctx).size.let { if (it > 0) "已装 $it 个" else "" }
+    "clipboard" -> "留 ${prefs.sp.getInt(Prefs.CLIP_KEEP, 40)} 条"
+    "toolbar" -> "${prefs.toolbar.size + 1} 个按钮"
+    "voice" -> when (val e = prefs.voiceEngine) {
+        com.kk.shurufa.voice.VoiceEngine.AUTO -> ""; com.kk.shurufa.voice.VoiceEngine.DEVICE -> "手机离线识别"
+        com.kk.shurufa.voice.VoiceEngine.SYSTEM -> "系统识别"; com.kk.shurufa.voice.VoiceEngine.LOCAL -> "中文离线包"
+        else -> if (e.contains('|')) com.kk.shurufa.online.Llm.targetName(prefs, e) else ""
+    }
+    "online" -> prefs.kayName
+    "ai" -> com.kk.shurufa.online.Llm.targets(prefs).size.let { if (it > 0) "$it 个模型" else "还没填 Key" }
+    else -> ""
+}
+
 @Composable
-private fun SettingsApp(prefs: Prefs, start: String) {
+private fun SettingsApp(prefs: Prefs, start: String, find: String?, search: String) {
     var page by remember { mutableStateOf(start) }
+    /** The setting the open page was searched for. */
+    var found by remember { mutableStateOf(find) }
+    var query by remember { mutableStateOf(search) }
     // the home list keeps where it was while a page is open, so 返回 lands back there
     val homeList = androidx.compose.foundation.lazy.rememberLazyListState()
-    val back = { page = if (page == "dict_edit") "dict" else "home" }
+    val back = { page = if (page == "dict_edit") "dict" else "home"; found = null }
+    BackHandler(enabled = page == "home" && query.isNotEmpty()) { query = "" }
     LeaveGuard.leave = back
     BackHandler(enabled = page != "home") { LeaveGuard.ask?.invoke() ?: back() }
     AnimatedContent(
@@ -212,10 +227,10 @@ private fun SettingsApp(prefs: Prefs, start: String) {
         label = "page",
     ) { p ->
         when (p) {
-            "home" -> Home(prefs, homeList) { page = it }
-            else -> SubPage(PAGES.firstOrNull { it.id == p }?.title ?: "", { LeaveGuard.ask?.invoke() ?: run { page = "home" } }, page = p, prefs = prefs,
-                header = if (p == "look") ({ KeyboardPreview(prefs) }) else null) {
-                when (p) {
+            "home" -> Home(prefs, homeList, query, { query = it }) { id, title -> found = title; page = id }
+            else -> SubPage(PAGES[p] ?: "", { LeaveGuard.ask?.invoke() ?: back() }, page = p, prefs = prefs,
+                header = if (p == "look" || p == "toolbar") ({ KeyboardPreview(prefs, keys = p == "look") }) else null) {
+                androidx.compose.runtime.CompositionLocalProvider(LocalFound provides found) { when (p) {
                     "look" -> LookPage(prefs)
                     "motion" -> MotionPage(prefs)
                     "haptics" -> HapticsPage(prefs)
@@ -235,7 +250,7 @@ private fun SettingsApp(prefs: Prefs, start: String) {
                     "backup" -> BackupPage()
                     "stats" -> StatsPage(prefs)
                     "about" -> AboutPage()
-                }
+                } }
             }
         }
     }
@@ -243,8 +258,10 @@ private fun SettingsApp(prefs: Prefs, start: String) {
 
 // ---- home ------------------------------------------------------------------------------
 
+/** [open]: a page, and the title of the setting it was searched for. */
 @Composable
-private fun Home(prefs: Prefs, list: androidx.compose.foundation.lazy.LazyListState, open: (String) -> Unit) {
+private fun Home(prefs: Prefs, list: androidx.compose.foundation.lazy.LazyListState, query: String, onQuery: (String) -> Unit, open: (String, String?) -> Unit) {
+    val ctx = LocalContext.current
     var tick by remember { mutableIntStateOf(0) }
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner) {
@@ -252,6 +269,11 @@ private fun Home(prefs: Prefs, list: androidx.compose.foundation.lazy.LazyListSt
         owner.lifecycle.addObserver(obs)
         onDispose { owner.lifecycle.removeObserver(obs) }
     }
+    var step by remember { mutableIntStateOf(stepsLeft(ctx)) }
+    LaunchedEffect(tick) { step = stepsLeft(ctx) }
+    // the system's chooser is a window over this one: it closes without this page having left
+    val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(focused) { if (focused) step = stepsLeft(ctx) }
     LazyColumn(Modifier.fillMaxSize().systemBarsPadding().imePadding(), state = list, contentPadding = PaddingValues(16.dp, 20.dp, 16.dp, 32.dp)) {
         item {
             // the app's own key, as on the home screen, beside its name
@@ -264,42 +286,31 @@ private fun Home(prefs: Prefs, list: androidx.compose.foundation.lazy.LazyListSt
                 }
             }
         }
-        item { UpdateBanner { open("about") } }
-        item { Setup(tick) }
-        item { RimeStatus() }
-        for ((title, ids) in SECTIONS) item {
-            if ("stats" in ids) key(tick) { StatsSummary { open("stats") } }
+        // not set up yet, that comes first; afterwards the search has a place it never moves from,
+        // and what it finds stands right under it
+        if (step > 0) item(key = "setup") { Setup(step) }
+        item(key = "search") { SearchField(query, onQuery) }
+        if (query.isBlank()) {
+            item { UpdateBanner { open("about", null) } }
+            if (step == 0) item { TryField() }
+            item { RimeStatus() }
+        }
+        if (query.isNotBlank()) item {
+            val hits = remember(query) { SettingsSearch.find(query) { PAGES[it] ?: "" } }
+            if (hits.isEmpty()) Text("没有找到「${query.trim()}」", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
+            else Group { for (f in hits.take(24)) LinkRow(f.title, if (PAGES[f.page] == f.title) "" else PAGES[f.page] ?: "") { open(f.page, f.title) } }
+        } else for ((title, ids) in SECTIONS) item {
             Group(title) {
                 for (id in ids) {
-                    val p = PAGES.first { it.id == id }
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { open(p.id) }.padding(vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(38.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
-                            Icon(PAGE_ICONS.getValue(id), null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                        }
-                        Spacer(Modifier.width(14.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(p.title, fontWeight = FontWeight.Medium)
-                            val sub = if (id == "look") {
-                                val name = if (prefs.style == "paper") "纸墨" else "简约"
-                                val accent = KbTheme.ACCENTS[prefs.accent]?.first ?: "自定义"
-                                "$name · $accent"
-                            } else p.summary
-                            Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        if (id == "look") {
-                            val scheme = MaterialTheme.colorScheme
-                            Row(Modifier.padding(end = 4.dp).clip(RoundedCornerShape(9.dp)).background(scheme.background).padding(4.dp)) {
-                                for (label in listOf("A", "中", "↵")) {
-                                    val enter = label == "↵"
-                                    Box(Modifier.padding(horizontal = 1.dp).size(22.dp, 26.dp).clip(RoundedCornerShape(5.dp))
-                                        .background(if (enter) scheme.primary else scheme.surfaceContainer), contentAlignment = Alignment.Center) {
-                                        Text(label, fontSize = 12.sp, color = if (enter) scheme.onPrimary else scheme.onSurface)
-                                    }
-                                }
-                            }
-                        }
-                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val now = remember(tick, id) { runCatching { standing(ctx, prefs, id) }.getOrDefault("") }
+                    Row(Modifier.fillMaxWidth().tapRow().clickable { open(id, null) }.padding(vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(PAGE_ICONS.getValue(id), null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(16.dp))
+                        Text(PAGES.getValue(id), Modifier.weight(1f))
+                        if (id == "stats") key(tick) { StatsGlance() }
+                        else if (now.isNotEmpty()) Text(now, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.padding(start = 12.dp).widthIn(max = 180.dp))
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 4.dp).size(20.dp))
                     }
                 }
             }
@@ -307,36 +318,56 @@ private fun Home(prefs: Prefs, list: androidx.compose.foundation.lazy.LazyListSt
     }
 }
 
+/** 搜索设置: over a hundred of them on nineteen pages, found by the name or by what they are about. */
 @Composable
-private fun Setup(tick: Int) {
-    val ctx = LocalContext.current
+private fun SearchField(query: String, onQuery: (String) -> Unit) {
+    val c = MaterialTheme.colorScheme
+    TextField(query, onQuery, Modifier.fillMaxWidth().padding(bottom = 16.dp), singleLine = true, shape = CircleShape,
+        placeholder = { Text("搜索设置") },
+        leadingIcon = { Icon(Icons.Outlined.Search, null, tint = c.onSurfaceVariant) },
+        trailingIcon = if (query.isEmpty()) null else ({
+            androidx.compose.material3.IconButton(onClick = { onQuery("") }) { Icon(Icons.Outlined.Close, "清空", tint = c.onSurfaceVariant) }
+        }),
+        colors = TextFieldDefaults.colors(focusedContainerColor = c.surfaceContainer, unfocusedContainerColor = c.surfaceContainer,
+            focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
+}
+
+/** What is left to do before typing with it: 2 to switch it on in the system, 1 to choose it, 0 nothing. */
+private fun stepsLeft(ctx: Context): Int {
     val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-    val enabled = remember(tick) { imm.enabledInputMethodList.any { it.packageName == ctx.packageName } }
-    val current = remember(tick) { Settings.Secure.getString(ctx.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)?.startsWith(ctx.packageName) == true }
-    var test by remember { mutableStateOf("") }
-    Group(if (enabled && current) "试打" else "开始使用") {
-        if (!enabled || !current) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
-                Text(if (enabled) "① 已在系统里启用" else "① 启用 KK 输入法", Modifier.weight(1f))
-                if (!enabled) Button(onClick = { ctx.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }) { Text("去启用") }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
-                Text("② 设为当前输入法", Modifier.weight(1f))
-                Button(onClick = { imm.showInputMethodPicker() }, enabled = enabled) { Text("切换") }
-            }
-        }
-        val card = MaterialTheme.colorScheme.surfaceContainer
-        TextField(
-            value = test, onValueChange = { test = it }, modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text(if (enabled && current) "输入 xian，点拼音试试分隔" else "在这里试打字") },
-            trailingIcon = if (test.isEmpty()) null else ({ TextButton(onClick = { test = "" }) { Text("清空") } }),
-            minLines = 2, maxLines = 4,
-            colors = TextFieldDefaults.colors(
-                focusedContainerColor = card, unfocusedContainerColor = card,
-                unfocusedIndicatorColor = Color.Transparent, focusedIndicatorColor = Color.Transparent,
-            ),
-        )
+    if (imm.enabledInputMethodList.none { it.packageName == ctx.packageName }) return 2
+    return if (Settings.Secure.getString(ctx.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)?.startsWith(ctx.packageName) == true) 0 else 1
+}
+
+/** The way to start using the keyboard, one step at a time: what is not possible yet is not shown yet. */
+@Composable
+private fun Setup(step: Int) {
+    val ctx = LocalContext.current
+    val c = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().padding(bottom = 16.dp).clip(RoundedCornerShape(20.dp)).background(c.primaryContainer).padding(20.dp)) {
+        Text(if (step == 1) "还差一步" else "还差两步", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(if (step == 1) "把它选为正在用的输入法，就能打字了。" else "先在系统的输入法列表里打开 KK 输入法。",
+            style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
+        if (step == 1) Button(onClick = { (ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker() }) { Text("选择 KK 输入法") }
+        else Button(onClick = { ctx.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }) { Text("打开输入法列表") }
     }
+}
+
+/** A place to try it, once it can be typed with. */
+@Composable
+private fun TryField() {
+    var test by remember { mutableStateOf("") }
+    val card = MaterialTheme.colorScheme.surfaceContainer
+    TextField(
+        value = test, onValueChange = { test = it }, modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp), shape = RoundedCornerShape(20.dp),
+        placeholder = { Text("在这里试打") },
+        trailingIcon = if (test.isEmpty()) null else ({ TextButton(onClick = { test = "" }) { Text("清空") } }),
+        minLines = 2, maxLines = 4,
+        colors = TextFieldDefaults.colors(
+            focusedContainerColor = card, unfocusedContainerColor = card,
+            unfocusedIndicatorColor = Color.Transparent, focusedIndicatorColor = Color.Transparent,
+        ),
+    )
 }
 
 @Composable

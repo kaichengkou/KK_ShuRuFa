@@ -91,26 +91,35 @@ internal fun VoicePage(prefs: Prefs) {
             add(VoiceEngine.LOCAL to "中文离线包")
             addAll(com.kk.shurufa.online.Llm.speechTargets(prefs))
         }
+        // the permission is news only while it is missing
+        if (!granted) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
+            Text("还不能用麦克风", Modifier.weight(1f))
+            Button(onClick = { com.kk.shurufa.voice.PermissionActivity.request(ctx) }) { Text("允许使用麦克风") }
+        }
         PickRow("识别方式", engines.firstOrNull { it.first == cur }?.second ?: "仅离线") { pick = true }
         if (pick) PickerDialog("识别方式", engines, cur, onPick = { cur = it; prefs.put(Prefs.VOICE_ENGINE, it) }, onClose = { pick = false })
-        Note("自动选择优先使用已下载的中文离线包或手机自带离线识别。两者都没有时，点麦克风确认使用系统服务。系统服务可能联网。")
-        Note("临时模式只用离线听写，密码框关闭语音。选择联网模型会将录音发给该服务。联网翻译另行发送识别文字。")
-        Toggle(prefs, Prefs.VOICE_RETURN, "说完自动回到键盘", "自动结束收音后回到字母键盘", false)
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
-            Text(if (granted) "已允许使用麦克风" else "还没有麦克风权限", Modifier.weight(1f))
-            if (!granted) Button(onClick = { com.kk.shurufa.voice.PermissionActivity.request(ctx) }) { Text("允许") }
-        }
+        Note(when {
+            cur == VoiceEngine.AUTO -> "先用离线识别；手机上没有时，点麦克风会先问你要不要用系统服务，它可能联网。"
+            cur == VoiceEngine.SYSTEM -> "系统服务可能联网。"
+            '|' in cur -> "录音会发给这家服务。"
+            else -> "录音不离开这台手机。"
+        } + "临时模式只用离线识别，密码框里不能用语音。")
+        Toggle(prefs, Prefs.VOICE_RETURN, "说完自动回到键盘", null, false)
     }
     Group("断句和标点") {
         Choice(prefs, Prefs.VOICE_PUNCT, "标点", listOf("full" to "完整标点", "chat" to "聊天风格", "none" to "不加标点"))
-        Note("边想边说时中途的停顿不会把话截断：一段话会整体识别，逗号和句号由模型按意思决定。完整标点：保留模型的标点。聊天风格：每段末尾不加句号，下一段用逗号接上。不加标点：只用空格分开。")
-        Toggle(prefs, Prefs.VOICE_FILLERS, "去掉语气词", "嗯、呃、额这类停顿时的声音不上屏", true)
-        Toggle(prefs, Prefs.VOICE_PANGU, "盘古之白 · 语音加空格", "只影响听写。例：我用 iPhone 拍了 3 张", false)
-        IntSlider(prefs, Prefs.VOICE_COMMIT_PAUSE, "一段话说完的停顿", 2000, 1000..4000, "ms", "停顿超过这么久，这段话才算说完并定稿；想得慢可以调长")
-        IntSlider(prefs, Prefs.VOICE_AUTO_STOP, "自动结束", 3, 0..10, "秒", "这么久没有说话就停止收音；0 为不自动结束")
+        Note(when (watch(prefs, Prefs.VOICE_PUNCT) { it.getString(Prefs.VOICE_PUNCT, "full") }) {
+            "chat" -> "每段末尾不加句号，下一段用逗号接上。"
+            "none" -> "只用空格分开。"
+            else -> "逗号和句号按意思加。"
+        })
+        Toggle(prefs, Prefs.VOICE_FILLERS, "去掉语气词", "嗯、呃、额不上屏", true)
+        Toggle(prefs, Prefs.VOICE_PANGU, "盘古之白 · 语音加空格", "如「我用 iPhone 拍了 3 张」", false)
+        IntSlider(prefs, Prefs.VOICE_COMMIT_PAUSE, "一段话说完的停顿", 2000, 1000..4000, "ms", "想得慢可以调长，中途停顿不会截断")
+        IntSlider(prefs, Prefs.VOICE_AUTO_STOP, "自动结束", 3, 0..10, "秒", "这么久没说话就停止收音，0 为不自动结束")
     }
-    Group("可选中文离线包") {
-        Note("手机能正常识别中文时，无需下载。离线包用于缺少系统识别或需要全程离线的设备，可随时删除。")
+    Group("中文离线包") {
+        Note("手机能识别中文就不用下载。")
         Choice(prefs, Prefs.VOICE_SOURCE, "下载来源", listOf("hf" to "Hugging Face", "mirror" to "国内镜像"))
         ModelRow("SenseVoice Small · 240 MB", "支持实时预览、标点和数字",
             remember(tick) { VoiceModels.SenseVoiceModel.installed(ctx) },

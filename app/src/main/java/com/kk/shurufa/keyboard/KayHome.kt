@@ -74,6 +74,7 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         Card("chat", "聊天", "说说话", "emoji"),
     )
 
+
     private val appear = Tween(1f)
     private val pressT = Tween(0f)
     private var pressed: String? = null
@@ -95,6 +96,7 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
                     "poke" -> if (Motion.now() < bubbleUntil) "$kayName，$bubble，摸摸头" else "摸摸$kayName 的头"
                     "all" -> "查看对话，共 $talks 句"
                     "voice" -> if (voiceOn) "关闭朗读" else "开启朗读"
+                    "setup" -> "设置 AI 服务，改写和聊天要用"
                     else -> cards.first { it.id == id }.let { card ->
                         if (!aiReady && id != "translate") "${card.title}，先设置 AI" else "${card.title}，${card.sub}"
                     }
@@ -546,7 +548,13 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         tp.textSize = sp(Ui.CAPTION); tp.typeface = Ui.regular; tp.color = t.hint
         val top = dp(18f)
         val info = listOfNotNull(place, provider.takeIf { it.isNotEmpty() }).joinToString("  ·  ")
-        if (info.isNotEmpty()) {
+        if (!aiReady) {
+            // said once for the two that need it, where the service's name will stand
+            tp.textAlign = Paint.Align.RIGHT; tp.color = t.accent
+            val s = "先设置 AI ›"
+            c.drawText(s, colR, top, tp)
+            hits.add("setup", colR - tp.measureText(s) - dp(8f), top - dp(18f), w, top + dp(8f))
+        } else if (info.isNotEmpty()) {
             tp.textAlign = Paint.Align.RIGHT
             val shown = TextUtils.ellipsize(info, tp, w * 0.6f, TextUtils.TruncateAt.END).toString()
             c.drawText(shown, colR, top, tp)
@@ -566,6 +574,7 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val rowH = minOf(dp(50f), (h - dp(40f) - 2 * gap) / 3)
         val colT = dp(28f) + ((h - dp(40f)) - 3 * rowH - 2 * gap) / 2
         val rad = Ui.radiusLarge(dp(prefs.keyRadiusDp), dp(1f))
+        val paper = prefs.style == "paper"
         for ((i, card) in cards.withIndex()) {
             val s = stage(1 + i)
             if (s <= 0f) continue
@@ -576,9 +585,9 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
             c.save()
             c.translate((1 - s) * dp(20f), 0f)
             c.scale(sc, sc, r.centerX(), r.centerY())
-            bg.color = if (pressed == card.id) Colors.blend(t.surface, t.accentSoft, 0.5f * press) else t.surface
-            bg.alpha = (255 * s).toInt()
-            c.drawRoundRect(r, rad, rad, bg)
+            if (prefs.keyBorders) face.shadow(c, r, rad, t, paper, s * (1f - press))
+            face.fill(c, r, rad, t, paper, alpha = s)
+            if (press > 0.01f) { bg.color = Colors.fade(t.accentSoft, 0.6f * press * s); c.drawRoundRect(r, rad, rad, bg) }
             val dim = !aiReady && card.id != "translate"
             ip.color = Colors.fade(if (dim) t.hint else t.accent, s); ip.strokeWidth = dp(1.6f)
             val iconX = r.left + dp(18f)
@@ -588,7 +597,7 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
             val tx = iconX + dp(17f)
             c.drawText(card.title, tx, r.centerY() - dp(1f), tp)
             tp.textSize = sp(Ui.HINT); tp.typeface = Ui.regular; tp.color = Colors.fade(t.hint, s)
-            c.drawText(TextUtils.ellipsize(if (dim) "先设置 AI" else card.sub, tp, (r.right - tx - dp(8f)).coerceAtLeast(0f), TextUtils.TruncateAt.END).toString(), tx, r.centerY() + dp(14f), tp)
+            c.drawText(TextUtils.ellipsize(card.sub, tp, (r.right - tx - dp(8f)).coerceAtLeast(0f), TextUtils.TruncateAt.END).toString(), tx, r.centerY() + dp(14f), tp)
             c.restore()
             hits.add(card.id, r)
         }
@@ -596,8 +605,8 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         area.set(pad, dp(26f), colL - dp(10f), h - dp(10f))
         if (homeAt in 1..now && act == null) move("home")
         val s0 = stage(0)
-        val face = minOf(dp(96f), area.width() * 0.47f, area.height() * 0.5f)
-        val homeX = area.centerX(); val homeY = area.bottom - face * 0.58f
+        val size = minOf(dp(96f), area.width() * 0.47f, area.height() * 0.5f)
+        val homeX = area.centerX(); val homeY = area.bottom - size * 0.58f
         // breathing: a slow rise and fall while something happens on the page (it talks, it is
         // touched); a while after that it settles and the page stops redrawing until it acts again
         val calm = if (!animate || resting) 0f else ((BREATH_MS - (now - activeAt)) / BREATH_FADE_MS.toFloat()).coerceIn(0f, 1f)
@@ -666,15 +675,15 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
         if (typing && pose.face == Shark.Face.CALM) pose = pose.copy(face = if ((now / 150) % 2 == 0L) Shark.Face.HAPPY else Shark.Face.CALM)
         if (pressed != null && pressed != "poke" && pose.look == 0) pose = pose.copy(look = if (facingLeft) -1 else 1)
         // Its shadow stays on the seabed as it hops.
-        val shadow = face * 0.41f * (1f - ((homeY - y) / face.coerceAtLeast(1f)).coerceIn(0f, 0.38f))
+        val shadow = size * 0.41f * (1f - ((homeY - y) / size.coerceAtLeast(1f)).coerceIn(0f, 0.38f))
         bg.color = Colors.fade(t.accent, 0.11f * s0)
         c.drawOval(x - shadow, area.bottom - dp(6f), x + shadow, area.bottom + dp(1f), bg)
         c.save()
-        c.translate(x, y + face * 0.4f); c.rotate(rot); c.scale(sx, sy); c.translate(0f, -face * 0.4f)
-        Shark.drawCrisp(c, 0f, 0f, face, pose, alpha = (255 * s0).toInt())
+        c.translate(x, y + size * 0.4f); c.rotate(rot); c.scale(sx, sy); c.translate(0f, -size * 0.4f)
+        Shark.drawCrisp(c, 0f, 0f, size, pose, alpha = (255 * s0).toInt())
         c.restore()
         if (s0 > 0f) {
-            hits.add("poke", x - face * 0.7f, y - face * 0.65f, x + face * 0.7f, y + face * 0.6f)
+            hits.add("poke", x - size * 0.7f, y - size * 0.65f, x + size * 0.7f, y + size * 0.6f)
         }
         // 朗读, in the corner below 小K: crossed out (quiet) until it is turned on
         val vs = dp(Ui.CHIP_H)
@@ -710,7 +719,7 @@ class KayHome(context: Context, prefs: Prefs) : KbView(context, prefs) {
             val bh = full.height + dp(12f)
             val fade = if (animate) ((bubbleUntil - now) / 260f).coerceIn(0f, 1f) else 1f
             val enter = if (animate) Motion.ENTER.getInterpolation(((now - bubblePop) / 170f).coerceIn(0f, 1f)) else 1f
-            val by = (homeY - face * .60f - dp(10f) - bh).coerceAtLeast(dp(24f))
+            val by = (homeY - size * .60f - dp(10f) - bh).coerceAtLeast(dp(24f))
             c.save()
             tp.alpha = (255 * fade * enter).toInt().coerceIn(0, 255)
             c.translate(area.centerX() - lw / 2f, by + dp(6f + 4f * (1f - enter)))

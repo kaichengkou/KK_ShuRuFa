@@ -90,6 +90,17 @@ abstract class KbView(context: Context, protected val prefs: Prefs) : View(conte
         c.drawRect(l, t, r, b, fadePaint)
     }
 
+    // ---- solid things ----
+    /** The one material of keys, tiles and cards. */
+    internal val face = Face(resources.displayMetrics.density)
+
+    /** A card things are read on: plain, on a key's own shadow. */
+    protected fun drawSheet(c: Canvas, r: RectF, radius: Float, fill: Int = theme.surface, alpha: Float = 1f) {
+        if (prefs.keyBorders) face.shadow(c, r, radius, theme, prefs.style == "paper", alpha)
+        chipBg.color = Colors.fade(fill, alpha)
+        c.drawRoundRect(r, radius, radius, chipBg)
+    }
+
     /** The baseline that centers text of [p] on [cy]. */
     protected fun baselineFor(cy: Float, p: Paint): Float {
         p.getFontMetrics(fm)

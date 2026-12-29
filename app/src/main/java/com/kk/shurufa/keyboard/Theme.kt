@@ -115,45 +115,52 @@ data class KbTheme(
             return base.tuned(prefs.themeWarmth / 100f, prefs.themeShade / 100f)
         }
 
+        /**
+         * 简约: the greys are not grey. Each carries a trace of the accent's own hue at the lightness
+         * it always had, the ground least and the small text most, so the board, the keys and the one
+         * colored key are of one family, whichever color was chosen. 墨 has hardly a hue to lend and
+         * stays the neutral it is.
+         */
         private fun plain(night: Boolean, accent: Int): KbTheme {
+            fun of(grey: String, chroma: Float) = Colors.tinge(Color.parseColor(grey), accent, chroma)
             return if (night) {
-                val ink = Color.parseColor("#ECEEF1")
+                val ink = of("#ECEEF1", 0.005f)
                 KbTheme(
                     dark = true,
-                    background = Color.parseColor("#0E1013"),
-                    surface = Color.parseColor("#2C3138"),
-                    surfacePressed = Color.parseColor("#3F454E"),
+                    background = of("#0E1013", 0.006f),
+                    surface = of("#2C3138", 0.011f),
+                    surfacePressed = of("#3F454E", 0.014f),
                     soft = Colors.alpha(ink, 0x17),
                     softPressed = Colors.alpha(ink, 0x30),
                     ink = ink,
-                    inkSoft = Color.parseColor("#C4C9D0"),
-                    hint = Color.parseColor("#979EA8"),
+                    inkSoft = of("#C4C9D0", 0.011f),
+                    hint = of("#979EA8", 0.018f),
                     accent = accent,
                     accentPressed = Colors.blend(accent, Color.WHITE, 0.25f),
                     onAccent = Color.parseColor("#0C1013"),
                     accentSoft = Colors.alpha(accent, 0x33),
-                    popup = Color.parseColor("#353A41"),
+                    popup = of("#353A41", 0.011f),
                     shadow = Colors.alpha(Color.BLACK, 0x40),
                     divider = Colors.alpha(ink, 0x14),
                 )
             } else {
-                val ink = Color.parseColor("#16191D")
+                val ink = of("#16191D", 0.012f)
                 KbTheme(
                     dark = false,
-                    background = Color.parseColor("#ECEEF2"),
+                    background = of("#ECEEF2", 0.0045f),
                     surface = Color.WHITE,
-                    surfacePressed = Color.parseColor("#DCE0E6"),
-                    soft = Colors.alpha(ink, 0x0F),
-                    softPressed = Colors.alpha(ink, 0x22),
+                    surfacePressed = of("#DCE0E6", 0.01f),
+                    soft = Colors.alpha(Colors.blend(ink, accent, 0.15f), 0x11),
+                    softPressed = Colors.alpha(Colors.blend(ink, accent, 0.15f), 0x25),
                     ink = ink,
-                    inkSoft = Color.parseColor("#454B54"),
-                    hint = Color.parseColor("#65707F"),
+                    inkSoft = of("#454B54", 0.02f),
+                    hint = of("#65707F", 0.026f),
                     accent = accent,
                     accentPressed = Colors.blend(accent, Color.BLACK, 0.2f),
                     onAccent = Color.WHITE,
                     accentSoft = Colors.alpha(accent, 0x26),
                     popup = Color.WHITE,
-                    shadow = Colors.alpha(Color.parseColor("#1D2B3A"), 0x1C),
+                    shadow = Colors.alpha(of("#1D2B3A", 0.035f), 0x1E),
                     divider = Colors.alpha(ink, 0x12),
                 )
             }
@@ -244,6 +251,40 @@ object Colors {
 
     /** [c] with its own alpha scaled by [f] (0..1): fades a translucent color without making it opaque. */
     fun fade(c: Int, f: Float) = alpha(c, ((c ushr 24) * f.coerceIn(0f, 1f)).toInt())
+
+    /**
+     * [c] at its own lightness, its cast replaced by a trace ([chroma], in OKLab) of [of]'s hue.
+     * Lightness is what contrast is made of, so a tinged color reads as well as the one it was. A
+     * color that is nearly grey itself lends accordingly less.
+     */
+    fun tinge(c: Int, of: Int, chroma: Float): Int {
+        val to = lab(of)
+        val own = kotlin.math.hypot(to[1], to[2])
+        val k = if (own < 1e-4f) 0f else chroma * (own / 0.05f).coerceAtMost(1f) / own
+        return (c and (0xFF shl 24)) or rgb(lab(c)[0], to[1] * k, to[2] * k)
+    }
+
+    /** OKLab (Ottosson 2020): equal steps look equal, in every hue. */
+    private fun lab(c: Int): FloatArray {
+        fun lin(s: Int): Float { val v = ((c ushr s) and 0xFF) / 255f; return if (v <= 0.04045f) v / 12.92f else Math.pow((v + 0.055) / 1.055, 2.4).toFloat() }
+        val r = lin(16); val g = lin(8); val b = lin(0)
+        val l = Math.cbrt((0.4122214708f * r + 0.5363325363f * g + 0.0514459929f * b).toDouble()).toFloat()
+        val m = Math.cbrt((0.2119034982f * r + 0.6806995451f * g + 0.1073969566f * b).toDouble()).toFloat()
+        val s = Math.cbrt((0.0883024619f * r + 0.2817188376f * g + 0.6299787005f * b).toDouble()).toFloat()
+        return floatArrayOf(0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s,
+            1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s, 0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s)
+    }
+
+    private fun rgb(l0: Float, a: Float, b: Float): Int {
+        fun cube(v: Float) = v * v * v
+        val l = cube(l0 + 0.3963377774f * a + 0.2158037573f * b)
+        val m = cube(l0 - 0.1055613458f * a - 0.0638541728f * b)
+        val s = cube(l0 - 0.0894841775f * a - 1.2914855480f * b)
+        fun ch(v: Float): Int { val x = if (v <= 0.0031308f) v * 12.92f else (1.055 * Math.pow(v.toDouble(), 1 / 2.4) - 0.055).toFloat(); return Math.round(x.coerceIn(0f, 1f) * 255) }
+        return (ch(4.0767416621f * l - 3.3077115913f * m + 0.2309699292f * s) shl 16) or
+            (ch(-1.2684380046f * l + 2.6097574011f * m - 0.3413193965f * s) shl 8) or
+            ch(-0.0041960863f * l - 0.7034186147f * m + 1.7076147010f * s)
+    }
 
     /** Linear mix of two colors, alpha included; [t] 0 is [a], 1 is [b]. */
     fun blend(a: Int, b: Int, t: Float): Int {

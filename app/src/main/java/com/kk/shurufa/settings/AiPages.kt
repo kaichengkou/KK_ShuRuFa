@@ -27,11 +27,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.kk.shurufa.AiAssist
 import com.kk.shurufa.AiPlace
 import com.kk.shurufa.Prefs
@@ -47,7 +48,7 @@ import com.kk.shurufa.said
 private fun ProviderCard(prefs: Prefs, p: com.kk.shurufa.online.Llm.Provider, onChanged: () -> Unit) {
     val L = com.kk.shurufa.online.Llm
     val main = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
-    var open by remember { mutableStateOf(L.configured(prefs, p.id)) }
+    var open by remember { mutableStateOf(false) }
     var key by remember { mutableStateOf(L.key(prefs, p.id)) }
     var base by remember { mutableStateOf(prefs.string(Llm.Keys.base(p.id))) }
     var shown by remember { mutableStateOf(false) }
@@ -56,15 +57,10 @@ private fun ProviderCard(prefs: Prefs, p: com.kk.shurufa.online.Llm.Provider, on
     val enabled = remember(tick) { L.enabledModels(prefs, p.id) }
     val current = remember(tick) { L.model(prefs, p.id) }
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-        Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(p.title, fontWeight = FontWeight.Medium)
-                Text(if (L.configured(prefs, p.id)) "已启用 ${enabled.size} 个模型 · 默认 $current" else p.site,
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Text(if (open) "收起" else "设置", color = MaterialTheme.colorScheme.primary)
-        }
-        if (!open) return@Column
+        val ready = remember(tick, key) { L.configured(prefs, p.id) }
+        LinkRow(p.title, sub = if (ready) "${enabled.size} 个模型 · 默认 $current" else p.site,
+            icon = if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown) { open = !open }
+        Reveal(open) {
         OutlinedTextField(key, { key = it.trim(); prefs.put(Llm.Keys.key(p.id), key); onChanged() }, Modifier.fillMaxWidth().padding(vertical = 4.dp),
             label = { Text("API Key") }, singleLine = true, placeholder = { Text(p.keyHint) },
             visualTransformation = if (shown) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
@@ -87,8 +83,8 @@ private fun ProviderCard(prefs: Prefs, p: com.kk.shurufa.online.Llm.Provider, on
                          .onFailure { fetching = it.said("获取失败") }
                     }
                 }.start()
-            }) { Text(if (fetching == "…") "正在获取…" else "获取可用模型") }
-            TextButton(onClick = { manage = true }) { Text("管理启用的模型") }
+            }) { Text(if (fetching == "…") "正在获取…" else "看看有哪些模型") }
+            TextButton(onClick = { manage = true }) { Text("选要用的模型") }
         }
         if (fetching.isNotEmpty() && fetching != "…") Text(fetching, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         if (pickDefault) PickerDialog("${p.title} 默认模型", enabled.map { it to it }, current, onPick = { m ->
@@ -96,7 +92,7 @@ private fun ProviderCard(prefs: Prefs, p: com.kk.shurufa.online.Llm.Provider, on
         if (manage) {
             val all = (L.cachedModels(prefs, p.id) + L.MODEL_SUGGESTIONS[p.id].orEmpty() + enabled).distinct()
             var checked by remember { mutableStateOf(enabled.toSet()) }
-            PickerDialog("选中启用（${p.title}）", all.map { it to it }, null, checked, onPick = {}, onToggle = { m, on ->
+            PickerDialog("要用 ${p.title} 的哪些模型", all.map { it to it }, null, checked, onPick = {}, onToggle = { m, on ->
                 checked = if (on) checked + m else checked - m
                 L.setEnabledModels(prefs, p.id, all.filter { it in checked })
                 if (on && checked.size == 1) prefs.put(Llm.Keys.model(p.id), m)
@@ -125,42 +121,48 @@ private fun ProviderCard(prefs: Prefs, p: com.kk.shurufa.online.Llm.Provider, on
                     }
                     main.post { test = r.fold({ "可以用：$it" }, { it.said("失败") }) }
                 }.start()
-            }) { Text("测试") }
+            }) { Text("发一句试试") }
+        }
         }
     }
 }
 
 @Composable
 internal fun AiServicesPage(prefs: Prefs) {
-    var tick by remember { mutableIntStateOf(0) }
-    Group("服务与模型") {
-        Note("填哪家的 Key 就能用哪家，可以都填。每家可以“获取可用模型”，搜索并勾选启用；启用的模型都能在「AI 功能」里选给改写、翻译、云联想用。Key 只保存在这台手机上。")
-        for (p in com.kk.shurufa.online.Llm.PROVIDERS) ProviderCard(prefs, p) { tick++ }
+    val L = com.kk.shurufa.online.Llm
+    // the ones in use first, as they were when the page opened: a card must not jump away while its Key is typed
+    val used = remember { L.configuredIds(prefs).toSet() }
+    val (mine, rest) = L.PROVIDERS.partition { it.id in used }
+    if (mine.isNotEmpty()) Group("在用") { for (p in mine) ProviderCard(prefs, p) {} }
+    Group(if (mine.isEmpty()) "填一家的 Key 就能用" else "也可以再加") {
+        for (p in rest) ProviderCard(prefs, p) {}
     }
-    Group("用量") {
-        Note("今天已请求 ${com.kk.shurufa.online.AiBudget.today(prefs)} 次（改写、翻译、云联想、AI 候选、AI 语音识别合计）。键盘自己每分钟最多问 ${com.kk.shurufa.online.AiBudget.PER_MINUTE} 次、不重试；服务说太频繁就先停一会儿，连着几次就停 30 分钟。Gemini 免费版实测每分钟 15 次（每个模型分开算），每天的上限在 AI Studio 的 rate-limit 页面能看到。国内网络连不上 Gemini 时可以选智谱 GLM-4-Flash（免费）或硅基流动的免费小模型。")
-    }
+    PageNote("Key 只存在这台手机上。国内连不上 Gemini 时，可以用智谱 GLM-4-Flash 或硅基流动的免费小模型。")
+    val today = com.kk.shurufa.online.AiBudget.today(prefs)
+    if (today > 0) PageNote("今天请求了 $today 次。键盘每分钟最多问 ${com.kk.shurufa.online.AiBudget.PER_MINUTE} 次，服务说太频繁时会自己停一会儿。")
 }
 
 /** 小K: its name, the line of the day, the space key, talking and what it remembers. */
 @Composable
-private fun KayGroups(prefs: Prefs) {
+private fun KayGroups(prefs: Prefs, ready: Boolean) {
     val ctx = LocalContext.current
     val kay = remember { com.kk.shurufa.ime.Kay(ctx, prefs) }
     Group("小鲨鱼") {
         LocalPageKeys.current?.add(Prefs.KAY_NAME)
         var name by remember { mutableStateOf(prefs.kayName) }
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.found("名字"), verticalAlignment = Alignment.CenterVertically) {
             Text("名字", Modifier.weight(1f))
             OutlinedTextField(name, { v -> name = v.take(8); prefs.put(Prefs.KAY_NAME, name.trim()) }, singleLine = true,
                 modifier = Modifier.width(150.dp), shape = RoundedCornerShape(14.dp), placeholder = { Text("小K") })
         }
-        Note("住在键盘里的小鲨鱼，今天是它出生的第 ${kay.age()} 天。工具栏上那个会眨眼的就是它：点一下打开它，长按摸摸头。")
+        Note("今天是它出生的第 ${kay.age()} 天。点工具栏上的它打开主页，长按摸摸头。")
         Choice(prefs, Prefs.KAY_ICON, "工具栏上的图标", listOf("kay" to "小K", "shark" to "线描鲨鱼", "shark_fin" to "鱼鳍", "ai" to "小星星"))
-        Toggle(prefs, Prefs.KAY_SPACE, "空格键上也有它", "在语言名字旁边，打字时也看得见。它想干嘛就干嘛：东张西望、啃一口语言名、唱歌、敲电脑……说的话在名字底下一行浅灰小字。不碰按键，不影响打字", true)
-        Toggle(prefs, Prefs.KAY_QUIET, "小鲨鱼主页只在点我时回应", "不主动说开场白、讲笑话或联网准备闲聊。每天的问候单独设置。", false)
-        Toggle(prefs, Prefs.KAY_GREET, "每天打个招呼", "每天第一次在空白输入框里打开键盘时，在工具栏说一句话。点「已阅」、按任何键或点别处就消失", true)
-        Toggle(prefs, Prefs.KAY_AI_GREET, "这句话让 AI 来写", "每天傍晚准备明天的问候，可参考日期、节气、字数和最近五条问候。打开小鲨鱼主页时，每天最多再准备一组闲聊。不会发送输入框正文", true)
+        Toggle(prefs, Prefs.KAY_SPACE, "空格键上也有它", "在语言名字旁边东张西望、唱歌、敲电脑，不影响打字", true)
+        Toggle(prefs, Prefs.KAY_QUIET, "只在点它时说话", "主页上不主动开口、讲笑话，也不联网准备闲聊", false)
+        Toggle(prefs, Prefs.KAY_GREET, "每天打个招呼", "每天第一次打开键盘时说一句，按任何键就消失", true)
+        Reveal(ready && watch(prefs, Prefs.KAY_GREET) { it.getBoolean(Prefs.KAY_GREET, true) }, "这句话让 AI 来写") {
+            Toggle(prefs, Prefs.KAY_AI_GREET, "这句话让 AI 来写", "参考日期、节气、字数和最近五条问候，每天也准备一组闲聊。不发送你打的字", true)
+        }
     }
     Group("小K的声音") {
         LocalPageKeys.current?.addAll(listOf(Prefs.KAY_SOUND, Prefs.KAY_PITCH, Prefs.KAY_TALK_SPEED))
@@ -182,12 +184,12 @@ private fun KayGroups(prefs: Prefs) {
             }
         }
         if (mode == "babble") {
-            Note("在小鲨鱼主页点亮喇叭，它就会跟着字咿呀说话。松开滑块听效果，音量跟随媒体音量。")
+            Note("在主页点亮喇叭，它就跟着字咿呀说话。松开滑块可以听效果。")
             key(reset) {
                 IntSlider(prefs, Prefs.KAY_PITCH, "音高", Babble.DEFAULT_HZ, 150..700, " Hz", onDone = ::listen)
                 IntSlider(prefs, Prefs.KAY_TALK_SPEED, "语速", Babble.DEFAULT_SPEED, 8..18, " 音节/秒", onDone = ::listen)
             }
-        } else Note("用手机的朗读引擎念出每个字。朗读暂不可用时，会自动换成咿呀声。")
+        } else Note("用手机的朗读引擎念出来，用不了时换成咿呀声。")
         if (feedback.isNotEmpty()) Note(feedback)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             if (mode == "babble") TextButton(onClick = {
@@ -198,30 +200,28 @@ private fun KayGroups(prefs: Prefs) {
             TextButton(onClick = ::listen) { Text("听自我介绍") }
         }
     }
-    Group("空格键上的它") {
-        IntSlider(prefs, Prefs.KAY_ACT_EVERY, "多久动一下", 8, 3..60, " 秒", "停笔一会儿后，隔一阵自己玩一下")
-        IntSlider(prefs, Prefs.KAY_LONG_SHARE, "长动作的比例", 35, 0..100, "%", "唱歌、敲电脑、晒太阳、啃小鱼干、做操。长动作做完才停，只有长按工具栏上的它（摸头）能叫停")
-        IntSlider(prefs, Prefs.KAY_SPEED, "动作速度", 70, 30..150, "%", "越小越慢；删字、发消息时的反应不受影响")
-        IntSlider(prefs, Prefs.KAY_SAY_EVERY, "多久说一句话", 40, 10..300, " 秒")
-        IntSlider(prefs, Prefs.KAY_SAY_SEC, "一句话停留", 12, 3..60, " 秒", "重新打字就收起小字，长动作可以安静地做完")
-        IntSlider(prefs, Prefs.KAY_SAY_SIZE, "小字大小", 100, 70..150, "%")
-    }
-    Group("最近的一言") {
-        val log = remember { kay.log() }
-        if (log.isEmpty()) Note("每天第一次打开键盘时它说的那句，会记在这里（最近 30 天）。")
-        else {
-            val fmt = java.time.format.DateTimeFormatter.ofPattern("M月d日")
-            for ((day, line) in log.take(14)) Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.Top) {
-                Text(day.format(fmt) + " " + com.kk.shurufa.ime.KayLines.weekday(day.dayOfWeek), Modifier.width(92.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(line, style = MaterialTheme.typography.bodyMedium)
-            }
-            Note("聊天里点「一言」也能找回今天的那句。")
+    Reveal(watch(prefs, Prefs.KAY_SPACE) { prefs.kayOnSpace }, "多久动一下", "长动作的比例", "动作速度", "多久说一句话", "一句话停留", "小字大小") {
+        Group("空格键上的它") {
+            IntSlider(prefs, Prefs.KAY_ACT_EVERY, "多久动一下", 8, 3..60, " 秒", "停笔一会儿后才开始")
+            IntSlider(prefs, Prefs.KAY_LONG_SHARE, "长动作的比例", 35, 0..100, "%", "唱歌、敲电脑、晒太阳、啃小鱼干、做操。摸头可以叫停")
+            IntSlider(prefs, Prefs.KAY_SPEED, "动作速度", 70, 30..150, "%")
+            IntSlider(prefs, Prefs.KAY_SAY_EVERY, "多久说一句话", 40, 10..300, " 秒")
+            IntSlider(prefs, Prefs.KAY_SAY_SEC, "一句话停留", 12, 3..60, " 秒", "重新打字就收起")
+            IntSlider(prefs, Prefs.KAY_SAY_SIZE, "小字大小", 100, 70..150, "%")
         }
     }
-    Group("聊天") {
-        Toggle(prefs, Prefs.KAY_SHOW_IP, "显示 IP 属地", "打开面板时向 Cloudflare 查询网络出口地区，不附带输入内容。结果缓存 5 分钟，点按可刷新。地区提示仅供参考。", false)
-        IntSlider(prefs, Prefs.KAY_CHAT_CAP, "每天最多聊", 30, 5..100, " 句", "聊天会把你说的话发给 AI 服务；到了上限它就去睡了。聊过的话不保存，键盘关掉就忘了")
+    val log = remember { kay.log() }
+    if (log.isNotEmpty()) Group("最近的一言") {
+        val fmt = java.time.format.DateTimeFormatter.ofPattern("M月d日")
+        for ((day, line) in log.take(14)) Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.Top) {
+            Text(day.format(fmt) + " " + com.kk.shurufa.ime.KayLines.weekday(day.dayOfWeek), Modifier.width(92.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(line, style = MaterialTheme.typography.bodyMedium)
+        }
     }
+    Reveal(ready, "每天最多聊", "显示 IP 属地") { Group("聊天") {
+        IntSlider(prefs, Prefs.KAY_CHAT_CAP, "每天最多聊", 30, 5..100, " 句", "你说的话会发给 AI 服务。聊过的不保存，键盘关掉就忘了")
+        Toggle(prefs, Prefs.KAY_SHOW_IP, "显示 IP 属地", "打开主页时向 Cloudflare 查一次网络出口地区，不附带输入内容", false)
+    } }
 }
 
 /** 提示词: what 小鲨鱼 is told, in the person's own words if they want (blank: the built-in ones). */
@@ -229,21 +229,25 @@ private fun KayGroups(prefs: Prefs) {
 private fun PromptGroups(prefs: Prefs) {
     val name = prefs.kayName
     Group("提示词") {
-        Note("小鲨鱼跟 AI 说的「人设和规矩」。留空就用自带的；写了就用你的。可以用 {名字} 和 {天数}，会换成它的名字和出生天数。")
+        Note("小鲨鱼的人设和规矩，留空就用自带的。{名字} 和 {天数} 会换成它的名字和出生天数。")
         for ((key, title, def) in listOf(
             Triple(Prefs.KAY_PROMPT_CHAT, "聊天", com.kk.shurufa.ime.KayLines.chatSystem(name, 1)),
             Triple(Prefs.KAY_PROMPT_GREET, "每日一言", com.kk.shurufa.ime.KayLines.greetSystem(name)),
             Triple(Prefs.KAY_PROMPT_CHATTER, "主页碎碎念", com.kk.shurufa.ime.KayLines.chatterSystem(name)))) {
             LocalPageKeys.current?.add(key)
             var text by remember { mutableStateOf(prefs.sp.getString(key, "") ?: "") }
+            // the box is there while there is something of one's own in it, or was a moment ago
+            var open by remember { mutableStateOf(text.isNotBlank()) }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title, Modifier.weight(1f), fontWeight = FontWeight.Medium)
-                if (text.isBlank()) TextButton(onClick = { text = def; prefs.put(key, def) }) { Text("在自带的上改") }
-                else TextButton(onClick = { text = ""; prefs.put(key, "") }) { Text("恢复自带") }
+                Text(title, Modifier.weight(1f))
+                if (!open) TextButton(onClick = { open = true; text = def; prefs.put(key, def) }) { Text("在自带的上改") }
+                else TextButton(onClick = { open = false; text = ""; prefs.put(key, "") }) { Text("恢复自带") }
             }
-            OutlinedTextField(text, { v -> text = v; prefs.put(key, v) }, modifier = Modifier.fillMaxWidth(), minLines = 3, maxLines = 12,
-                shape = RoundedCornerShape(14.dp), textStyle = MaterialTheme.typography.bodySmall,
-                placeholder = { Text("（用自带的）", style = MaterialTheme.typography.bodySmall) })
+            Reveal(open) {
+                OutlinedTextField(text, { v -> text = v; prefs.put(key, v) }, modifier = Modifier.fillMaxWidth(), minLines = 3, maxLines = 12,
+                    shape = RoundedCornerShape(14.dp), textStyle = MaterialTheme.typography.bodySmall,
+                    placeholder = { Text("留空就用自带的", style = MaterialTheme.typography.bodySmall) })
+            }
         }
     }
 }
@@ -255,30 +259,21 @@ internal fun OnlinePage(prefs: Prefs, openServices: () -> Unit) {
     val targets = remember(tick) { com.kk.shurufa.online.Llm.targets(prefs) }
     var pickAi by remember { mutableStateOf(false) }
     var pickTr by remember { mutableStateOf(false) }
-    if (targets.isEmpty()) Group("还没有 AI 服务") {
-        Note("改写、云联想和 AI 候选要先在「AI 服务」里填一个 Key、启用一个模型；翻译不填也能用离线引擎。")
-        Button(onClick = openServices, modifier = Modifier.padding(vertical = 4.dp)) { Text("去填 Key") }
-    } else Group("AI 服务") {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("已启用 ${targets.size} 个模型，下面每项可以分别选", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-            TextButton(onClick = openServices) { Text("管理") }
-        }
+    Group {
+        LinkRow("AI 服务", if (targets.isEmpty()) "还没填 Key" else "${targets.size} 个模型",
+            sub = if (targets.isEmpty()) "聊天、改写、AI 候选和云联想要用。翻译不填也能离线用" else null, onClick = openServices)
     }
-    KayGroups(prefs)
-    Group("帮写") {
-        if (targets.isEmpty()) Note("没有可用的模型。")
-        else {
-            val cur = com.kk.shurufa.online.Llm.resolve(prefs, prefs.aiProvider)
-            PickRow("使用", cur?.let { com.kk.shurufa.online.Llm.targetLabel(prefs, it) } ?: "未选择") { pickAi = true }
-            if (pickAi) PickerDialog("帮写使用", targets, cur, onPick = { prefs.put(Prefs.AI_PROVIDER, it); tick++ }, onClose = { pickAi = false })
-        }
-        Note("点工具栏上的小鲨鱼，选「改写」：润色、纠错、正式、口语、精简、扩写，加上你自己的改法。上方条的模型按钮可以临时换模型。")
-    }
-    Group("思考深度") {
+    val ready = targets.isNotEmpty()
+    KayGroups(prefs, ready)
+    // what needs a model waits until there is one
+    Reveal(ready, "改写用的模型", "模型想多久再回答") { Group("改写和聊天") {
+        val cur = com.kk.shurufa.online.Llm.resolve(prefs, prefs.aiProvider)
+        PickRow("改写用的模型", cur?.let { com.kk.shurufa.online.Llm.targetLabel(prefs, it) } ?: "未选择") { pickAi = true }
+        if (pickAi) PickerDialog("改写用哪个模型", targets, cur, onPick = { prefs.put(Prefs.AI_PROVIDER, it); tick++ }, onClose = { pickAi = false })
         Choice(prefs, Prefs.AI_THINKING, "模型想多久再回答", Thinking.entries.map { it.id to it.title })
-        Note("默认不思考：回答最快、最省额度。有的模型必须思考，就用它允许的最浅一档。调深一些，聊天里的难题、长文改写会更周到，但要多等几秒。对所有 AI 服务都有效。")
-    }
-    Group("改写的选项") {
+        Note("不思考最快、最省额度；调深一些，难题和长文更周到，但要多等几秒。")
+    } }
+    Reveal(ready) { Group("改写的选项") {
         LocalPageKeys.current?.add(Prefs.KAY_BASE_ACTIONS)
         var base by remember { mutableStateOf(prefs.kayBaseActions ?: com.kk.shurufa.online.AiWriter.baseText) }
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -289,62 +284,56 @@ internal fun OnlinePage(prefs: Prefs, openServices: () -> Unit) {
         }
         OutlinedTextField(base, { v -> base = v; prefs.put(Prefs.KAY_BASE_ACTIONS, v) }, modifier = Modifier.fillMaxWidth(), minLines = 4, maxLines = 14,
             shape = RoundedCornerShape(14.dp), textStyle = MaterialTheme.typography.bodySmall)
-        Note("一行一个，冒号前是条子上显示的名字，冒号后告诉 AI 怎么改。可以改、删、调顺序，也可以加新的。")
-    }
-    Group("我自己的改法") {
+        Note("一行一个：冒号前是按钮上的名字，冒号后告诉 AI 怎么改。")
+    } }
+    Reveal(ready) { Group("我自己的改法") {
         LocalPageKeys.current?.add(Prefs.KAY_CUSTOM_ACTIONS)
         var text by remember { mutableStateOf(prefs.sp.getString(Prefs.KAY_CUSTOM_ACTIONS, "") ?: "") }
         OutlinedTextField(text, { v -> text = v; prefs.put(Prefs.KAY_CUSTOM_ACTIONS, v) }, modifier = Modifier.fillMaxWidth(), minLines = 3,
             shape = RoundedCornerShape(14.dp), placeholder = { Text("一行一条，比如：\n改成朋友圈文案\n翻成东北话\n语气软一点，加个表情") })
-        Note("每一行是一种改法，排在上面那些后面。在上方条里点「✎ 我来说」直接打一句新的，也会记到这里，一直用到你换掉；条子上点它后面的 ✕ 就删掉。")
-    }
-    PromptGroups(prefs)
-    Group("AI 帮打字") {
+        Note("排在上面那些后面。改写时点「✎ 我来说」打的那句也会记到这里。")
+    } }
+    Reveal(ready) { PromptGroups(prefs) }
+    Reveal(ready, "AI 候选 · 拼音转整句", "几个音节起问", "拼音停顿", "整句带上前文", "云联想 · 接着写", "上屏停顿", "接写带上前文", "给几种接法",
+        "只在 Wi-Fi 下问", "显示在", "帮打字用的模型") { Group("AI 帮打字") {
         LocalPageKeys.current?.add(Prefs.AI_ASSIST)
         var mode by remember { mutableStateOf(prefs.aiAssist) }
         fun set(next: AiAssist) { mode = next; prefs.put(Prefs.AI_ASSIST, next) }
-        Note("可以同时开。输入长拼音时问整句，上屏后再接下文。临时模式、密码和地址栏里都不发送。")
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("AI 候选 · 拼音转整句")
-            androidx.compose.material3.Switch(checked = mode.candidate, onCheckedChange = { set(AiAssist.of(it, mode.cloud)) })
-        }
-        Note("停顿后发送拼音、本地首选和限定长度的前文。空格仍选本地第一项。")
-        if (mode.candidate) {
+        // what leaves the phone is said beside the switch that lets it
+        SwitchRow("AI 候选 · 拼音转整句", "停顿后发送拼音、本地首选和前面几十个字。空格仍选本地第一项", mode.candidate, { set(AiAssist.of(it, mode.cloud)) })
+        Reveal(mode.candidate, "几个音节起问", "拼音停顿", "整句带上前文") {
             IntSlider(prefs, Prefs.AI_CAND_SYLLABLES, "几个音节起问", 3, 2..8, " 个")
             IntSlider(prefs, Prefs.AI_CAND_PAUSE, "拼音停顿", 450, 200..1500, " 毫秒")
             IntSlider(prefs, Prefs.AI_CAND_CONTEXT, "整句带上前文", 20, 0..80, " 字")
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("云联想 · 接着写")
-            androidx.compose.material3.Switch(checked = mode.cloud, onCheckedChange = { set(AiAssist.of(mode.candidate, it)) })
-        }
-        Note(if (mode.candidate) "上屏后发送光标前的一段文字，预测下一句。" else "发送光标前的一段文字。仅开云联想时，符合条件会带上本地首选提前预测。")
-        if (mode.cloud) {
+        SwitchRow("云联想 · 接着写", "上屏后发送光标前的一段文字，预测下一句", mode.cloud, { set(AiAssist.of(mode.candidate, it)) })
+        Reveal(mode.cloud, "上屏停顿", "接写带上前文", "给几种接法") {
             IntSlider(prefs, Prefs.CLOUD_PAUSE, "上屏停顿", 300, 150..1500, " 毫秒")
             IntSlider(prefs, Prefs.CLOUD_CONTEXT, "接写带上前文", 80, 20..200, " 字")
             IntSlider(prefs, Prefs.CLOUD_COUNT, "给几种接法", 3, 1..5, " 种")
         }
-        if (mode != AiAssist.OFF) {
-            Toggle(prefs, Prefs.AI_UNMETERED, "只在 Wi-Fi 下问", "两项共用这个开关", false)
+        Reveal(mode != AiAssist.OFF, "只在 Wi-Fi 下问", "显示在", "帮打字用的模型") {
+            Toggle(prefs, Prefs.AI_UNMETERED, "只在 Wi-Fi 下问", null, false)
             Choice(prefs, Prefs.AI_PLACE, "显示在", listOf(AiPlace.FLOAT.id to "键盘右上角", AiPlace.BAR.id to "候选栏里"), def = AiPlace.FLOAT.id)
             if (targets.isNotEmpty()) {
                 var pickQuick by remember { mutableStateOf(false) }
                 val q = prefs.quickTarget.takeIf { it.isNotEmpty() }?.let { com.kk.shurufa.online.Llm.resolve(prefs, it) }
-                PickRow("使用", q?.let { com.kk.shurufa.online.Llm.targetLabel(prefs, it) } ?: "跟 AI 改写相同") { pickQuick = true }
-                if (pickQuick) PickerDialog("AI 帮打字使用", listOf("" to "跟 AI 改写相同") + targets, prefs.quickTarget,
+                PickRow("帮打字用的模型", q?.let { com.kk.shurufa.online.Llm.targetLabel(prefs, it) } ?: "和改写相同") { pickQuick = true }
+                if (pickQuick) PickerDialog("帮打字用哪个模型", listOf("" to "和改写相同") + targets, prefs.quickTarget,
                     onPick = { prefs.put(Prefs.QUICK_TARGET, it); tick++ }, onClose = { pickQuick = false })
             }
-            Note("今天已请求 ${com.kk.shurufa.online.AiBudget.today(prefs)} 次。每分钟最多 ${com.kk.shurufa.online.AiBudget.PER_MINUTE} 次，额度说明见「AI 服务」。")
         }
-    }
+        Note("临时模式、密码框和地址栏里都不发送。")
+    } }
     Group("翻译") {
         val engines = listOf("auto" to "自动（有 AI 用 AI，否则离线）", "mlkit" to "离线（ML Kit）") + targets
         val curE = prefs.translateEngine
         PickRow("翻译引擎", engines.firstOrNull { it.first == curE }?.second ?: com.kk.shurufa.online.Llm.targetLabel(prefs, curE)) { pickTr = true }
         if (pickTr) PickerDialog("翻译引擎", engines, curE, onPick = { prefs.put(Prefs.TRANSLATE_ENGINE, it); tick++ }, onClose = { pickTr = false })
         Choice(prefs, Prefs.TRANSLATE_TARGET, "默认翻译成", com.kk.shurufa.online.TranslateService.LANGS.take(3))
-        IntSlider(prefs, Prefs.TRANSLATE_PAUSE, "AI 翻译：停顿多久再译", 1200, 300..3000, " 毫秒", "边打边译时，停下这么久才发一次请求；打完一句（。！？）立刻译，按上屏也立刻译。离线翻译不受影响，一直是即时的")
-        Toggle(prefs, Prefs.TRANSLATE_WIFI, "离线模型只在 Wi-Fi 下载", "每种语言约 30 MB，下载一次后离线翻译", false)
-        Note("点工具栏的翻译按钮，键盘上方会展开翻译栏：可以选语言、⇄ 对调、切换引擎；选中文字时直接翻译并可替换。AI 翻译更地道，离线翻译不联网也能用。")
+        Reveal(ready, "AI 翻译：停顿多久再译") {
+            IntSlider(prefs, Prefs.TRANSLATE_PAUSE, "AI 翻译：停顿多久再译", 1200, 300..3000, " 毫秒", "打完一句或按上屏时立刻译")
+        }
+        Toggle(prefs, Prefs.TRANSLATE_WIFI, "离线模型只在 Wi-Fi 下载", "每种语言约 30 MB，只下载一次", false)
     }
 }

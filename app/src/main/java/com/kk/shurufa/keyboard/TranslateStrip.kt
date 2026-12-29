@@ -209,8 +209,7 @@ class TranslateStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val pad = dp(Ui.EDGE)
         val rad = Ui.radiusLarge(dp(prefs.keyRadiusDp), dp(1f))
         val card = area.apply { set(pad, dp(6f), width - pad, height - dp(4f)) }
-        bg.color = t.surface
-        c.drawRoundRect(card, rad, rad, bg)
+        drawSheet(c, card, rad)
         val cardL = card.left; val cardR = card.right; val cardT = card.top; val cardB = card.bottom
         val hy = cardT + dp(8f); val hh = dp(30f)
         val cy = hy + hh / 2

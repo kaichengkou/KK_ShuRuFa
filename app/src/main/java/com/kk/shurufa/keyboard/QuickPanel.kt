@@ -7,14 +7,14 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.view.MotionEvent
 import com.kk.shurufa.Prefs
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * 快捷面板: everything on one page, in the order it is reached for. Switches first, as chips that
- * take the accent's tint when on (the chip is the state); then rows of things to insert or open,
- * each row named at its start; links to the settings last. The keyboard scrolls this page when
- * the content needs more height than the space available.
+ * 快捷面板: everything on one page, in the order it is reached for. Switches first, as tiles of a
+ * key's own face that take the accent's tint when on (the tile is the state): a line icon over a
+ * name, all of one size, whatever the name's length. Then rows of things to insert or open, each
+ * row named at its start, and links to the settings last. Every row runs from margin to margin.
+ * The keyboard scrolls this page when the content needs more height than the space available.
  */
 @SuppressLint("ViewConstructor")
 class QuickPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
@@ -56,6 +56,10 @@ class QuickPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private val fills = HashMap<String, Tween>()
     private var pressed: String? = null
     private val press = Tween(0f)
+    /** The tile last tapped: its icon gives a little jump. */
+    private var tapped: String? = null
+    private val tapT = Tween(1f)
+
     private val appear = Tween(1f)
     private val r = RectF()
 
@@ -66,8 +70,8 @@ class QuickPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     private class Placement(val tile: Tile, val bounds: RectF, val kind: Kind, val glyph: String?)
     private class Heading(val title: String, val y: Float)
-    private class Page(val placements: List<Placement>, val headings: List<Heading>, val footerTop: Float?, val height: Float)
-    private var page = Page(emptyList(), emptyList(), null, 0f)
+    private class Page(val placements: List<Placement>, val headings: List<Heading>, val nameSize: Float, val height: Float)
+    private var page = Page(emptyList(), emptyList(), 0f, 0f)
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
@@ -78,65 +82,79 @@ class QuickPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private fun layoutPage(width: Float): Page {
         val placements = ArrayList<Placement>()
         val headings = ArrayList<Heading>()
-        val pad = dp(12f)
-        val gap = dp(8f)
+        val pad = dp(Ui.EDGE)
+        val gap = dp(7f)
         val right = width - pad
-        var y = dp(10f)
-        var footerTop: Float? = null
+        var y = dp(7f)
+        var nameSize = sp(Ui.SMALL)
         for (section in sections) {
             if (section.tiles.isEmpty()) continue
             if (section.kind == Kind.SWITCHES) {
-                val h = dp(40f)
-                val w = ((width - 2 * pad - 3 * gap) / 4).coerceAtLeast(1f)
+                // full rows where the count allows: 5 in one, 6 as three and three
+                val n = section.tiles.size
+                val cols = when (n) { 5 -> 5; 6 -> 3; else -> 4 }
+                val h = dp(TILE_H)
+                val w = ((width - 2 * pad - (cols - 1) * gap) / cols).coerceAtLeast(1f)
                 section.tiles.forEachIndexed { i, tile ->
-                    val x = pad + i % 4 * (w + gap)
-                    val top = y + i / 4 * (h + gap)
+                    val x = pad + i % cols * (w + gap)
+                    val top = y + i / cols * (h + gap)
                     placements += Placement(tile, RectF(x, top, x + w, top + h), section.kind, null)
                 }
-                y += ((section.tiles.size + 3) / 4) * (h + gap) + dp(2f)
+                // the longest name sets the size for all of them, in the weight it has when on
+                tp.typeface = Ui.medium; tp.textSize = nameSize
+                val longest = section.tiles.maxOf { tp.measureText(nameOf(it)) }
+                if (longest > w - dp(8f)) nameSize *= (w - dp(8f)) / longest
+                y += ((n + cols - 1) / cols) * (h + gap) + dp(3f)
                 continue
             }
 
             val footer = section.kind == Kind.FOOTER
-            if (footer) footerTop = y
             val rowH = dp(if (footer) 34f else 36f)
+            val between = dp(if (footer) 2f else 6f)
             if (section.label.isNotEmpty()) headings += Heading(section.label, y + rowH / 2)
-            val left = pad + if (section.label.isNotEmpty()) dp(40f) else 0f
-            var x = left
+            val left = pad + if (section.label.isNotEmpty()) dp(38f) else 0f
             tp.typeface = Ui.regular
             tp.textSize = sp(if (footer) Ui.SMALL else Ui.LABEL)
-            for (tile in section.tiles) {
-                val glyph = glyphOf(tile.id)?.takeIf { it == Icons.KAY || it in Icons.all }
-                val extra = if (glyph != null) dp(if (footer) 36f else 42f) else dp(26f)
-                val w = (tp.measureText(tile.title) + extra).coerceAtMost((right - left).coerceAtLeast(1f))
-                if (x != left && x + w > right) {
+            val widths = section.tiles.map { tile ->
+                val icon = glyphOf(tile.id)?.takeIf { it == Icons.KAY || it in Icons.all }
+                val extra = if (icon != null) dp(if (footer) 36f else 42f) else dp(26f)
+                (tp.measureText(tile.title) + extra).coerceAtMost((right - left).coerceAtLeast(1f))
+            }
+            // a row that fits is spread to the margins: chips grow a little, links stand apart
+            val free = right - left - widths.sum() - between * (widths.size - 1)
+            val grow = if (free > 0f && !footer) minOf(free / widths.size, dp(24f)) else 0f
+            val apart = if (free > 0f && footer && widths.size > 1) free / (widths.size - 1) else 0f
+            var x = left
+            section.tiles.forEachIndexed { i, tile ->
+                val icon = glyphOf(tile.id)?.takeIf { it == Icons.KAY || it in Icons.all }
+                val w = widths[i] + grow
+                if (x != left && x + w > right + 1f) {
                     x = left
                     y += rowH + dp(4f)
                 }
-                placements += Placement(tile, RectF(x, y, x + w, y + rowH), section.kind, glyph)
-                x += w + dp(5f)
+                placements += Placement(tile, RectF(x, y, x + w, y + rowH), section.kind, icon)
+                x += w + between + apart
             }
             y += rowH + gap
         }
-        return Page(placements, headings, footerTop, y)
+        return Page(placements, headings, nameSize, y)
     }
+
+    private fun nameOf(t: Tile) = if (t.sub.isNotEmpty()) "${t.title} ${t.sub}" else t.title
 
     override fun onDraw(c: Canvas) {
         val t = theme
         c.drawColor(t.background)
         hits.clear()
         val a = appear.value
-        var again = appear.running || press.running
+        val again = appear.running
+        var brief = press.running || tapT.running
         val bottomSpace = (height - page.height).coerceAtLeast(0f)
-        page.footerTop?.let { top ->
-            bg.color = t.divider
-            c.drawRect(dp(12f), top + bottomSpace - dp(3f), width - dp(12f), top + bottomSpace - dp(3f) + dp(1f), bg)
-        }
         tp.textAlign = Paint.Align.LEFT
-        tp.typeface = Ui.medium
+        tp.typeface = Ui.regular
         tp.textSize = sp(Ui.SMALL)
-        tp.color = t.hint
-        page.headings.forEach { drawText(c, it.title, dp(14f), it.y, tp) }
+        tp.color = Colors.fade(t.hint, a)
+        page.headings.forEach { drawText(c, it.title, dp(Ui.EDGE + 2f), it.y, tp) }
         page.placements.forEachIndexed { i, p ->
             val tile = p.tile
             val shift = if (p.kind == Kind.FOOTER) bottomSpace else 0f
@@ -147,15 +165,15 @@ class QuickPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
             when (p.kind) {
                 Kind.SWITCHES -> {
                     val fill = fills[tile.id]
-                    if (fill?.running == true) again = true
+                    if (fill?.running == true) brief = true
                     drawSwitch(c, tile, r, fill?.value ?: 0f, alpha)
                 }
                 Kind.ROW -> drawChip(c, tile, r, p.glyph, alpha)
                 Kind.FOOTER -> drawLink(c, tile, r, p.glyph, alpha)
             }
-            hits.add(tile.id, r)
+            hits.add(tile.id, p.bounds.left, p.bounds.top + shift, p.bounds.right, p.bounds.bottom + shift)
         }
-        if (again) postInvalidateOnAnimation()
+        if (again) postInvalidateOnAnimation() else if (brief) postShortFrame()
     }
 
     /** Things arrive one after another, from a little lower. */
@@ -170,42 +188,43 @@ class QuickPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private fun drawSwitch(c: Canvas, tile: Tile, rr: RectF, on: Float, alpha: Float) {
         val t = theme
         val pv = pressOf(tile.id)
-        val rad = min(rr.height() / 2, dp(14f))
+        val rad = Ui.radiusLarge(dp(prefs.keyRadiusDp), dp(1f)).coerceAtMost(rr.height() / 2)
+        val paper = prefs.style == "paper"
         rr.inset(pv * dp(1f), pv * dp(1f))
         // on is a state, so it takes the accent's tint, as a selected tab or tool does; the solid
         // accent is kept for the one thing a tap does (回车), and four of them here would shout
-        val off = Colors.blend(t.soft, t.softPressed, pv)
-        val lit = Colors.blend(t.accentSoft, t.accent, 0.25f * pv)
-        bg.color = Colors.fade(Colors.blend(off, lit, on), alpha)
-        c.drawRoundRect(rr, rad, rad, bg)
-        val ink = Colors.fade(Colors.blend(t.ink, t.accent, on), alpha)
-        val glyph = glyphOf(tile.id)
-        val gx = rr.left + dp(18f)
-        if (glyph != null) drawGlyph(c, glyph, gx, rr.centerY(), dp(16f), ink, filled = glyph == "ai" && on > 0.5f)
-        tp.textAlign = Paint.Align.LEFT; tp.typeface = if (on > 0.5f) Ui.medium else Ui.regular; tp.textSize = sp(Ui.LABEL)
-        tp.color = ink
-        val title = if (tile.sub.isNotEmpty()) "${tile.title} ${tile.sub}" else tile.title
-        val left = if (glyph != null) gx + dp(14f) else rr.left + dp(12f)
-        val maxW = rr.right - dp(8f) - left
-        val tw = tp.measureText(title)
-        if (tw > maxW) tp.textSize *= maxW / tw
-        drawText(c, title, left, rr.centerY(), tp)
+        val off = (1f - on) * alpha
+        if (off > 0.01f) {
+            if (prefs.keyBorders) face.shadow(c, rr, rad, t, paper, off * (1f - pv))
+            face.fill(c, rr, rad, t, paper, alpha = off)
+            if (pv > 0.01f) { bg.color = Colors.fade(t.surfacePressed, off * pv); c.drawRoundRect(rr, rad, rad, bg) }
+        }
+        if (on > 0.01f) {
+            bg.color = Colors.fade(Colors.blend(t.accentSoft, t.accent, 0.2f * pv), on * alpha)
+            c.drawRoundRect(rr, rad, rad, bg)
+        }
+        val t0 = if (tile.id == tapped) tapT.value else 1f
+        glyphOf(tile.id)?.let { drawGlyph(c, it, rr.centerX(), rr.top + dp(20f), dp(21f), Colors.fade(Colors.blend(t.inkSoft, t.accent, on), alpha), t0) }
+        tp.textAlign = Paint.Align.CENTER; tp.typeface = if (on > 0.5f) Ui.medium else Ui.regular; tp.textSize = page.nameSize
+        tp.color = Colors.fade(Colors.blend(t.ink, t.accent, on), alpha)
+        drawText(c, nameOf(tile), rr.centerX(), rr.bottom - dp(14f), tp)
         tp.typeface = Ui.regular
     }
 
     private fun drawChip(c: Canvas, tile: Tile, rr: RectF, glyph: String?, alpha: Float) {
         val t = theme
         val pv = pressOf(tile.id)
-        bg.color = Colors.fade(Colors.blend(Colors.fade(t.soft, 0.52f), t.softPressed, pv), alpha)
-        val radius = dp(10f)
-        c.drawRoundRect(rr, radius, radius, bg)
-        val ink = Colors.fade(t.ink, alpha)
-        var tx = rr.left + dp(13f)
-        if (glyph != null) { drawGlyph(c, glyph, rr.left + dp(19f), rr.centerY(), dp(15f), Colors.fade(t.inkSoft, alpha)); tx = rr.left + dp(31f) }
-        tp.textAlign = Paint.Align.LEFT; tp.typeface = Ui.regular; tp.textSize = sp(Ui.LABEL); tp.color = ink
+        bg.color = Colors.fade(Colors.blend(t.soft, t.softPressed, pv), alpha)
+        c.drawRoundRect(rr, rr.height() / 2, rr.height() / 2, bg)
+        tp.textAlign = Paint.Align.LEFT; tp.typeface = Ui.regular; tp.textSize = sp(Ui.LABEL); tp.color = Colors.fade(t.ink, alpha)
+        val lead = if (glyph != null) dp(20f) else 0f
         val shown = android.text.TextUtils.ellipsize(tile.title, tp,
-            (rr.right - tx - dp(5f)).coerceAtLeast(0f), android.text.TextUtils.TruncateAt.END)
-        drawText(c, shown, tx, rr.centerY(), tp)
+            (rr.width() - lead - dp(16f)).coerceAtLeast(0f), android.text.TextUtils.TruncateAt.END)
+        val x = rr.centerX() - (lead + tp.measureText(shown, 0, shown.length)) / 2
+        val ink = tp.color
+        if (glyph != null) drawGlyph(c, glyph, x + dp(7.5f), rr.centerY(), dp(15f), Colors.fade(t.inkSoft, alpha))
+        tp.textAlign = Paint.Align.LEFT; tp.textSize = sp(Ui.LABEL); tp.color = ink
+        drawText(c, shown, x + lead, rr.centerY(), tp)
     }
 
     private fun drawLink(c: Canvas, tile: Tile, rr: RectF, glyph: String?, alpha: Float) {
@@ -222,14 +241,18 @@ class QuickPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     /** An icon by name, or a short text glyph (繁, 日, 壹 …). */
-    private fun drawGlyph(c: Canvas, glyph: String, cx: Float, cy: Float, size: Float, color: Int, filled: Boolean = false) {
+    private fun drawGlyph(c: Canvas, glyph: String, cx: Float, cy: Float, size: Float, color: Int, t: Float = 1f) {
         if (glyph == Icons.KAY || glyph in Icons.all) {
             ip.color = color
-            Icons.draw(c, glyph, cx, cy, size, ip, filled = filled)
+            Icons.draw(c, glyph, cx, cy, size, ip, t = t)
         } else {
-            tp.textAlign = Paint.Align.CENTER; tp.typeface = Ui.medium; tp.textSize = size * 0.95f; tp.color = color
+            // a 汉字 fills its box where an icon leaves a margin in it, a small letter fills half of it
+            tp.textAlign = Paint.Align.CENTER; tp.typeface = Ui.regular; tp.color = color
+            tp.textSize = size * if (glyph[0].code < 0x2E80) 1.06f else 0.86f
+            val pop = 1f + 0.16f * kotlin.math.sin(Math.PI.toFloat() * t.coerceIn(0f, 1f))
+            c.save(); c.scale(pop, pop, cx, cy)
             drawText(c, glyph, cx, cy, tp)
-            tp.typeface = Ui.regular
+            c.restore()
         }
     }
 
@@ -244,7 +267,10 @@ class QuickPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
             }
             MotionEvent.ACTION_UP -> {
                 val id = hits.at(e.x, e.y)
-                if (id != null && id == pressed) onTile?.invoke(id)
+                if (id != null && id == pressed) {
+                    if (Motion.on(prefs)) { tapped = id; tapT.set(0f); tapT.animateTo(1f, dur(420), Motion.LINEAR) }
+                    onTile?.invoke(id)
+                }
                 press.animateTo(0f, dur(Motion.RELEASE))
                 val released = pressed
                 postDelayed({ if (pressed == released && press.target == 0f) pressed = null; invalidate() }, dur(Motion.RELEASE))
@@ -256,17 +282,19 @@ class QuickPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     companion object {
+        private const val TILE_H = 54f
+
         /**
          * Tile id → an icon name, or a short text glyph. A glyph shows what the switch does rather
-         * than its name again: 體 (体 as 繁体 writes it) before 繁体, ā before 拼音模式.
+         * than its name again: 國 (国 as 繁体 writes it, and square like an icon) over 繁体, ā over 拼音模式.
          */
         val GLYPHS = mapOf(
-            "trad" to "體", "emoji" to "emoji", "predict" to "ai", "correct" to "check", "pinyin" to "ā", "stress" to "á",
+            "trad" to "國", "emoji" to "emoji", "predict" to "predict", "correct" to "correct", "pinyin" to "ā", "stress" to "á",
             "theme" to "moon", "vibrate" to "vibrate", "sound" to "speaker",
             "ai" to "ai", "mic" to "mic", "translate" to "translate", "cursor" to "cursor", "clipboard" to "clipboard",
             "symbols" to "§", "math" to "π", "undo" to "undo", "emoji_panel" to "emoji",
             "picker" to "abc", "settings" to "settings", "toolbar" to "grid",
-            "incognito" to "隐", "date" to "日", "time" to "时", "week" to "周", "lunar" to "农", "calc" to "壹",
+            "incognito" to "incognito",
         )
     }
 }

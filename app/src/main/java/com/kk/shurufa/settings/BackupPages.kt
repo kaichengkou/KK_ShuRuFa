@@ -74,13 +74,13 @@ internal fun AboutPage() {
         if (state.isNotEmpty()) Note(state)
         rel?.takeIf { it.newer }?.let { x ->
             if (x.notes.isNotEmpty()) Note(x.notes.take(600))
-            FilledTonalButton(onClick = { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(x.apk ?: x.page)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }) { Text(if (x.apk != null) "下载 ${x.version}" else "去下载页") }
+            FilledTonalButton(onClick = { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(x.apk ?: x.page)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }) { Text(if (x.apk != null) "下载 ${x.version}" else "打开下载页") }
         }
         TextButton(enabled = !busy, onClick = { check() }) { Text("检查更新") }
-        Note("检查更新只会访问 GitHub 上这个项目的发布页，不带任何你的信息。打开设置时每天最多自动查一次。")
+        Note("只访问 GitHub 上这个项目的发布页，不带你的信息。每天最多自动查一次。")
     }
     Group("隐私") {
-        Note("打字、联想、纠错、学习、语音识别都在手机本地完成，学到的东西只存在本机。只有你自己打开并填了 Key 的 AI 功能（改写、翻译、聊天、云联想、AI 候选、AI 写一言）会把相关文字发给你选的服务；密码框、地址栏和临时模式里什么都不发。")
+        Note("打字、联想、纠错和学习都在手机本地完成，学到的东西只存在本机。只有你填了 Key 并打开的 AI 功能会把相关文字发给你选的服务；密码框、地址栏和临时模式里什么都不发。")
     }
     Group("开源许可") {
         Note("中文引擎 librime、librime-lua（BSD-3-Clause）与 librime-octagram（GPL-3.0）；雾凇拼音 rime-ice（GPL-3.0）；OpenCC（Apache-2.0）；pinyin-data（MIT）；chinese-poetry（MIT）；FrequencyWords（CC-BY-SA-4.0）与 Tatoeba（CC-BY 2.0 FR）；SenseVoice、Silero VAD、ONNX Runtime；Unicode Emoji；ML Kit 翻译。")
@@ -119,7 +119,7 @@ internal fun BackupPage() {
         }.start()
     }
     Group("备份") {
-        Note("存成一个 .zip 文件：所有设置、最近用过的符号和表情、点按落点、雾凇学到的词和顺序、自定义词库、导入的词库、俄语学到的词、打字数据和剪贴板收藏。不含 API Key（换手机后要重新填）、剪贴板历史和下载的模型。")
+        Note("设置、学到的词、自定义和导入的词库、打字数据、剪贴板收藏，存成一个文件。不含 API Key、剪贴板历史和下载的模型。")
         FilledTonalButton(enabled = !busy, onClick = { save.launch("KK输入法备份-$stamp.zip") }) { Text("备份到文件…") }
     }
     val saveSettings = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -127,13 +127,13 @@ internal fun BackupPage() {
         val r = runCatching { ctx.contentResolver.openOutputStream(uri)?.use { com.kk.shurufa.Backup.exportSettings(ctx, it) } ?: error("写不进这个位置") }
         status = r.fold({ n -> "已导出 $n 项设置" }, { "导出失败：${it.said("文件写不进去")}" })
     }
-    Group("导出设置") {
-        Note("只导出设置本身，存成一个 .json 文件：不含学到的词、剪贴板、打字数据，也不含任何 AI 服务的 Key、地址和模型。可以拿来做别的手机上的初始设置。")
-        FilledTonalButton(enabled = !busy, onClick = { saveSettings.launch("KK输入法设置-$stamp.json") }) { Text("导出设置…") }
-    }
     Group("恢复") {
-        Note("从备份文件恢复。设置会被备份里的覆盖；学到的词、自定义词和收藏是合并进来的，这台手机上已经学到的不会丢。恢复后输入法会重新启动并重新部署词库（约一分钟）。")
+        Note("设置换成备份里的；学到的词、自定义词和收藏合并进来，这台手机上已有的不会丢。之后输入法会重启，约一分钟整理词库。")
         FilledTonalButton(enabled = !busy, onClick = { open.launch(arrayOf("application/zip", "application/octet-stream")) }) { Text("从文件恢复…") }
+    }
+    Group("只导出设置") {
+        Note("给别的手机当初始设置用。不含学到的词、剪贴板、打字数据和任何 Key。")
+        FilledTonalButton(enabled = !busy, onClick = { saveSettings.launch("KK输入法设置-$stamp.json") }) { Text("导出设置…") }
     }
     if (status.isNotEmpty()) Note(status)
     restored?.let { s ->
@@ -158,7 +158,7 @@ internal fun FilesPage() {
     val ctx = LocalContext.current
     var path by remember { mutableStateOf<String?>(null) }
     Group {
-        Note("所有键盘布局都是 YAML 文件。导出后可以用文本编辑器改键位、滑动字符、长按选项、符号分类和数学键盘；改完点“重新加载”。删掉某个文件就恢复默认。只想改几个键的话，用“键位编辑”更方便。")
+        Note("键盘布局是 YAML 文件，导出后可以用文本编辑器改，改完点「重新加载」。删掉哪个文件，哪个就恢复默认。只想改几个键，用「键位编辑」更方便。")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 6.dp)) {
             FilledTonalButton(onClick = { path = LayoutRepo(ctx).exportDefaults().absolutePath }) { Text("导出布局文件") }
             FilledTonalButton(onClick = { Prefs(ctx).put(Prefs.LAYOUT_RELOAD, System.currentTimeMillis().toString()) }) { Text("重新加载") }

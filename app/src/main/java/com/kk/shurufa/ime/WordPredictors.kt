@@ -6,6 +6,9 @@ import android.content.Context
 internal class WordPredictors(private val context: Context) {
     private val byLang = HashMap<String, WordPredictor>()
 
+    /** The table of [lang] if it is there already: for a tap, which cannot wait for one to load. */
+    fun peek(lang: String): WordPredictor? = byLang[lang]
+
     /** The table of [lang] (in [WordPredictor.LANGS]), loaded. */
     fun get(lang: String): WordPredictor = byLang.getOrPut(lang) { WordPredictor(context, lang) }.also { it.load() }
 

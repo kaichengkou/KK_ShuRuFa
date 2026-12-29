@@ -16,13 +16,25 @@ internal class RescueIndex(bytes: ByteBuffer) {
     private val beforePair = IntArray(1024)
     private val between = IntArray(1024)
 
+    /** Which letter comes after which in the spellings here, for reading taps between two keys. */
+    val letters: LetterModel
+
     init {
         require(data.getInt(0) == 0x32524b4b && pool in RECORDS..data.limit())
         // Only expand distinct triples into the masks. The 32 KiB scratch table is
         // discarded after preload, and long common suffixes just repeat cheap stores.
         val seen = BooleanArray(1 shl 15)
+        val counter = LetterModel.Counter(LetterModel.Alphabet.LATIN)
         for (at in RECORDS until pool step STRIDE) {
             var code = data.getLong(at)
+            val weight = LetterModel.damped(data.getInt(pool + data.getInt(at + 8)).toFloat())
+            var shift = 50
+            while (shift >= 0) {
+                val letter = (code ushr shift).toInt() and 31
+                if (letter in 1..26) counter.letter(letter, weight)
+                shift -= 5
+            }
+            counter.end(weight)
             // Pad the last two positions with zero. Leading zeros are implicit.
             seen[(code.toInt() and 31) shl 10] = true
             seen[(code.toInt() and 1023) shl 5] = true
@@ -43,6 +55,8 @@ internal class RescueIndex(bytes: ByteBuffer) {
             if (x != 0) beforePair[yz] = beforePair[yz] or (1 shl x)
             if (y != 0) between[xz] = between[xz] or (1 shl y)
         }
+        // pinyin runs on without spaces, and any initial may stand for a whole syllable (简拼)
+        letters = counter.build(runsOn = true, loose = 0.12f)
     }
 
     private fun possible(hi: Long, lo: Long, shift: Int): Int {

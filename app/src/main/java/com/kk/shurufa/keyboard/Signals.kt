@@ -37,3 +37,9 @@ enum class Feel {
     /** The caret pad was touched. */
     TOUCH,
 }
+
+/** What 回车 does in the field typed into: [icon] is what its key shows, [said] what menus and a screen reader call it. */
+enum class EnterAction(val said: String, val icon: String) {
+    NEWLINE("回车", "enter"), SEND("发送", "send"), SEARCH("搜索", "search"), GO("前往", "go"),
+    NEXT("下一项", "next_field"), PREVIOUS("上一项", "previous_field"), DONE("完成", "check"),
+}

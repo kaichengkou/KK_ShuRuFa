@@ -24,11 +24,13 @@ import java.time.Duration
 class SettingsRenderTest {
     private val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
 
-    private fun render(page: String, theme: String, name: String = page) {
+    private fun render(page: String, theme: String, name: String = page, find: String? = null, search: String? = null) {
         Prefs(ctx).put(Prefs.THEME, theme)
-        val intent = Intent(ctx, SettingsActivity::class.java).putExtra("page", page)
+        val intent = Intent(ctx, SettingsActivity::class.java).putExtra("page", page).putExtra("find", find).putExtra("search", search)
         val activity = Robolectric.buildActivity(SettingsActivity::class.java, intent).setup().get()
-        repeat(5) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200)) }
+        // the page waits a moment before it scrolls, and a coroutine's wait is by the wall clock
+        if (find == null) repeat(5) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200)) }
+        else repeat(70) { Thread.sleep(9); shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16)) }
         val v: View = activity.window.decorView
         val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
         v.draw(Canvas(b))
@@ -101,6 +103,26 @@ class SettingsRenderTest {
             render("home", theme, "paper_home")
             render("look", theme, "paper_look")
         }
+    }
+
+    /** Every page from top to bottom, in one tall picture each. */
+    @Config(qualifiers = "w400dp-h2900dp-xhdpi")
+    @Test fun wholePages() {
+        for (page in listOf("home", "look", "motion", "haptics", "gestures", "keys", "languages", "chinese", "dict", "packs")) render(page, "light", "whole_$page")
+    }
+
+    @Config(qualifiers = "w400dp-h2900dp-xhdpi")
+    @Test fun wholePagesToo() {
+        for (page in listOf("symbols", "clipboard", "toolbar", "voice", "ai", "online", "backup", "files", "stats", "about")) render(page, "light", "whole_$page")
+    }
+
+    /** 搜索设置: what it lists, and the setting found, in view and lit on its page although it waits for another. */
+    @Test fun searching() {
+        render("home", "light", "search", search = "空格")
+        render("home", "dark", "search_none", search = "火星语")
+        Prefs(ctx).put(Prefs.ZH_SENTENCE, false)
+        render("chinese", "light", "found", find = "允许整句成为首选")
+        Prefs(ctx).sp.edit().remove(Prefs.ZH_SENTENCE).apply()
     }
 
     @Test fun pages() {

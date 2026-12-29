@@ -262,8 +262,7 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private fun drawCard(c: Canvas, i: Int, r: RectF, a: Float) {
         val card = cards[i]
         val rad = Ui.radiusLarge(dp(prefs.keyRadiusDp), dp(1f))
-        bg.color = Colors.fade(if (i == pressed) theme.surfacePressed else theme.surface, a)
-        c.drawRoundRect(r, rad, rad, bg)
+        drawSheet(c, r, rad, if (i == pressed) theme.surfacePressed else theme.surface, a)
         if (card.isImage) { drawImage(c, card, r, rad, a); return }
         val inner = dp(10f)
         var top = r.top + inner

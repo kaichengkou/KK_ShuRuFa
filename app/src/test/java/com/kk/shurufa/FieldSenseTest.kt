@@ -13,6 +13,7 @@ import com.kk.shurufa.ime.ClipboardFeature
 import com.kk.shurufa.ime.Fields
 import com.kk.shurufa.ime.Guarded
 import com.kk.shurufa.ime.KkImeService
+import com.kk.shurufa.keyboard.EnterAction
 import com.kk.shurufa.keyboard.Fn
 import com.kk.shurufa.keyboard.Key
 import com.kk.shurufa.keyboard.LongPress
@@ -144,6 +145,43 @@ class FieldSenseTest {
         assertTrue(kept.toString(), "明天见" in kept)
         assertFalse(kept.toString(), "hunter2-secret" in kept)
         assertEquals(ClipDescription.MIMETYPE_TEXT_PLAIN, manager.primaryClip!!.description.getMimeType(0))
+    }
+
+    /** 回车 says and does what the field asks for. In a chat box where it starts a new line, holding it offers the app's 发送, and that one really sends. */
+    @Test fun enterDoesWhatItSays() {
+        val enter = Key(fn = Fn.ENTER)
+        val sent = mutableListOf<Int>()
+        val app = object : AppField(android.view.View(ctx), ime) {
+            override fun performEditorAction(editorAction: Int): Boolean { sent += editorAction; return true }
+        }
+        android.inputmethodservice.InputMethodService::class.java.getDeclaredField("mStartedInputConnection").apply { isAccessible = true }.set(ime, app)
+        fun hold() = ime.longOptions(enter).map { it.label }
+
+        open(info(InputType.TYPE_CLASS_TEXT, EditorInfo.IME_ACTION_SEARCH))
+        assertEquals(EnterAction.SEARCH, ime.enterAction())
+        assertEquals(listOf("换行", "搜索"), hold())
+        ime.onFunction(enter); idle()
+        assertEquals(listOf(EditorInfo.IME_ACTION_SEARCH), sent)
+
+        open(info(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE, EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_ENTER_ACTION))
+        assertEquals("a tap is a new line here, and the key says so", EnterAction.NEWLINE, ime.enterAction())
+        assertEquals(listOf("换行", "发送"), hold())
+        ime.onFunction(enter); idle()
+        assertEquals("nothing was sent by the tap", 1, sent.size)
+        assertEquals("\n", app.text.toString())
+        ime.onOption(enter, ime.longOptions(enter).last()); idle()
+        assertEquals(EditorInfo.IME_ACTION_SEND, sent.last())
+        assertEquals("and no line was added", "\n", app.text.toString())
+
+        // the app's own word, and its own number for it
+        open(info(InputType.TYPE_CLASS_TEXT, EditorInfo.IME_ACTION_DONE).apply { actionLabel = "登录"; actionId = 7 })
+        assertEquals("登录", ime.keyWord(enter))
+        ime.onFunction(enter); idle()
+        assertEquals(7, sent.last())
+
+        // nothing but a new line to offer: holding opens nothing
+        open(info(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE, EditorInfo.IME_ACTION_NONE))
+        assertTrue(hold().isEmpty())
     }
 
     @Test fun aLongPressWaitsForHandsThatNeedTheTime() {

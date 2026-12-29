@@ -30,7 +30,7 @@ import com.kk.shurufa.keyboard.Shift
  * pressed to feel the press; nothing is typed anywhere.
  */
 @Composable
-internal fun KeyboardPreview(prefs: Prefs) {
+internal fun KeyboardPreview(prefs: Prefs, keys: Boolean = true) {
     val ctx = LocalContext.current
     val holder = remember { arrayOfNulls<Pair<CandidateBar, KeyboardView>>(1) }
     fun refresh() {
@@ -42,7 +42,7 @@ internal fun KeyboardPreview(prefs: Prefs) {
         kb.requestLayout(); bar.requestLayout()
     }
     DisposableEffect(Unit) {
-        val l = SharedPreferences.OnSharedPreferenceChangeListener { _, k -> if (k == null || Prefs.rebuildsKeyboard(k)) refresh() }
+        val l = SharedPreferences.OnSharedPreferenceChangeListener { _, k -> if (k == null || k == Prefs.TOOLBAR_ITEMS || Prefs.rebuildsKeyboard(k)) refresh() }
         prefs.sp.registerOnSharedPreferenceChangeListener(l)
         onDispose { prefs.sp.unregisterOnSharedPreferenceChangeListener(l) }
     }
@@ -55,7 +55,7 @@ internal fun KeyboardPreview(prefs: Prefs) {
             LinearLayout(c).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(bar, LinearLayout.LayoutParams(-1, -2))
-                addView(kb, LinearLayout.LayoutParams(-1, -2))
+                if (keys) addView(kb, LinearLayout.LayoutParams(-1, -2))
             }.also { refresh() }
         },
     )

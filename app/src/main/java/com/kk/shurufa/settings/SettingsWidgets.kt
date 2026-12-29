@@ -23,8 +23,20 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.UnfoldMore
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
@@ -126,14 +138,25 @@ internal fun SubPage(title: String, onBack: () -> Unit, page: String = "", prefs
 @Composable
 internal fun Group(title: String? = null, content: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
-        if (title != null) Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+        // a heading only says what follows: the accent is kept for what can be set, and for what needs attention
+        if (title != null) Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 16.dp, bottom = 8.dp).found(title))
         Column(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceContainer).padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) { content() }
     }
 }
+
+/** A word about the whole page, standing outside its cards: it lines up with what is inside them. */
+@Composable
+internal fun PageNote(text: String) = Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
+
+/** A quiet button in a card (清除学到的词): its words start where the rows' do. */
+@Composable
+internal fun RowButton(text: String, enabled: Boolean = true, onClick: () -> Unit) =
+    TextButton(enabled = enabled, onClick = onClick, modifier = Modifier.offset(x = (-12).dp)) { Text(text) }
 
 @Composable
 internal fun Note(text: String) = Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 4.dp))
@@ -142,15 +165,95 @@ internal fun Note(text: String) = Text(text, style = MaterialTheme.typography.bo
 internal fun Toggle(prefs: Prefs, key: String, title: String, sub: String?, def: Boolean) {
     LocalPageKeys.current?.add(key)
     var v by remember { mutableStateOf(prefs.sp.getBoolean(key, def)) }
-    Row(Modifier.fillMaxWidth().clickable { v = !v; prefs.put(key, v) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title)
-                ResetMark(v != def) { v = def; prefs.sp.edit().remove(key).apply() }
-            }
+    SwitchRow(title, sub, v, { v = it; prefs.put(key, it) }) {
+        ResetMark(v != def) { v = def; prefs.sp.edit().remove(key).apply() }
+    }
+}
+
+/** A switch and its name: one thing to tap, the whole row, and one thing to a screen reader. */
+@Composable
+internal fun SwitchRow(title: String, sub: String?, checked: Boolean, onChange: (Boolean) -> Unit, mark: @Composable () -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().found(title).tapRow().toggleable(checked, role = Role.Switch, onValueChange = onChange).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) { Text(title); mark() }
             if (sub != null) Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(checked = v, onCheckedChange = { v = it; prefs.put(key, it) })
+        Switch(checked = checked, onCheckedChange = null)
+    }
+}
+
+/** The shape a tapped row lights up in. */
+internal fun Modifier.tapRow() = clip(RoundedCornerShape(10.dp))
+
+/** A row that does one thing, wherever it is tapped: a name, what it stands at now, and what follows. */
+@Composable
+internal fun LinkRow(title: String, value: String = "", sub: String? = null, icon: androidx.compose.ui.graphics.vector.ImageVector? = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                     enabled: Boolean = true, onClick: () -> Unit) {
+    val c = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().found(title).tapRow().clickable(enabled = enabled) { onClick() }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, color = if (enabled) c.onSurface else c.onSurface.copy(alpha = 0.4f))
+            if (sub != null) Text(sub, style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
+        }
+        if (value.isNotEmpty()) Text(value, style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant, maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 190.dp))
+        if (icon != null) Icon(icon, null, tint = if (enabled) c.outline else c.outline.copy(alpha = 0.4f), modifier = Modifier.padding(start = 4.dp).size(20.dp))
+    }
+}
+
+/**
+ * The setting [key] as it stands and as it changes. A page asks this to show what depends on a
+ * switch only while the switch is on.
+ */
+@Composable
+internal fun <T> watch(prefs: Prefs, key: String, read: (android.content.SharedPreferences) -> T): T {
+    var v by remember(key) { mutableStateOf(read(prefs.sp)) }
+    androidx.compose.runtime.DisposableEffect(key) {
+        val l = android.content.SharedPreferences.OnSharedPreferenceChangeListener { sp, k -> if (k == null || k == key) v = read(sp) }
+        prefs.sp.registerOnSharedPreferenceChangeListener(l)
+        onDispose { prefs.sp.unregisterOnSharedPreferenceChangeListener(l) }
+    }
+    return v
+}
+
+/**
+ * Settings that mean nothing until another is on: they open under it, and fold away with it.
+ * [names]: their titles. When one of them is what was searched for, it is shown all the same,
+ * under the switch it waits for.
+ */
+@Composable
+internal fun Reveal(visible: Boolean, vararg names: String, content: @Composable () -> Unit) {
+    androidx.compose.animation.AnimatedVisibility(visible || LocalFound.current in names, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { content() }
+    }
+}
+
+// ---- arriving from the search -----------------------------------------------------------
+
+/** The setting a page was opened for (its title), when it was found by searching. */
+internal val LocalFound = androidx.compose.runtime.staticCompositionLocalOf<String?> { null }
+
+/** The setting that was looked for comes into view and glows a moment. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+internal fun Modifier.found(title: String): Modifier {
+    if (LocalFound.current != title) return this
+    val place = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+    val glow = remember { androidx.compose.animation.core.Animatable(1f) }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        // the page is still sliding in; then it comes to rest with room around it, not at the very edge
+        kotlinx.coroutines.delay(260)
+        place.bringIntoView(with(density) { androidx.compose.ui.geometry.Rect(0f, -96.dp.toPx(), 1f, 340.dp.toPx()) })
+        kotlinx.coroutines.delay(700)
+        glow.animateTo(0f, androidx.compose.animation.core.tween(900))
+    }
+    val tint = MaterialTheme.colorScheme.primaryContainer
+    return this.bringIntoViewRequester(place).drawBehind {
+        // a little wider than the row, so that its words do not touch the edge of the light
+        val out = 8.dp.toPx()
+        drawRoundRect(tint.copy(alpha = glow.value), androidx.compose.ui.geometry.Offset(-out, 0f), androidx.compose.ui.geometry.Size(size.width + 2 * out, size.height),
+            androidx.compose.ui.geometry.CornerRadius(12.dp.toPx()))
     }
 }
 
@@ -189,7 +292,7 @@ internal fun IntSlider(prefs: Prefs, key: String, title: String, def: Int, range
     LocalPageKeys.current?.add(key)
     var v by remember { mutableIntStateOf(prefs.sp.getInt(key, def)) }
     val step = intStep(range.last - range.first)
-    Column(Modifier.padding(vertical = 4.dp)) {
+    Column(Modifier.found(title).padding(vertical = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title)
             ResetMark(v != def) { v = def; prefs.sp.edit().remove(key).apply(); onDone?.invoke() }
@@ -213,7 +316,7 @@ internal fun FloatSlider(prefs: Prefs, key: String, title: String, def: Float, r
     LocalPageKeys.current?.add(key)
     var v by remember { mutableStateOf(prefs.sp.getFloat(key, def)) }
     val step = floatStep(range.endInclusive - range.start)
-    Column(Modifier.padding(vertical = 4.dp)) {
+    Column(Modifier.found(title).padding(vertical = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title)
             ResetMark(v != def) { v = def; prefs.sp.edit().remove(key).apply() }
@@ -278,14 +381,12 @@ internal fun ResetMark(changed: Boolean, onReset: () -> Unit) {
         modifier = Modifier.padding(start = 4.dp).clip(CircleShape).clickable { onReset() }.padding(6.dp).size(16.dp))
 }
 
-@Composable
-private fun cleanSlider() = androidx.compose.material3.SliderDefaults.colors(activeTickColor = Color.Transparent, inactiveTickColor = Color.Transparent)
 
 @Composable
 internal fun Choice(prefs: Prefs, key: String, title: String, options: List<Pair<String, String>>, def: String = options.first().first) {
     LocalPageKeys.current?.add(key)
     var v by remember { mutableStateOf(prefs.sp.getString(key, def) ?: def) }
-    Column(Modifier.padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.found(title).padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title)
             ResetMark(v != def) { v = def; prefs.sp.edit().remove(key).apply() }
@@ -336,12 +437,7 @@ internal fun PickerDialog(title: String, items: List<Pair<String, String>>, sele
 
 /** A setting row whose value opens a [PickerDialog]. */
 @Composable
-internal fun PickRow(title: String, value: String, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable { onClick() }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f))
-        Text("$value ▾", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
-    }
-}
+internal fun PickRow(title: String, value: String, onClick: () -> Unit) = LinkRow(title, value, icon = Icons.Outlined.UnfoldMore, onClick = onClick)
 
 /** The app's own icon as on the home screen (misty blue, the shark over it), at [size]. */
 @Composable

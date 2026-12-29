@@ -107,6 +107,27 @@ class ImeServiceTest {
         ime.onDestroy()
     }
 
+    /** 表情, its side keys: 查找 opens the letters over a query, 最近 shows what was sent and wears the tint while it does; 删除 and 回车 stand where the letters have them. */
+    @Test fun emojiSideKeys() {
+        val (ime, view) = start("light")
+        shot(view, "emoji_side_letters")
+        ime.onTool(Tool.EMOJI); idle(); shot(view, "emoji_side")
+        val feature = KkImeService::class.java.declaredFields.first { it.type == com.kk.shurufa.ime.EmojiFeature::class.java }.apply { isAccessible = true }.get(ime)
+        val side = com.kk.shurufa.ime.EmojiFeature::class.java.getDeclaredField("side").apply { isAccessible = true }.get(feature) as com.kk.shurufa.keyboard.KeyboardView
+        val letters = KkImeService::class.java.getDeclaredField("keyboard").apply { isAccessible = true }.get(ime) as com.kk.shurufa.keyboard.KeyboardView
+        assertEquals(listOf(Fn.FIND, Fn.RECENT, Fn.BACKSPACE, Fn.ENTER), side.placed.map { it.first.fn })
+        for (fn in listOf(Fn.BACKSPACE, Fn.ENTER)) {
+            val a = side.keyRect { it.fn == fn }!!; val b = letters.keyRect { it.fn == fn }!!
+            assertEquals("$fn is as high", b.top, a.top, 1.5f); assertEquals("$fn is as tall", b.bottom, a.bottom, 1.5f)
+        }
+        ime.onFunction(Key(fn = Fn.RECENT)); idle()
+        assertEquals(Fn.RECENT, side.openFn); assertEquals(Panel.EMOJI, ime.panel)
+        assertEquals("最近用过，已选中", side.accessibilityNodeProvider!!.createAccessibilityNodeInfo(1)!!.contentDescription.toString())
+        ime.onFunction(Key(fn = Fn.FIND)); idle()
+        assertEquals(Sink.EMOJI, ime.sink); assertEquals(Panel.LETTERS, ime.panel)
+        ime.onDestroy()
+    }
+
     /** The two styles at night (and 纸墨 by day), as tuned: for build/screens/theme_*.png. */
     @Test fun themes() {
         val prefs = Prefs(ctx)

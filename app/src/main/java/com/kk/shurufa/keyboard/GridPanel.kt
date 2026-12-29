@@ -26,10 +26,11 @@ import kotlin.math.max
 
 /**
  * A vertically scrolling grid of text cells, in one of several styles:
- *  - SOLID / SOFT: key-like cells in fixed columns (symbols use SOFT);
+ *  - SOLID / SOFT: key-like cells in fixed columns: the face of a letter for what is typed (symbols),
+ *    the soft fill for marks beside other keys (the number pad's operators);
  *  - RAIL: the category list beside symbols and emoji, with a highlight that glides between them;
  *  - FLAT: the expanded candidate grid; cells span 1..[columns] units by text length, rows ruled by
- *    one unbroken hairline, words in a row parted by short ones;
+ *    one unbroken hairline, words in a row parted by the space around them;
  *  - CARD: two-line clipboard cards with a small tag;
  *  - PLAIN: emoji, with a corner mark on those that come in more forms.
  * Past either end the grid stretches a little and springs back.
@@ -116,13 +117,18 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
             menuFor = -1
             overlay?.dismissMenu(this)
         }
+        val filled = items.isNotEmpty()
         itemKeys = keys
         items = list
         layouts.clear()
         if (resetScroll) { scrollPos = 0f; scroller.forceFinished(true) }
         layoutCells()
         scrollPos = scrollPos.coerceIn(0f, maxScroll)
-        if (Motion.on(prefs) && resetScroll) { appear.set(0f); appear.animateTo(1f, dur(Motion.SWAP + 30), Motion.ENTER) }
+        // the first things on it rise in; another page of symbols takes over from the one before;
+        // candidates follow the typing and are simply there, or the grid would blink at every letter
+        if (Motion.on(prefs) && resetScroll && !(filled && cellStyle == CellStyle.FLAT)) {
+            appear.set(if (filled) 0.45f else 0f); appear.animateTo(1f, dur(Motion.SWAP + 30), Motion.ENTER)
+        }
         invalidate()
         readerChanged()
     }
@@ -255,7 +261,7 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         var again = false
         if (scroller.computeScrollOffset()) { scrollPos = scroller.currY.toFloat(); again = true }
         val a = appear.value
-        if (appear.running) again = true
+        val brief = appear.running
         c.save()
         c.translate(0f, -scrollPos + (1 - a) * dp(10f))
         if (cellStyle == CellStyle.RAIL) again = drawRailHighlight(c, a) || again
@@ -286,7 +292,7 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
             tp.textSize = sp(Ui.BODY); tp.color = t.hint; tp.alpha = (255 * a).toInt()
             drawText(c, emptyText, width / 2f, (headerH() + height) / 2f, tp)
         }
-        if (again) postInvalidateOnAnimation()
+        if (again) postInvalidateOnAnimation() else if (brief) postShortFrame()
     }
 
     private fun label(c: Canvas, s: String, r: RectF, size: Float, color: Int, alpha: Float, bold: Boolean = false, dx: Float = 0f) {
@@ -301,12 +307,22 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         tp.typeface = Ui.regular
     }
 
+
+
     private fun drawKeyCell(c: Canvas, i: Int, s: String, r: RectF, a: Float) {
-        val solid = cellStyle == CellStyle.SOLID
         val rad = dp(prefs.keyRadiusDp)
-        bg.color = if (solid) (if (i == pressed) theme.surfacePressed else theme.surface) else (if (i == pressed) theme.softPressed else theme.soft)
-        bg.color = Colors.fade(bg.color, a)
-        c.drawRoundRect(r, rad, rad, bg)
+        val down = i == pressed
+        if (cellStyle == CellStyle.SOLID && !down) {
+            val paper = prefs.style == "paper"
+            if (prefs.keyBorders) face.shadow(c, r, rad, theme, paper, a)
+            face.fill(c, r, rad, theme, paper, alpha = a)
+        } else {
+            bg.color = Colors.fade(when {
+                cellStyle == CellStyle.SOFT -> if (down) theme.softPressed else theme.soft
+                else -> Colors.blend(theme.surfacePressed, theme.accent, if (theme.dark) 0.10f else 0.06f)
+            }, a)
+            c.drawRoundRect(r, rad, rad, bg)
+        }
         if (i in marks) {
             bg.color = theme.accent
             c.drawCircle(r.right - dp(6f), r.top + dp(6f), dp(2.2f), bg)
@@ -367,24 +383,22 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     private fun drawFlatCell(c: Canvas, i: Int, s: String, r: RectF, a: Float) {
-        if (i == pressed) {
+        // the word the space key commits wears the same tint here as in the row above
+        val first = highlightFirst && i == 0
+        if (i == pressed || first) {
             val rad = dp(prefs.keyRadiusDp)
-            bg.color = theme.soft
+            bg.color = Colors.fade(if (!first) theme.soft else if (i == pressed) Colors.blend(theme.accentSoft, theme.accent, 0.22f) else theme.accentSoft, a)
             c.drawRoundRect(r.left + dp(3f), r.top + dp(3f), r.right - dp(3f), r.bottom - dp(3f), rad, rad, bg)
         }
-        // words in a row are parted by a short hairline, not boxed: between two words, so none
-        // after the last of a row (or of the list) stands parting a word from nothing
-        bg.color = Colors.fade(theme.divider, a)
-        val next = cells.getOrNull(i + 1)
-        if (next != null && i + 1 < items.size && next.top == r.top) c.drawRect(r.right - dp(0.7f), r.top + dp(16f), r.right, r.bottom - dp(16f), bg)
+        // every word of a row stands on one line, noted or not; the note goes into the space over it
         val note = notes.getOrNull(i).orEmpty()
-        val color = if (highlightFirst && i == 0) theme.accent else theme.ink
         if (note.isNotEmpty()) {
-            tp.textSize = sp(Ui.CAPTION); tp.color = if (note.contains('→') || note.contains('⇄')) theme.accent else theme.hint
+            tp.textSize = sp(Ui.CAPTION); tp.color = if (first || note.contains('→') || note.contains('⇄')) theme.accent else theme.hint
             tp.alpha = (255 * a).toInt()
-            c.drawText(note, r.centerX(), r.top + dp(12f), tp)
-            label(c, s, tmp.apply { set(r.left, r.top + dp(6f), r.right, r.bottom) }, sp(textSp), color, a)
-        } else label(c, s, r, sp(textSp), color, a)
+            c.drawText(note, r.centerX(), r.top + dp(13f), tp)
+        }
+        tmp.set(r.left, r.top + dp(3f), r.right, r.bottom + dp(1f))
+        label(c, s, tmp, sp(textSp), if (first) theme.accent else theme.ink, a)
     }
 
     private fun drawPlainCell(c: Canvas, i: Int, s: String, r: RectF, a: Float) {
@@ -404,9 +418,7 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     private fun drawCard(c: Canvas, i: Int, s: String, r: RectF, a: Float) {
-        bg.color = Colors.fade(if (i == pressed) theme.surfacePressed else theme.surface, a)
-        val rad = Ui.radiusLarge(dp(prefs.keyRadiusDp), dp(1f))
-        c.drawRoundRect(r, rad, rad, bg)
+        drawSheet(c, r, Ui.radiusLarge(dp(prefs.keyRadiusDp), dp(1f)), if (i == pressed) theme.surfacePressed else theme.surface, a)
         val tag = tags.getOrNull(i).orEmpty()
         var top = r.top + dp(10f)
         val tagged = tag.isNotEmpty() || i in marks

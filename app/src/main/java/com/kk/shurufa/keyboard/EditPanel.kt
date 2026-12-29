@@ -12,7 +12,8 @@ import com.kk.shurufa.Prefs
 
 /**
  * 文字编辑: a round direction pad with 选择 in its middle, 行首 · 全选 · 行尾 under it, and
- * 删除 / 复制 / 剪切 / 粘贴 down the right side. The pad's four sectors and the side keys use the
+ * 删除 / 复制 / 剪切 / 粘贴 down the right side; on the left one switch, whether a copy keeps its
+ * formatting. The pad's four sectors and the side keys use the
  * keyboard's own soft and solid fills. Arrows and 删除 repeat while held (sliding to another
  * sector keeps going in the new direction). 复制 and 剪切 are dimmed while nothing is selected.
  */
@@ -22,7 +23,9 @@ class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     var onAction: ((Fn) -> Unit)? = null
     var onFormat: ((Boolean) -> Unit)? = null
     var plain = prefs.clipPlain
-        set(v) { if (field != v) { field = v; readerChanged(); invalidate() } }
+        set(v) { if (field != v) { field = v; formatPos.animateTo(if (v) 1f else 0f, dur(200)); readerChanged(); invalidate() } }
+    private val formatPos = Tween(if (plain) 1f else 0f)
+    private val formatBox = RectF()
     private val formatRows = arrayOf(RectF(), RectF())
     private var formatDown = -1
     var onFeedback: ((Feel) -> Unit)? = null
@@ -106,9 +109,10 @@ class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         dcx = side + (leftW + rail + g) / 2
         dcy = (top + areaBottom) / 2
         dr = minOf(leftW - rail - 2 * g, areaBottom - top) / 2
-        val h = minOf(dp(46f), (areaBottom - top - g) / 2)
-        formatRows[0].set(side, dcy - h - g / 2, side + rail, dcy - g / 2)
-        formatRows[1].set(side, dcy + g / 2, side + rail, dcy + h + g / 2)
+        val h = minOf(dp(46f), (areaBottom - top) / 2)
+        formatRows[0].set(side, dcy - h, side + rail, dcy)
+        formatRows[1].set(side, dcy, side + rail, dcy + h)
+        formatBox.set(side, dcy - h, side + rail, dcy + h)
     }
 
     private fun enabled(b: Btn) = when (b.fn) { Fn.COPY, Fn.CUT -> hasSelection; else -> true }
@@ -142,21 +146,24 @@ class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     override fun onDraw(c: Canvas) {
         c.drawColor(theme.background)
-        var again = selAnim.running
+        var again = selAnim.running || formatPos.running
         val rad = dp(prefs.keyRadiusDp)
         val s = selAnim.value
         again = drawDial(c, s) || again
+        // one of two, never both: a single switch whose tint slides from one to the other
+        bg.color = theme.soft
+        c.drawRoundRect(formatBox, rad, rad, bg)
+        val fp = formatPos.value
+        val pad = dp(3f)
+        tmp.set(formatBox.left + pad, formatBox.top + pad, formatBox.right - pad, formatRows[0].bottom - pad)
+        tmp.offset(0f, formatRows[0].height() * fp)
+        bg.color = theme.accentSoft
+        c.drawRoundRect(tmp, (rad - pad).coerceAtLeast(dp(3f)), (rad - pad).coerceAtLeast(dp(3f)), bg)
         for ((index, row) in formatRows.withIndex()) {
-            val selected = plain == (index == 1)
-            bg.color = when {
-                formatDown == index -> theme.softPressed
-                selected -> theme.accentSoft
-                else -> theme.soft
-            }
-            c.drawRoundRect(row, rad, rad, bg)
-            tp.typeface = if (selected) Ui.medium else Ui.regular
-            tp.textSize = minOf(sp(Ui.SMALL), (row.width() - dp(6f)) / 4)
-            tp.color = if (selected) theme.accent else theme.inkSoft
+            val near = if (index == 0) 1f - fp else fp
+            tp.typeface = if (near > 0.5f) Ui.medium else Ui.regular
+            tp.textSize = minOf(sp(Ui.SMALL), (row.width() - dp(12f)) / 4)
+            tp.color = blend(blend(theme.inkSoft, theme.ink, if (formatDown == index) 1f else 0f), theme.accent, near)
             text(c, if (index == 0) "保留格式" else "纯文本", row.centerX(), row.centerY())
         }
         tp.typeface = Ui.regular
@@ -176,8 +183,9 @@ class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
             c.drawRoundRect(r, rad, rad, bg)
             drawLabel(c, b, r, s)
         }
-        if (again) postInvalidateOnAnimation()
+        if (again) postShortFrame()
     }
+
 
     private val sector = android.graphics.Path()
     private val ring = RectF()
@@ -208,19 +216,13 @@ class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
             ip.color = blend(blend(theme.inkSoft, theme.accent, s), theme.accent, pv)
             Icons.draw(c, b.icon, x, y, dp(24f), ip)
         }
-        // hairlines between the sectors
-        bg.color = theme.divider
-        bg.strokeWidth = dp(1f)
-        for (k in 0 until 4) {
-            val ang = Math.toRadians(45.0 + 90 * k)
-            val cos = Math.cos(ang).toFloat(); val sin = Math.sin(ang).toFloat()
-            c.drawLine(dcx + cos * (innerR + dp(5f)), dcy + sin * (innerR + dp(5f)), dcx + cos * (dr - dp(8f)), dcy + sin * (dr - dp(8f)), bg)
-        }
         // center: the selection toggle, solid like a key, accent while selecting
         val pv = center.press.value
         if (center.press.running) again = true
+        val coreR = innerR - dp(3f) - dp(1.5f) * pv
+        if (prefs.keyBorders) face.shadow(c, ring.apply { set(dcx - coreR, dcy - coreR, dcx + coreR, dcy + coreR) }, coreR, theme, prefs.style == "paper", (1f - pv) * (1f - s))
         bg.color = blend(blend(theme.surface, theme.accent, s), if (s > 0.5f) theme.accentPressed else theme.surfacePressed, pv)
-        c.drawCircle(dcx, dcy, innerR - dp(3f) - dp(1.5f) * pv, bg)
+        c.drawCircle(dcx, dcy, coreR, bg)
         tp.color = blend(theme.ink, theme.onAccent, s)
         tp.textSize = sp(Ui.BODY); tp.typeface = Ui.medium
         if (selecting && tp.measureText("选择中") > innerR * 1.65f) tp.textSize *= innerR * 1.65f / tp.measureText("选择中")

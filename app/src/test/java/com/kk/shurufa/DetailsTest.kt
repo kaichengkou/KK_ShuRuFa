@@ -84,6 +84,37 @@ class DetailsTest {
         }
     }
 
+    /** 简约 in every color, day and night: its greys lean toward the color, and what is written on them reads as well as before. */
+    @Test fun everyColorTintsItsOwnGreysAndStaysReadable() {
+        fun ratio(a: Int, b: Int): Float {
+            val x = android.graphics.Color.luminance(a); val y = android.graphics.Color.luminance(b)
+            return (maxOf(x, y) + 0.05f) / (minOf(x, y) + 0.05f)
+        }
+        fun over(top: Int, under: Int) = com.kk.shurufa.keyboard.Colors.blend(under or (0xFF shl 24), top or (0xFF shl 24), (top ushr 24) / 255f)
+        val prefs = Prefs(ctx)
+        prefs.put(Prefs.STYLE, "modern")
+        val grounds = HashSet<Int>()
+        for (scheme in listOf("light", "dark")) for (id in KbTheme.ACCENTS.keys - "system" - "custom") {
+            prefs.put(Prefs.THEME, scheme); prefs.put(Prefs.ACCENT, id)
+            val t = KbTheme.resolve(ctx, prefs)
+            val name = "$scheme $id"
+            assertTrue(name, ratio(t.ink, t.surface) >= 9f)
+            assertTrue("$name hints ${ratio(t.hint, t.surface)}", ratio(t.hint, t.surface) >= 4.5f)
+            assertTrue("$name on the ground ${ratio(t.hint, t.background)}", ratio(t.hint, t.background) >= 4.2f)
+            assertTrue(name, ratio(t.inkSoft, over(t.soft, t.background)) >= 6f)
+            // 藤黄 by day is a bright color under white: large icons only, as it was
+            assertTrue("$name on the accent ${ratio(t.onAccent, t.accent)}", ratio(t.onAccent, t.accent) >= if (id == "gamboge" && scheme == "light") 3.8f else 4.5f)
+            assertTrue("$name first word ${ratio(t.accent, over(t.accentSoft, t.background))}", ratio(t.accent, over(t.accentSoft, t.background)) >= if (id == "gamboge" && scheme == "light") 2.7f else 3.6f)
+            grounds += t.background
+        }
+        assertTrue("each has a ground of its own: ${grounds.size}", grounds.size >= 12)
+        // 墨 is ink: no color to lend
+        prefs.put(Prefs.THEME, "light"); prefs.put(Prefs.ACCENT, "graphite")
+        val g = KbTheme.resolve(ctx, prefs).background
+        assertTrue(Math.abs(((g shr 16) and 255) - (g and 255)) <= 2)
+        prefs.sp.edit().clear().apply()
+    }
+
     @Test fun themeTuning() {
         val prefs = Prefs(ctx)
         prefs.put(Prefs.STYLE, "paper"); prefs.put(Prefs.THEME, "light")

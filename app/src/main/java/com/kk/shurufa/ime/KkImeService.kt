@@ -27,6 +27,7 @@ import com.kk.shurufa.Tool
 import com.kk.shurufa.keyboard.BackspaceSwipe
 import com.kk.shurufa.keyboard.CandidateBar
 import com.kk.shurufa.keyboard.EditPanel
+import com.kk.shurufa.keyboard.EnterAction
 import com.kk.shurufa.keyboard.Feel
 import com.kk.shurufa.keyboard.Fn
 import com.kk.shurufa.keyboard.KbTheme
@@ -36,6 +37,7 @@ import com.kk.shurufa.keyboard.KeyboardListener
 import com.kk.shurufa.keyboard.KeyboardView
 import com.kk.shurufa.keyboard.TranslateStrip
 import com.kk.shurufa.keyboard.LayoutRepo
+import com.kk.shurufa.keyboard.LetterOdds
 import com.kk.shurufa.keyboard.MathPanel
 import com.kk.shurufa.keyboard.Output
 import com.kk.shurufa.keyboard.PopupOverlay
@@ -765,11 +767,43 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     /** In 临时模式 the shark covers its eyes. Password fields hide it entirely. */
     override fun kayShy() = prefs.incognito || editor.secret
 
+    // ---- what the keys say and hear ----
+
+    /** While pinyin is typed (or a query of the keyboard's own) 回车 only puts the letters in: it sends nothing, and does not look as if it would. */
+    override fun enterAction() = if (keysCompose || sink != null) EnterAction.NEWLINE else editor.enterAction()
+
+    override fun keyWord(key: Key): String? = when {
+        // the apostrophe parts syllables while there are syllables to part
+        key.main?.text == "'" -> if (keysCompose && !pinyinEdit && panel == Panel.LETTERS) "分词" else null
+        key.fn == Fn.ENTER -> if (enterAction() == EnterAction.NEWLINE) null else editor.actionLabel()?.takeIf { it.length <= 3 }
+        else -> null
+    }
+
+    /**
+     * 智能落点: the letters typed so far, read against the pinyin or the words of the language in
+     * use. Nothing personal goes into it, and it is off where a key must be exactly the key
+     * touched: passwords, addresses, fields without suggestions.
+     */
+    override fun nextLetters(): LetterOdds? {
+        if (!wordsHere || panel != Panel.LETTERS || pinyinEdit || !prefs.touchAdapt) return null
+        if (isZh) return localMenu.letters?.odds(if (RimeEngine.ready) RimeBridge.input() else "")
+        return wordTables.peek(curLang)?.letters?.odds(if (sink != null) query else editor.known(3))
+    }
+
+    /** Pinyin was being typed when the keys were painted last: those that say something else then (分词, 回车) are painted again when that changes. */
+    private var keysCompose = false
+    private fun syncKeys() {
+        val now = composing
+        if (now == keysCompose) return
+        keysCompose = now
+        keyboard.invalidate()
+    }
+
     override fun onKayPat() {
         SharkLife.pat(SystemClock.uptimeMillis())
         haptics.play(HapticEvent.OPTION)
         // The language label is always usable, even when the shark is hidden.
-        if (kayOnSpace()) keyboard.invalidate()
+        keyboard.sharkChanged()
         bar.invalidate()
     }
 
@@ -1047,6 +1081,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     override fun syncBar() {
         if (!built) return
         floatCloud = emptyList(); floatCand = null
+        syncKeys()
         syncBarOnly()
         floats.show(floatCand?.let { listOf(it) } ?: floatCloud)
         // the opened candidates without a composition: back to the letters
@@ -1731,7 +1766,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
                     // 发送: 小K jumps for the message that went out
                     if (Fields.sends(currentInputEditorInfo)) {
                         SharkLife.sent(SystemClock.uptimeMillis())
-                        keyboard.invalidate()
+                        keyboard.sharkChanged()
                         bar.invalidate()
                     }
                     predictions = emptyList()
@@ -1764,6 +1799,9 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             Fn.REINPUT -> { RimeBridge.clearComposition(); flushRime(); showPanel(Panel.LETTERS) }
             Fn.UNDO -> undo()
             Fn.LOCK -> symbols.toggleLock()
+            // on a layout of one's own 最近 may stand among the letters: the panel opens on it
+            Fn.FIND -> emoji.startSearch()
+            Fn.RECENT -> { if (panel != Panel.EMOJI) showPanel(Panel.EMOJI); emoji.showRecent() }
             Fn.SELECT_ALL -> { editor.selectAll(); leaveTypingPosition() }
             Fn.COPY, Fn.CUT, Fn.PASTE -> clipboardAction(key.fn)
             Fn.NEXT_SLOT -> editor.nextSlot()
@@ -1793,7 +1831,9 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         Fn.SYMBOLS -> listOf(Output("数字", "§num"), Output("符号", "§sym"), Output("学术键盘", "§sci"), Output("文字编辑", "§cursor"), Output("剪贴板", "§clip"))
         Fn.MORE_SYMBOLS -> listOf(Output("全部符号", "§sym"), Output("数学", "§math"))
         Fn.SCI -> listOf(Output("全部符号", "§sym"))
-        Fn.ENTER -> listOf(Output("换行", "§newline"), Output(if (sink == Sink.TRANSLATE) translate.enterLabel() else editor.enterActionName(), "§action"))
+        // what a tap does not do is what holding is for: a new line where 回车 sends, 发送 where it starts one
+        Fn.ENTER -> if (sink == Sink.TRANSLATE) listOf(Output("换行", "§newline"), Output(translate.enterLabel(), "§action"))
+            else editor.fieldAction().let { a -> if (a == EnterAction.NEWLINE) emptyList() else listOf(Output("换行", "§newline"), Output(editor.actionLabel() ?: a.said, "§action")) }
         Fn.SHIFT -> listOf(Output("大写锁定", "§caps"))
         else -> key.long.map { Output(it.label, "§" + it.text) }
     }
@@ -1813,7 +1853,12 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             t == "§cursor" -> showPanel(Panel.CURSOR)
             t == "§clip" -> showPanel(Panel.CLIPBOARD)
             t == "§newline" -> { finishComposing(); if (!typeInQuery("\n")) editor.type("\n", pairable = false) }
-            t == "§action" -> if (sink != null) onFunction(Key(fn = Fn.ENTER)) else editor.performEnter()
+            t == "§action" -> if (sink != null) onFunction(Key(fn = Fn.ENTER)) else {
+                finishComposing()
+                editor.performFieldAction()
+                updateAutoCap()
+                syncBar()
+            }
             t == "§caps" -> { shift = Shift.LOCKED; keyboard.invalidate() }
         }
     }
@@ -1913,7 +1958,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         // 小K feels the keys: quick typing, a run of deletes
         val now = SystemClock.uptimeMillis()
         if (key.fn == Fn.BACKSPACE) SharkLife.delete(now) else SharkLife.key(now)
-        if (key.fn == Fn.BACKSPACE || key.fn == null) keyboard.invalidate()
+        if (key.fn == Fn.BACKSPACE || key.fn == null) keyboard.sharkChanged()
         haptics.play(when (key.fn) {
             null -> HapticEvent.LETTER
             Fn.SPACE -> HapticEvent.SPACE
@@ -2110,10 +2155,10 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         if (!prefs.wordAutocorrect || panel != Panel.LETTERS || sink != null || editor.secret) return null
         if (isZh || !wordsHere || !prefs.wordPredict) return null
         val before = editor.textBefore(64)
-        val (typed, _) = WordPredictor.split(before)
+        val (typed, ctx) = WordPredictor.split(before)
         if (typed.isEmpty() || !WordPredictor.standalone(before, typed)) return null
         val p = words(typed) ?: return null
-        val fix = p.correction(typed, WordPredictor.sentenceStart(before.dropLast(typed.length))) ?: return null
+        val fix = p.correction(typed, WordPredictor.sentenceStart(before.dropLast(typed.length)), ctx) ?: return null
         if (!editor.replaceBefore(typed.length, fix, expected = typed)) return null
         return fix to typed
     }

@@ -23,8 +23,10 @@ import kotlin.math.roundToInt
 internal class ChatTimeline(private val host: KbView) {
     data class Message(val mine: Boolean, val text: String)
 
-    private data class Block(val layout: StaticLayout, val top: Float, val mine: Boolean) {
-        val bottom get() = top + layout.height
+    private class Block(val layout: StaticLayout, val top: Float, val mine: Boolean, val pad: Float) {
+        val bottom get() = top + layout.height + 2 * pad
+        /** As wide as its longest line, not as the room it had. */
+        val textWidth = if (mine) (0 until layout.lineCount).maxOf { layout.getLineWidth(it) } else 0f
     }
 
     private val metrics = host.resources.displayMetrics
@@ -83,14 +85,16 @@ internal class ChatTimeline(private val host: KbView) {
         viewport.set(bounds)
         if (bounds.isEmpty) return
         val theme = host.theme
-        val indent = dp(10f)
+        val padX = dp(10f)
+        val padY = dp(5f)
         val width = (bounds.width() - dp(7f)).toInt().coerceAtLeast(1)
         if (width != layoutWidth) { layoutWidth = width; invalidateLayouts() }
         if (dirty) {
             var y = dp(3f)
             blocks = messages.map { message ->
-                // The question reads like a quotation. Keep the answer at the full column
-                // width so the first screen still contains useful text on a 320 dp device.
+                // The question stands on the right in a bubble of its own size, as in every chat.
+                // Keep the answer at the full column width so the first screen still contains
+                // useful text on a 320 dp device.
                 val layout = layouts.getOrPut(message) {
                     val styled = if (message.mine) message.text else chatDisplayText(chatBody(message.text))
                     val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -98,11 +102,11 @@ internal class ChatTimeline(private val host: KbView) {
                         color = if (message.mine) theme.inkSoft else theme.ink
                         typeface = Ui.regular
                     }
-                    val w = if (message.mine) (width - indent.toInt()).coerceAtLeast(1) else width
+                    val w = if (message.mine) (width * 0.84f - 2 * padX).toInt().coerceAtLeast(1) else width
                     StaticLayout.Builder.obtain(styled, 0, styled.length, paint, w)
                         .setLineSpacing(dp(2f), 1f).setIncludePad(false).build()
                 }
-                Block(layout, y, message.mine).also { y = it.bottom + dp(if (it.mine) 6f else 14f) }
+                Block(layout, y, message.mine, if (message.mine) padY else 0f).also { y = it.bottom + dp(if (it.mine) 8f else 14f) }
             }
             dirty = false
         }
@@ -127,12 +131,14 @@ internal class ChatTimeline(private val host: KbView) {
         c.translate(bounds.left, bounds.top - scroll)
         for (block in blocks) {
             if (block.bottom < scroll || block.top > scroll + bounds.height()) continue
+            val left = if (block.mine) width - block.textWidth - padX else 0f
             if (block.mine) {
-                fill.color = Colors.blend(theme.surface, theme.inkSoft, 0.32f)
-                c.drawRoundRect(0f, block.top + dp(2f), dp(2f), block.bottom - dp(2f), dp(1f), dp(1f), fill)
+                val round = minOf(dp(12f), (block.bottom - block.top) / 2)
+                fill.color = theme.soft
+                c.drawRoundRect(left - padX, block.top, width.toFloat(), block.bottom, round, round, fill)
             }
             c.save()
-            c.translate(if (block.mine) indent else 0f, block.top)
+            c.translate(left, block.top + block.pad)
             block.layout.draw(c)
             c.restore()
         }

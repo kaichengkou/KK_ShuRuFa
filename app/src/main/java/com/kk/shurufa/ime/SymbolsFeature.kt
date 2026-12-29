@@ -49,7 +49,7 @@ class SymbolsFeature(private val host: Host) {
             onFeedback = { host.haptics.play(HapticEvent.FUNCTION) }
         }
         cells = GridPanel(ctx, prefs).apply {
-            theme = host.kbTheme; cellStyle = GridPanel.CellStyle.SOFT; rowHeightDp = 42f
+            theme = host.kbTheme; cellStyle = GridPanel.CellStyle.SOLID; rowHeightDp = 42f
             emptyText = "用过的符号会出现在这里"
             onItem = { i -> shown.getOrNull(i)?.let { type(it) } }
             onFeedback = { host.haptics.play(HapticEvent.LETTER) }

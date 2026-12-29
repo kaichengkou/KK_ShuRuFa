@@ -101,25 +101,17 @@ internal fun StatsPage(prefs: Prefs) {
 
 /** The home page's line about this week, which opens the page. */
 @Composable
-internal fun StatsSummary(onClick: () -> Unit) {
+internal fun StatsGlance() {
     val ctx = LocalContext.current
     val snap = remember { TypingStats.get(ctx).snapshot() }
     if (snap.total == 0) return
     val c = MaterialTheme.colorScheme
     val week = snap.last(7)
-    Row(
-        Modifier.fillMaxWidth().padding(bottom = 12.dp).clip(RoundedCornerShape(20.dp)).background(c.primaryContainer)
-            .clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text("本周 ${fmt(week.sumOf { it.second })} 字", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = c.onPrimaryContainer)
-            val streak = snap.streak
-            Text("今天 ${fmt(week.last().second)}" + if (streak > 1) " · 连续 $streak 天" else "", style = MaterialTheme.typography.bodySmall, color = c.onPrimaryContainer.copy(alpha = 0.75f))
-        }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("本周 ${fmt(week.sumOf { it.second })} 字", style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant, modifier = Modifier.padding(end = 10.dp))
         // seven small bars, today's in full color
         val max = (week.maxOfOrNull { it.second } ?: 1).coerceAtLeast(1)
-        Canvas(Modifier.width(70.dp).height(30.dp)) {
+        Canvas(Modifier.width(44.dp).height(20.dp)) {
             val w = size.width / 7
             week.forEachIndexed { i, (_, n) ->
                 val h = max(3.dp.toPx(), size.height * n / max)

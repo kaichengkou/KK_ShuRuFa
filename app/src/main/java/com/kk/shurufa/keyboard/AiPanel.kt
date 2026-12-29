@@ -222,13 +222,14 @@ class AiPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         bg.color = t.soft
         c.drawRoundRect(box, h / 2, h / 2, bg)
         val inset = dp(3f)
-        bg.color = t.accent
+        // a selected tab is a state: the accent's tint, as on every other switch of the keyboard
+        bg.color = t.accentSoft
         val hl = r.apply { set(box.left + p * w + inset, box.top + inset, box.left + (p + 1) * w - inset, box.bottom - inset) }
         c.drawRoundRect(hl, hl.height() / 2, hl.height() / 2, bg)
         tp.textAlign = Paint.Align.CENTER; tp.textSize = sp(Ui.BODY)
         names.forEachIndexed { i, name ->
             val near = (1f - abs(p - i)).coerceIn(0f, 1f)
-            tp.color = Colors.blend(t.inkSoft, t.onAccent, near)
+            tp.color = Colors.blend(t.inkSoft, t.accent, near)
             tp.typeface = if (near > 0.5f) Ui.medium else Ui.regular
             val l = box.left + i * w
             drawText(c, name, l + w / 2, box.centerY(), tp)
@@ -286,9 +287,7 @@ class AiPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private fun drawSetup(c: Canvas, top: Float) {
         val t = theme
         val card = r.apply { set(pad, top, width - pad, height - dp(10f)) }
-        val rad = Ui.radiusLarge(dp(prefs.keyRadiusDp), dp(1f))
-        bg.color = t.surface
-        c.drawRoundRect(card, rad, rad, bg)
+        drawSheet(c, card, Ui.radiusLarge(dp(prefs.keyRadiusDp), dp(1f)))
         val cx = card.centerX()
         val cardTop = card.top; val cardBottom = card.bottom
         chipIcon.color = t.accent
@@ -298,10 +297,10 @@ class AiPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         tp.textSize = sp(Ui.SMALL); tp.typeface = Ui.regular; tp.color = t.hint
         ellipsizer.set(tp)
         drawText(c, TextUtils.ellipsize("填入自己的 Key，即可使用 Claude、OpenAI、Gemini 等", ellipsizer, card.width() - dp(24f), TextUtils.TruncateAt.END), cx, cardTop + dp(82f), tp)
-        val w = chipWidth("去设置", icon = "settings")
+        val w = chipWidth("打开 AI 设置", icon = "settings")
         val by = minOf(cardTop + dp(100f), cardBottom - dp(12f) - dp(Ui.CHIP_H))
         r.set(cx - w / 2, by, cx + w / 2, by + dp(Ui.CHIP_H))
-        drawChip(c, r, "去设置", ChipStyle.PRIMARY, pressed = pressed == "setup", icon = "settings")
+        drawChip(c, r, "打开 AI 设置", ChipStyle.PRIMARY, pressed = pressed == "setup", icon = "settings")
         hits.add("setup", r, slop = dp(6f))
     }
 
@@ -353,9 +352,7 @@ class AiPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val t = theme
         val card = r.apply { set(pad, top0, width - pad, height - dp(10f)) }
         if (card.height() < dp(48f)) return false
-        val rad = Ui.radiusLarge(dp(prefs.keyRadiusDp), dp(1f))
-        bg.color = t.surface
-        c.drawRoundRect(card, rad, rad, bg)
+        drawSheet(c, card, Ui.radiusLarge(dp(prefs.keyRadiusDp), dp(1f)))
         val cardL = card.left; val cardR = card.right; val cardT = card.top; val cardB = card.bottom
         val inner = dp(12f)
         if (inChat) return drawChat(c, cardL, cardT, cardR, cardB, inner)

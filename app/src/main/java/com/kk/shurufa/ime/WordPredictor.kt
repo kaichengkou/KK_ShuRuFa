@@ -34,6 +34,9 @@ class WordPredictor(private val context: Context, val lang: String) {
     // A public dictionary remains useful in a non-personalized field.
     internal var personal = true
     val ready get() = words != null
+    /** 智能落点: which letter comes after which in this language; null until the table is read. */
+    @Volatile internal var letters: LetterModel? = null
+        private set
 
     init { synchronized(live) { live += this } }
 
@@ -45,7 +48,7 @@ class WordPredictor(private val context: Context, val lang: String) {
                 next = TsvIndex(context.assets.open("data/${lang}_next.txt").use { it.readBytes() })
                 readLearned()
                 val bytes = context.assets.open("data/${lang}_words.txt").use { it.readBytes() }
-                common = mostCommon(bytes, 10)
+                common = readTable(bytes, 10)
                 words = TsvIndex(bytes)
             } finally { synchronized(this) { loading = false } }
         }
@@ -219,8 +222,14 @@ class WordPredictor(private val context: Context, val lang: String) {
      * A word the table has stays, however rare: Басков, взяло and aloe are words too.
      * Never a word this person has used (or written in their own form), a word put back
      * after a correction, a capitalised word inside a sentence (a name), or capitals elsewhere (МГУ).
+     *
+     * Which word is likeliest is weighed as a noisy channel does it: how common the word is, how
+     * easily that slip happens (two letters swapped or one doubled far oftener than one left out
+     * from nowhere, the first letter hardly ever wrong), and whether it is what usually follows
+     * [context], the words before it. Something nobody says there, a slip nobody makes, or two
+     * words that explain it as well: left alone. AutocorrectReplayTest measures it.
      */
-    fun correction(typed: String, sentenceStart: Boolean): String? {
+    fun correction(typed: String, sentenceStart: Boolean, context: List<String> = emptyList()): String? {
         val dictionary = words ?: return null
         if (typed.isEmpty() || typed.length > 24 || languageOf(typed) != lang) return null
         if (!typed.all { isWordChar(it) } || typed.drop(1).any { it.isUpperCase() }) return null
@@ -239,23 +248,44 @@ class WordPredictor(private val context: Context, val lang: String) {
         }
         // a word the table has is a word, however rare (Басков, взяло, aloe): never replaced
         if (own != null || low.length < 3) return null
-        val floor = if (low.length == 3) 150 else 100
+        // Russian spreads a word over a dozen forms, each of them the rarer for it: its bar is lower
+        val floor = (if (low.length == 3) 152 else if (lang == "ru") 92 else 100) * NATS
+        val expected = expected(context)
         var best: String? = null
-        var bestScore = 0
-        var runnerUp = 0
-        for (candidate in slips(low, dictionary)) {
-            if (candidate == low || candidate == best) continue
-            val points = score(candidate) ?: continue
-            if (points < floor) continue
-            if (points > bestScore) {
-                runnerUp = bestScore
-                bestScore = points
-                best = candidate
-            } else if (points > runnerUp) {
-                runnerUp = points
+        var bestScore = Float.NEGATIVE_INFINITY
+        var runnerUp = Float.NEGATIVE_INFINITY
+        slips(low, dictionary) { candidate, cost ->
+            val points = if (candidate == low) null else score(candidate)
+            if (points != null) {
+                val s = points * NATS - cost + (expected[candidate] ?: 0f)
+                when {
+                    // what the slip costs tells the candidates apart; against the bar only a part of
+                    // it counts, or a letter left out of a less common word would never be put back
+                    s < floor - 0.3f * cost -> {}
+                    candidate == best -> bestScore = maxOf(bestScore, s)
+                    s > bestScore -> { runnerUp = bestScore; bestScore = s; best = candidate }
+                    s > runnerUp -> runnerUp = s
+                }
             }
         }
-        return best?.takeIf { bestScore - runnerUp >= 25 }?.let { show(it, typed) }
+        // the longer the word, the less it is chance that it is one slip from another
+        val clear = 1.5f - 0.12f * (minOf(low.length, 9) - 5).coerceAtLeast(0)
+        return best?.takeIf { bestScore - runnerUp >= clear }?.let { show(it, typed) }
+    }
+
+    /** What usually follows [context], as a head start in nats: this person's own pairs first, then the tables'. */
+    private fun expected(context: List<String>): Map<String, Float> {
+        val n = next ?: return emptyMap()
+        val ctx = context.map { it.lowercase() }
+        val last = ctx.lastOrNull() ?: "^"
+        val out = HashMap<String, Float>()
+        fun row(words: List<String>, lead: Float) = words.forEachIndexed { i, w -> val v = lead - 0.18f * i; if (v > (out[w] ?: 0f)) out[w] = v }
+        if (personal) synchronized(this) {
+            history.after[last]?.entries?.filter { it.value >= 2 }?.sortedByDescending { it.value }?.take(6)?.map { it.key }
+        }?.let { row(it, 3.8f) }
+        if (ctx.size >= 2) n[ctx.takeLast(2).joinToString(" ")]?.let { row(it.split(' '), 3.6f) }
+        n[last]?.let { row(it.split(' '), 3.2f) }
+        return out
     }
 
     /** The word was put back after a correction: it stays as written from now on. */
@@ -269,17 +299,22 @@ class WordPredictor(private val context: Context, val lang: String) {
         }
     }
 
-    /** Every word one slip away from [w]: a neighbouring key, two letters swapped, one too many, one missed. */
-    private fun slips(w: String, dictionary: TsvIndex): Sequence<String> = sequence {
+    /**
+     * Every word one slip away from [w], with how rarely that slip is made (in nats): two letters
+     * swapped, a neighbouring key, one too many, one missed. A wrong first letter costs extra.
+     */
+    private inline fun slips(w: String, dictionary: TsvIndex, found: (String, Float) -> Unit) {
         val near = NEAR.getValue(lang)
         val letters = ALPHABET.getValue(lang)
         for (i in w.indices) {
-            near[w[i]]?.forEach { c -> yield(w.substring(0, i) + c + w.substring(i + 1)) }
-            if (i + 1 < w.length && w[i] != w[i + 1]) yield(w.substring(0, i) + w[i + 1] + w[i] + w.substring(i + 2))
+            val opening = if (i == 0) 1.2f else 0f
+            near[w[i]]?.let { for (c in it) found(w.substring(0, i) + c + w.substring(i + 1), 0.5f + opening) }
+            if (i + 1 < w.length && w[i] != w[i + 1]) found(w.substring(0, i) + w[i + 1] + w[i] + w.substring(i + 2), 0.2f)
             // one too many: a letter pressed twice or a neighbour caught with it
             val prev = w.getOrNull(i - 1); val next = w.getOrNull(i + 1)
-            if (w.length > 3 && (w[i] == prev || w[i] == next || near[w[i]]?.let { n -> (prev != null && prev in n) || (next != null && next in n) } == true))
-                yield(w.removeRange(i, i + 1))
+            val twice = w[i] == prev || w[i] == next
+            if (w.length > 3 && (twice || near[w[i]]?.let { n -> (prev != null && prev in n) || (next != null && next in n) } == true))
+                found(w.removeRange(i, i + 1), (if (twice) 0f else 0.9f) + opening)
         }
         // one missed (only in longer words: in short ones almost anything is a letter away)
         if (w.length >= 4) for (i in 1..w.length) {
@@ -287,16 +322,18 @@ class WordPredictor(private val context: Context, val lang: String) {
             // All later insertions would have this same prefix, too.
             if (!dictionary.hasPrefix(prefix)) break
             val suffix = w.substring(i)
-            for (c in letters) yield(prefix + c + suffix)
+            // a double letter typed once is missed far more easily than one out of nowhere
+            for (c in letters) found(prefix + c + suffix, if (c == w[i - 1] || c == w.getOrNull(i)) 0.3f else 1.5f)
         }
     }
 
     /** How the table says a word is written inside a sentence, when not in lowercase (Москва, I, Tom). */
     private fun tableForm(word: String): String? = words?.get(word)?.substringAfter('\t', "")?.takeIf { it.isNotEmpty() }
 
-    /** The [n] best-scored words of a words table. */
-    private fun mostCommon(bytes: ByteArray, n: Int): List<String> {
+    /** Goes through a words table once: returns its [n] best-scored words, and counts its letters ([letters]). */
+    private fun readTable(bytes: ByteArray, n: Int): List<String> {
         val best = java.util.PriorityQueue<Pair<String, Int>>(compareBy { it.second })
+        val counter = LetterModel.Counter(if (lang == "ru") LetterModel.Alphabet.CYRILLIC else LetterModel.Alphabet.LATIN)
         var start = 0
         for (i in bytes.indices) {
             if (bytes[i] != '\n'.code.toByte()) continue
@@ -306,9 +343,12 @@ class WordPredictor(private val context: Context, val lang: String) {
             val tab = line.indexOf('\t')
             if (tab <= 0) continue
             val sc = line.substring(tab + 1).substringBefore('\t').toIntOrNull() ?: continue
-            best.add(line.substring(0, tab) to sc)
+            val word = line.substring(0, tab)
+            counter.word(word, LetterModel.damped(kotlin.math.exp(sc * NATS)))
+            best.add(word to sc)
             if (best.size > n) best.poll()
         }
+        letters = counter.build(runsOn = false, loose = 0.04f)
         return best.sortedByDescending { it.second }.map { it.first }
     }
 
@@ -421,6 +461,8 @@ class WordPredictor(private val context: Context, val lang: String) {
     }
 
     companion object {
+        /** A point of a word's score, as a natural log of how often it is said (see scripts/gen_predict_words.py). */
+        private const val NATS = 0.0684f
         const val MAX_WORDS = 6000
         /** Words kept per first letter: far more than a list shows, so the context can still reorder them. */
         private const val TOP_PER_LETTER = 400

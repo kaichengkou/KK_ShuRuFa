@@ -158,6 +158,31 @@ object Icons {
     }
 
     private val check = p { moveTo(5f, 12.5f); lineTo(10f, 17.5f); lineTo(19.5f, 7f) }
+    // 回车, by what it does in the field: a paper plane sends, an arrow goes, an arrow to a wall steps to the next field
+    private val send = p {
+        moveTo(20.5f, 3.8f); lineTo(3.8f, 10.4f); lineTo(10.6f, 13.4f); lineTo(13.7f, 20.2f); close()
+        moveTo(10.6f, 13.4f); lineTo(20.5f, 3.8f)
+    }
+    private val go = p { moveTo(4.5f, 12f); lineTo(19f, 12f); moveTo(13f, 6f); lineTo(19f, 12f); lineTo(13f, 18f) }
+    private val nextField = p { moveTo(4f, 12f); lineTo(15.5f, 12f); moveTo(10.5f, 7f); lineTo(15.5f, 12f); lineTo(10.5f, 17f); moveTo(19.5f, 6.5f); lineTo(19.5f, 17.5f) }
+    private val previousField = p { moveTo(20f, 12f); lineTo(8.5f, 12f); moveTo(13.5f, 7f); lineTo(8.5f, 12f); lineTo(13.5f, 17f); moveTo(4.5f, 6.5f); lineTo(4.5f, 17.5f) }
+    /** 临时模式: an eye with a stroke through it, as private windows everywhere are marked. */
+    private val incognito = p {
+        moveTo(3f, 12f); cubicTo(5.2f, 8f, 8.3f, 6f, 12f, 6f); cubicTo(15.7f, 6f, 18.8f, 8f, 21f, 12f)
+        cubicTo(18.8f, 16f, 15.7f, 18f, 12f, 18f); cubicTo(8.3f, 18f, 5.2f, 16f, 3f, 12f); close()
+        addCircle(12f, 12f, 2.6f, Path.Direction.CW)
+        moveTo(5f, 4f); lineTo(19f, 20f)
+    }
+    /** 最近: a clock. */
+    private val recent = p { addCircle(12f, 12f, 8.5f, Path.Direction.CW); moveTo(12f, 7.2f); lineTo(12f, 12.2f); lineTo(15.4f, 14.2f) }
+    /** 联想: what is typed, the caret, and what may come after it. */
+    private val predict = p {
+        moveTo(3f, 12f); lineTo(8f, 12f)
+        moveTo(11.5f, 5.5f); lineTo(11.5f, 18.5f)
+        listOf(15f, 18.2f, 21.4f).forEach { x -> moveTo(x, 12f); lineTo(x + 0.05f, 12f) }
+    }
+    /** 纠错: a word put right, a tick over the line it stands on. */
+    private val correct = p { moveTo(4.5f, 11f); lineTo(9f, 15.5f); lineTo(18.5f, 5.5f); moveTo(4.5f, 20f); lineTo(19.5f, 20f) }
     /** The small chevron after a chip that opens a list. */
     private val chevron = p { moveTo(7f, 10f); lineTo(12f, 15f); lineTo(17f, 10f) }
     private val search = p { addCircle(10.5f, 10.5f, 6.5f, Path.Direction.CW); moveTo(15.4f, 15.4f); lineTo(20f, 20f) }
@@ -187,6 +212,8 @@ object Icons {
     }
 
     val all = mapOf(
+        "send" to send, "go" to go, "next_field" to nextField, "previous_field" to previousField,
+        "incognito" to incognito, "recent" to recent, "predict" to predict, "correct" to correct,
         "voice" to mic, "check" to check, "chevron" to chevron, "search" to search, "swap" to swap, "stop" to stop, "moon" to moon, "vibrate" to vibrate, "speaker" to speaker, "mute" to mute, "grid" to grid,
         "select_all" to selectAll, "copy" to copy, "paste" to paste, "cut" to cut, "undo" to undo,
         "home" to lineStart, "end" to lineEnd, "abc" to keyboardIcon,
@@ -233,7 +260,8 @@ object Icons {
 
     /** The icons that play a motion of their own after a tap (the others are drawn still). */
     private val MOTIONS = setOf("emoji", "translate", "clipboard", "cursor", "shark", "shark_fin", "ai", "mic", "voice",
-        "quick", "grid", "backspace", "enter", "shift", "language", "undo", "settings")
+        "quick", "grid", "backspace", "enter", "shift", "language", "undo", "settings",
+        "send", "go", "next_field", "previous_field", "search", "check")
     fun hasTapMotion(name: String) = name == KAY || name in MOTIONS && all.containsKey(name)
 
     /** 小K's own icon, drawn by [Shark.icon]. */
@@ -321,6 +349,11 @@ object Icons {
             // keys: 删除 nudges left, 回车 pushes, Shift hops, the globe spins
             "backspace" -> around(dx = -2.4f * hop(t))
             "enter" -> around(dx = -2.2f * hop(t), dy = 1f * hop(t))
+            // the plane darts off and is back; the arrows push on
+            "send" -> around(dx = 3f * hop(t), dy = -3f * hop(t))
+            "go", "next_field" -> around(dx = 2.4f * hop(t))
+            "previous_field" -> around(dx = -2.4f * hop(t))
+            "search" -> around(deg = -10f * bump(t), scale = 1f + 0.08f * bump(t))
             "shift" -> around(dy = -2.6f * hop(t))
             "language" -> around(sx = cos(2f * PI.toFloat() * Motion.ENTER.getInterpolation(t)), scale = 1f)
             "undo" -> around(deg = -40f * bump(t))

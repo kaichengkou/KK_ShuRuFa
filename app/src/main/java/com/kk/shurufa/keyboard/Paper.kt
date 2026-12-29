@@ -38,12 +38,12 @@ object Paper {
         tile = b
     }
 
-    /** Lays the grain over [w]×[h]: dark specks on paper, light ones on ink. */
-    fun grain(c: Canvas, w: Int, h: Int, dark: Boolean) {
-        if (w <= 0 || h <= 0) return
+    /** Lays the grain over a part of the board (the pattern stays where it is, whatever part is painted): dark specks on paper, light ones on ink. */
+    fun grain(c: Canvas, l: Float, t: Float, r: Float, b: Float, dark: Boolean) {
+        if (r <= l || b <= t) return
         if (paint.shader == null) paint.shader = BitmapShader(tile(), Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
         // at night the grain is barely there: white specks on black read as haze
         paint.color = if (dark) 0x09FFFFFF else 0x1C5B4A36
-        c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
+        c.drawRect(l, t, r, b, paint)
     }
 }

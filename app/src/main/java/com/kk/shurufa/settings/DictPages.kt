@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -48,14 +49,12 @@ import com.kk.shurufa.said
 
 @Composable
 internal fun PacksPage(prefs: Prefs) {
-    GrammarGroup(prefs)
+    // the engine takes a new dictionary in by itself: said once, for all of them
+    PageNote("装上、移除或切换后，稍后会自动整理词库，约一分钟，期间中文暂不可用。")
     PackGroups(prefs)
     ImportGroup()
+    GrammarGroup(prefs)
     DictUpdateGroup()
-    Group("古诗文") {
-        Toggle(prefs, Prefs.PACK_POETRY, "启用古诗文词库", "唐诗宋词、诗经、论语、古文观止等约 3.8 万句，首字母也能打出整句（brysj → 白日依山尽）。切换后重新部署", true)
-        Note("数据来自 chinese-poetry 项目（MIT 许可）。")
-    }
 }
 
 /** 语法模型: download, turn on or off, delete. */
@@ -68,10 +67,8 @@ private fun GrammarGroup(prefs: Prefs) {
     var status by remember { mutableStateOf("") }
     var cancel by remember { mutableStateOf(false) }
     Group("语法模型") {
-        Note("让整句输入看词语之间怎么搭配，而不只看每个词常不常用；还会参考光标前已经写下的字来排第一个词（上文感知），长句和短句一次打对的次数都会多一些。已内置八股文模型（约 ${com.kk.shurufa.rime.Grammar.BUILTIN_SIZE_MB} MB），不用下载。")
-        Toggle(prefs, Prefs.GRAMMAR, "使用语法模型", "切换后会重新部署", true)
-        Note(if (installed) "正在用万象模型（更准）。删掉后回到内置的八股文模型。"
-             else "想更准可以换成万象模型（RIME-LMDG），约 ${com.kk.shurufa.rime.Grammar.SIZE_MB} MB，建议在 Wi-Fi 下下载；用的时候直接从存储读取，不占用多少内存。")
+        Toggle(prefs, Prefs.GRAMMAR, "使用语法模型", "打整句时看词语怎么搭配、前面写了什么，一次打对的更多", true)
+        Note(if (installed) "正在用万象模型。删掉后回到内置的八股文模型。" else "现在用内置的八股文模型。万象模型更准，建议在 Wi-Fi 下下载。")
         if (installed) {
             TextButton(onClick = {
                 com.kk.shurufa.rime.Grammar.delete(ctx); installed = false; RimeEngine.redeploy(ctx); status = "已删除，改用内置模型"
@@ -165,7 +162,7 @@ private fun PackGroups(prefs: Prefs) {
         }
     }
     Group("词库拓展包") {
-        Note("按需装上专业或兴趣词库，装好的词和雾凇拼音一起组句，常用词的排序不受影响。")
+        Toggle(prefs, Prefs.PACK_POETRY, "启用古诗文词库", "唐诗宋词、诗经、论语等约 3.8 万句，打首字母就能出整句（brysj → 白日依山尽）", true)
         Catalog(builtIn)
         if (status.isNotEmpty()) Note(status)
     }
@@ -181,13 +178,17 @@ private fun PackGroups(prefs: Prefs) {
         }) { Text("取消订阅") }
     }
     Group("订阅词库源") {
-        Note("词库源是一个 JSON 文件，列出一批可以一键安装的词库，格式见下面的说明。订阅后它的词库会出现在上面。")
         var link by remember { mutableStateOf("") }
         OutlinedTextField(link, { link = it }, label = { Text("词库源链接") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         Button(enabled = link.trim().startsWith("http"), onClick = {
             feeds = feeds + link.trim(); com.kk.shurufa.rime.DictPacks.setSubscriptions(prefs, feeds); link = ""
-        }, modifier = Modifier.padding(vertical = 6.dp)) { Text("订阅") }
-        Note("""格式：{"name": "名字", "packs": [{"id": "唯一编号", "group": "分类", "name": "词库名", "words": 词数, "url": "下载链接"}]}。下载链接可以是搜狗 .scel、文本词表或 Rime 的 .dict.yaml；id 写成 sogou:编号 时可以不写链接。""")
+        }, modifier = Modifier.padding(vertical = 6.dp)) { Text("订阅这个词库源") }
+        // how to write one is for the few who do
+        var how by remember { mutableStateOf(false) }
+        LinkRow("词库源怎么写", icon = if (how) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown) { how = !how }
+        Reveal(how) {
+            Note("""一个 JSON 文件：{"name": "名字", "packs": [{"id": "唯一编号", "group": "分类", "name": "词库名", "words": 词数, "url": "下载链接"}]}。下载链接可以是搜狗 .scel、文本词表或 Rime 的 .dict.yaml；id 写成 sogou:编号 时可以不写链接。""")
+        }
     }
 }
 
@@ -215,7 +216,7 @@ private fun ImportGroup() {
         }.start()
     }
     Group("导入词库") {
-        Note("也可以导入自己的词库文件。支持搜狗细胞词库（.scel）和文本词表（每行一个词，可以带拼音和词频，用 Tab 或空格隔开）。导入的词和雾凇拼音一起组句；没写拼音的词按字自动注音。导入词的词频有上限，只补充新词，不会把常用词挤到后面。")
+        Note("支持搜狗细胞词库（.scel）和文本词表（每行一个词，可以带拼音和词频）。只补充新词，不会把常用词挤到后面。")
         for (d in dicts) Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(d.title)
@@ -274,6 +275,9 @@ private fun writePhrases(ctx: Context, header: List<String>, list: List<Phrase>)
     f.writeText((if (header.isEmpty()) "# Rime table\n# coding: utf-8\n#@/db_name\tcustom_phrase.txt\n#@/db_type\ttabledb\n#\n" else header.joinToString("\n") + "\n") + body + "\n")
 }
 
+/** How many words the person has added. */
+internal fun phraseCount(ctx: Context): Int = readPhrases(ctx).second.size
+
 /** 不再出现: the words taken off the candidates from the long-press menu, each can come back. */
 @Composable
 private fun MutedGroup() {
@@ -281,14 +285,11 @@ private fun MutedGroup() {
     val prefs = remember { Prefs(ctx) }
     var list by remember { mutableStateOf(com.kk.shurufa.ime.Muted.all(ctx).sorted()) }
     Group("不再出现的词") {
-        if (list.isEmpty()) Note("长按候选词，选「不再出现」，它就不会再出现在候选和联想里。")
+        Note(if (list.isEmpty()) "长按候选词，选「不再出现」，它就会记在这里。" else "点一下，让它重新出现在候选里。")
         list.forEach { w ->
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(w, Modifier.weight(1f))
-                TextButton(onClick = {
-                    com.kk.shurufa.ime.Muted.remove(ctx, w); list = com.kk.shurufa.ime.Muted.all(ctx).sorted()
-                    prefs.put(Prefs.MUTED_STAMP, System.currentTimeMillis())
-                }) { Text("恢复") }
+            LinkRow(w, icon = Icons.AutoMirrored.Outlined.Undo) {
+                com.kk.shurufa.ime.Muted.remove(ctx, w); list = com.kk.shurufa.ime.Muted.all(ctx).sorted()
+                prefs.put(Prefs.MUTED_STAMP, System.currentTimeMillis())
             }
         }
     }
@@ -320,7 +321,7 @@ internal fun DictPage() {
         },
     )
     Group {
-        Note("这里的词会在打对应编码时排在最前面。编码是不带声调、不加空格的拼音，比如“kkdz”可以对应你的地址。保存后会重新部署，几秒到十几秒后生效。")
+        Note("打对应的编码时，这里的词排在最前面。比如让「kkdz」打出你的地址。")
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(query, { query = it }, Modifier.weight(1f), placeholder = { Text("搜索词或编码") }, singleLine = true, shape = RoundedCornerShape(14.dp))
             IconButton(onClick = { editing = -1 to Phrase("", "", "99") }) { Icon(Icons.Filled.Add, "添加") }
@@ -379,11 +380,11 @@ private fun DictUpdateGroup() {
     val ctx = LocalContext.current
     val main = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
     Group("雾凇词库更新") {
-        var status by remember { mutableStateOf("词库来自雾凇拼音（rime-ice），可以随时更新到最新版") }
+        var status by remember { mutableStateOf("") }
         var plan by remember { mutableStateOf<com.kk.shurufa.online.DictUpdater.Plan?>(null) }
         var busy by remember { mutableStateOf(false) }
         var progress by remember { mutableStateOf(-1f) }
-        Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 4.dp))
+        Note(status.ifEmpty { "更新的是自带词库，你自己加的词和学习记录不受影响。" })
         if (progress >= 0f) LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
         Row(Modifier.padding(vertical = 4.dp)) {
             Button(enabled = !busy, onClick = {
@@ -408,8 +409,7 @@ private fun DictUpdateGroup() {
                         status = r.fold({ "已下载，正在重新部署词库（约一分钟，期间中文暂不可用）" }, { "下载失败：${it.said("网络错误")}" })
                     }
                 }.start()
-            }) { Text("下载并部署") }
+            }) { Text("下载并换上") }
         }
-        Note("更新后的词库放在应用自己的文件夹里，优先于安装包自带的版本；你自己造的词和学习记录不受影响。")
     }
 }

@@ -12,6 +12,7 @@ import androidx.core.view.inputmethod.EditorInfoCompat
 import androidx.core.view.inputmethod.InputConnectionCompat
 import androidx.core.view.inputmethod.InputContentInfoCompat
 import com.kk.shurufa.Prefs
+import com.kk.shurufa.keyboard.EnterAction
 import kotlin.math.abs
 
 /**
@@ -216,6 +217,9 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
         if (text != null) { beforeCache = text; beforeAsked = asked }
         if (at >= 0) { expect(at, caret); known = Known.EXPECTED } else known = Known.THIS_KEY
     }
+
+    /** What is known to be before the caret, without asking the app for it ("" when nothing is): for hints that must not wait. */
+    fun known(n: Int): String = beforeCache?.takeLast(n).orEmpty()
 
     /** Read now, not kept: for reads in the middle of a change (what was read would be stale right after). */
     private fun raw(n: Int) = ic?.getTextBeforeCursor(n, 0)?.toString().orEmpty()
@@ -754,24 +758,41 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
 
     private fun ctrlZ() = sendKey(KeyEvent.KEYCODE_Z, KeyEvent.META_CTRL_ON)
 
-    fun performEnter() { dirty();
-        val ic = ic ?: return
-        val info = ime.currentInputEditorInfo
-        val action = (info?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
-        val noAction = (info?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0
-        if (!noAction && action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED) ic.performEditorAction(action)
-        else if (info?.inputType == InputType.TYPE_NULL) ime.sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+    fun performEnter() {
+        if (enterAction() != EnterAction.NEWLINE) { performFieldAction(); return }
+        dirty()
+        if (ic == null) return
+        if (ime.currentInputEditorInfo?.inputType == InputType.TYPE_NULL) ime.sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
         else type("\n", pairable = false)
     }
 
-    /** What the enter key does in this field, in words. */
-    fun enterActionName() = when ((ime.currentInputEditorInfo?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION) {
-        EditorInfo.IME_ACTION_SEND -> "发送"
-        EditorInfo.IME_ACTION_SEARCH -> "搜索"
-        EditorInfo.IME_ACTION_GO -> "前往"
-        EditorInfo.IME_ACTION_NEXT -> "下一项"
-        EditorInfo.IME_ACTION_DONE -> "完成"
-        else -> "回车"
+    /** What a tap on 回车 does in this field: the field's own action, or a new line where the app asks 回车 to stay one. */
+    fun enterAction(): EnterAction =
+        if (((ime.currentInputEditorInfo?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0) EnterAction.NEWLINE else fieldAction()
+
+    /**
+     * What the field can do with what was written, whether or not 回车 does it. A chat box where 回车
+     * starts a new line can still send: holding 回车 offers it.
+     */
+    fun fieldAction(): EnterAction = when ((ime.currentInputEditorInfo?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION) {
+        EditorInfo.IME_ACTION_SEND -> EnterAction.SEND
+        EditorInfo.IME_ACTION_SEARCH -> EnterAction.SEARCH
+        EditorInfo.IME_ACTION_GO -> EnterAction.GO
+        EditorInfo.IME_ACTION_NEXT -> EnterAction.NEXT
+        EditorInfo.IME_ACTION_PREVIOUS -> EnterAction.PREVIOUS
+        EditorInfo.IME_ACTION_DONE -> EnterAction.DONE
+        else -> EnterAction.NEWLINE
+    }
+
+    /** The app's own word for its action (登录, 下单), when it gives one. */
+    fun actionLabel(): String? = ime.currentInputEditorInfo?.takeIf { fieldAction() != EnterAction.NEWLINE }?.actionLabel?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun performFieldAction() {
+        dirty()
+        val info = ime.currentInputEditorInfo ?: return
+        // an action with the app's own label goes by the app's own number
+        val own = !info.actionLabel.isNullOrBlank() && info.actionId != 0
+        ic?.performEditorAction(if (own) info.actionId else info.imeOptions and EditorInfo.IME_MASK_ACTION)
     }
 
     fun contextMenu(id: Int): Boolean { dirty(); return ic?.performContextMenuAction(id) == true }

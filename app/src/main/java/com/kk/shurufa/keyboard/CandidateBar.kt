@@ -224,12 +224,18 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 resetRow()
                 candidates = emptyList(); notes = emptyList(); preedit = ""; predictionLabel = ""
             }
-            fade.set(0f); fade.animateTo(1f, dur(Motion.SWAP), Motion.ENTER)
+            swap()
         }
         mode = m
         invalidate()
         if (m == Mode.PREDICTIONS) rowReaderDirty = true else readerChanged()
     }
+
+    /**
+     * One line of the bar gives way to another. The new one is half there at once: this happens at
+     * every word, and a start from nothing would blink an empty bar each time.
+     */
+    private fun swap() { if (Motion.on(prefs)) { fade.set(0.5f); fade.animateTo(1f, dur(Motion.SWAP), Motion.ENTER) } else fade.set(1f) }
 
     // ---- 读屏 ----
     init { readable { readables() } }
@@ -460,7 +466,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         }
         if (caretIndex != caret) preeditRect.setEmpty()
         preedit = pre; candidates = cands; notes = annotations; caret = caretIndex; predictionLabel = ""
-        if (entering) { fade.set(0f); fade.animateTo(1f, dur(120), Motion.ENTER) }
+        if (entering) swap()
         mode = Mode.CANDIDATES
         invalidate()
         rowReaderDirty = true
@@ -565,11 +571,17 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         c.drawColor(theme.background)
         hits.clear()
         val a = fade.value
-        var again = fade.running
+        // what travels is drawn at the screen's highest rate; a fade or an icon's little motion is
+        // over before it would matter, and asking at every word costs more than it shows
+        var again = false
+        var brief = fade.running
         if (scroller.computeScrollOffset()) { scrollX0 = scroller.currX.toFloat(); again = true }
         tp.typeface = Ui.regular
         if (a > 0.01f) when (mode) {
-            Mode.TOOLBAR -> if (undoAction != null) drawUndo(c, a) else again = drawToolbar(c, a) || again
+            Mode.TOOLBAR -> if (undoAction != null) drawUndo(c, a) else {
+                again = drawToolbar(c, a) || again
+                brief = brief || indicatorAlpha.running || tapT.running
+            }
             Mode.GREETING -> again = drawGreeting(c, a) || again
             Mode.CANDIDATES, Mode.PREDICTIONS -> drawCandidates(c, a)
             Mode.CLIP -> drawClip(c, a)
@@ -587,11 +599,11 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                     val animate = Motion.on(prefs)
                     drawBusy(c, a, animate)
                     // This slow status cue should not hold an adaptive display at peak refresh.
-                    if (animate && !again) invalidateIn(32)
+                    if (animate && !again && !brief) invalidateIn(32)
                 }
             }
         }
-        if (again) postInvalidateOnAnimation()
+        if (again) postInvalidateOnAnimation() else if (brief) postShortFrame()
     }
 
     /** An indeterminate line under a status that is still in progress: a short segment gliding across. */
@@ -662,7 +674,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
             }
             hits.add("tool:${tool.id}", cx - slot / 2, 0f, cx + slot / 2, height.toFloat())
         }
-        return indicator.running || indicatorAlpha.running || tapT.running
+        return indicator.running
     }
 
     companion object {
@@ -767,7 +779,13 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
             val first = i == 0 && composing
             val pressed = i == pressedCand
             if (first || pressed) {
-                bg.color = Colors.fade(if (pressed) theme.accent else theme.accentSoft, a)
+                // under the finger a word is tinted, the first one a shade deeper: a tap here comes
+                // with every word, and a solid block flashing each time would be the loudest thing on screen
+                bg.color = Colors.fade(when {
+                    !pressed -> theme.accentSoft
+                    first -> Colors.blend(theme.accentSoft, theme.accent, 0.22f)
+                    else -> Colors.blend(theme.accentSoft, theme.accent, 0.06f)
+                }, a)
                 c.drawRoundRect(rect.left + dp(2f), rect.top, rect.right - dp(2f), rect.bottom, r, r, bg)
             }
             val note = notes.getOrNull(i).orEmpty()
@@ -780,18 +798,14 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
             }
             tp.textSize = size
             tp.textAlign = if (note.isEmpty()) Paint.Align.CENTER else Paint.Align.LEFT
-            tp.color = Colors.fade(when {
-                pressed -> theme.onAccent
-                first -> theme.accent
-                else -> theme.ink
-            }, a)
+            tp.color = Colors.fade(if (pressed || first) theme.accent else theme.ink, a)
             drawText(c, candidates[i], wordX, lineCy, tp)
             if (composing && i == markedCandidate && markedCharacter >= 0) {
                 val word = candidates[i]
                 val left = wordX + tp.measureText(word, 0, markedCharacter)
                 val width = tp.measureText(word, markedCharacter, markedCharacter + 1)
                 val y = minOf(rect.bottom - dp(2.2f), lineCy + size * .57f)
-                bg.color = Colors.fade(if (pressed) theme.onAccent else theme.accent, a)
+                bg.color = Colors.fade(theme.accent, a)
                 c.drawRoundRect(left + width * .12f, y, left + width * .88f, y + dp(1.4f), dp(1f), dp(1f), bg)
             }
             if (note.isNotEmpty()) {
@@ -803,19 +817,11 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                     val h = noteSize / 2 + dp(3f)
                     // The first word already has a tinted surface. An inset label keeps the
                     // source distinct from a short word or the end of a long mixed-language line.
-                    bg.color = when {
-                        pressed -> Colors.fade(theme.onAccent, a * 0.18f)
-                        first -> Colors.fade(theme.surface, a * 0.78f)
-                        else -> Colors.fade(theme.accentSoft, a)
-                    }
+                    bg.color = if (first || pressed) Colors.fade(theme.surface, a * 0.78f) else Colors.fade(theme.accentSoft, a)
                     c.drawRoundRect(x - dp(4f), lineCy - h, right, lineCy + h, dp(4f), dp(4f), bg)
                 }
                 tp.textSize = noteSize
-                tp.color = Colors.fade(when {
-                    pressed -> theme.onAccent
-                    cell.badge -> theme.accent
-                    else -> theme.inkSoft
-                }, a)
+                tp.color = Colors.fade(if (cell.badge) theme.accent else theme.inkSoft, a)
                 drawText(c, note, x, lineCy, tp)
             }
         }
@@ -836,8 +842,6 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         ip.color = Colors.fade(theme.inkSoft, a)
         if (composing) Icons.draw(c, if (expanded) "expand" else "collapse", ex, lineCy, dp(20f), ip)
         else Icons.draw(c, "close", ex, lineCy, dp(18f), ip)
-        bg.color = Colors.fade(theme.divider, a)
-        c.drawRect(width - endW, lineCy - dp(11f), width - endW + dp(1f), lineCy + dp(11f), bg)
         hits.add(action, rowRight, 0f, width.toFloat(), height.toFloat())
         // Publish the new targets after layout. During a fling wait for the words to settle.
         if (!dragging && scroller.isFinished && (rowReaderDirty || spokenScroll != scrollX0)) {
@@ -885,8 +889,6 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         invalidateIn(530 - since % 530)
         ip.color = Colors.fade(theme.inkSoft, a)
         Icons.draw(c, "close", width - endW / 2, lineCy, dp(18f), ip)
-        bg.color = Colors.fade(theme.divider, a)
-        c.drawRect(width - endW, lineCy - dp(11f), width - endW + dp(1f), lineCy + dp(11f), bg)
         hits.add("dismiss", width - endW, 0f, width.toFloat(), height.toFloat())
     }
 

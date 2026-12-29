@@ -29,7 +29,7 @@ enum class Fn(val id: String, val said: String) {
     SYMBOLS("symbols", "符号"), MORE_SYMBOLS("more_symbols", "更多符号"), NUM("num", "数字"),
     SCI("sci", "学术"), SIMPLE("simple", "标准"), MATH("math", "学术键盘"),
     COLLAPSE("collapse", "收起"), REINPUT("reinput", "重输"), UNDO("undo", "撤销"), LOCK("lock", "锁定"),
-    NEXT_SLOT("next_slot", "下一格"),
+    NEXT_SLOT("next_slot", "下一格"), FIND("search", "查找表情"), RECENT("recent", "最近用过"),
     LEFT("left", "左移"), RIGHT("right", "右移"), UP("up", "上移"), DOWN("down", "下移"),
     WORD_LEFT("word_left", "上一个词"), WORD_RIGHT("word_right", "下一个词"), HOME("home", "行首"), END("end", "行尾"),
     SELECT("select", "选择"), SELECT_ALL("select_all", "全选"), COPY("copy", "复制"), CUT("cut", "剪切"), PASTE("paste", "粘贴");

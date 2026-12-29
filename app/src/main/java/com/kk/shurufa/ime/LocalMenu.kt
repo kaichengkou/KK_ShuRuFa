@@ -9,6 +9,8 @@ import java.nio.channels.FileChannel
 internal class LocalMenu(private val context: Context, private val tones: PinyinTones) {
     @Volatile private var index: RescueIndex? = null
     internal val ready get() = index != null
+    /** 智能落点 for pinyin; null until the index is read (or with 按键纠错 off). */
+    internal val letters: LetterModel? get() = index?.letters
     @Volatile private var loading = false
     private var generation: Int? = null
     private var input = ""

@@ -14,6 +14,8 @@ import android.view.View
 import com.kk.shurufa.Prefs
 import com.kk.shurufa.SpaceSwipe
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -49,6 +51,12 @@ interface KeyboardListener {
     fun kayOnSpace(): Boolean = false
     /** 小K covers its eyes and keeps still (临时模式, passwords). */
     fun kayShy(): Boolean = false
+    /** What 回车 does in this field now: its key shows it, so nobody sends a message meaning a new line. */
+    fun enterAction(): EnterAction = EnterAction.NEWLINE
+    /** A word [key] shows while it does something more particular than its label says (' parts syllables while pinyin is typed). */
+    fun keyWord(key: Key): String? = null
+    /** 智能落点: what the letters typed so far say about the next one; null where a tap is read by the keys alone. */
+    fun nextLetters(): LetterOdds? = null
 }
 
 /**
@@ -101,6 +109,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
     internal fun said(k: Key): String {
         val fn = k.fn ?: return displayLabel(k)
         return when (fn) {
+            Fn.ENTER -> listener?.keyWord(k) ?: (listener?.enterAction() ?: EnterAction.NEWLINE).said
             Fn.SPACE -> listener?.spaceLabel()?.takeIf { it.isNotBlank() }?.let { "${fn.said}，$it" } ?: fn.said
             Fn.SHIFT -> when (listener?.shiftState() ?: Shift.OFF) {
                 Shift.OFF -> fn.said
@@ -108,7 +117,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 Shift.LOCKED -> "大写锁定"
             }
             Fn.LOCK -> if (lockOn) "已锁定" else fn.said
-            else -> fn.said
+            else -> if (fn == openFn) "${fn.said}，已选中" else fn.said
         }
     }
 
@@ -119,7 +128,37 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         if (main != null) listener?.onOutput(k, main) else { tapped(k); listener?.onFunction(k) }
     }
 
-    private val pressAnim = HashMap<Key, Tween>()
+    /**
+     * A key going down and coming back up: how far down it is, and the ink that spreads from where
+     * the finger landed and dries when it lifts. [layer] is the small view it is drawn on; null
+     * when it is drawn on the board with the others.
+     */
+    private class Press(val layer: PressLayer?) {
+        val down = Tween()
+        val spread = Tween(1f)
+        val ink = Tween()
+        var x = 0f
+        var y = 0f
+    }
+    private val presses = HashMap<Key, Press>()
+
+    /** Something of [k]'s press is still to be drawn: it moves, or its icon plays its little motion. */
+    private fun moving(k: Key, p: Press) = p.down.running || p.spread.running || p.ink.running || (k === tappedKey && keyTapT.running)
+
+    private fun repaint(p: Press?) { val l = p?.layer; if (l != null) l.invalidate() else invalidate() }
+
+    private fun lift(k: Key) {
+        val p = presses[k] ?: return
+        p.down.animateTo(0f, dur(Motion.RELEASE), Motion.ENTER)
+        p.ink.animateTo(0f, dur(Motion.INK), Motion.FADE)
+        repaint(p)
+    }
+
+    /** No key is down any more, at once (new keys, the view gone). */
+    private fun dropPresses() {
+        presses.clear()
+        for (l in layers) if (l.key != null) { l.key = null; l.invalidate() }
+    }
 
     private val keyPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
@@ -150,9 +189,16 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         // only a key drawn as an icon with a motion of its own (删除, 回车, Shift …): the space
         // key and keys with a word on them have none, and would redraw the board for nothing
         val fn = k.fn ?: return
-        if (!Motion.on(prefs) || !(fn == Fn.SHIFT || (k.label == null && Icons.hasTapMotion(fn.id)))) return
-        tappedKey = k; keyTapT.set(0f); keyTapT.animateTo(1f, dur(KEY_TAP_MS), Motion.LINEAR); postShortFrame()
+        if (!Motion.on(prefs) || !(fn == Fn.SHIFT || (k.label == null && Icons.hasTapMotion(iconOf(fn))))) return
+        tappedKey = k; keyTapT.set(0f); keyTapT.animateTo(1f, dur(KEY_TAP_MS), Motion.LINEAR); repaint(presses[k])
     }
+
+    /** The way in that is open now (最近 beside the emoji): its key wears the tint of a selected tab. */
+    var openFn: Fn? = null
+        set(v) { if (field != v) { field = v; invalidate(); readerChanged() } }
+
+    /** The icon a function key shows: its own, or for 回车 what it does in this field. */
+    private fun iconOf(fn: Fn) = if (fn == Fn.ENTER) (listener?.enterAction() ?: EnterAction.NEWLINE).icon else fn.id
     private fun tapOf(k: Key) = if (k === tappedKey) keyTapT.value else 1f
 
     private fun finishSwap() {
@@ -182,7 +228,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val changed = newRows !== rows
         rows = newRows
         mathMode = math
-        pressAnim.clear()
+        dropPresses()
         // The next down event can arrive before Android runs layout. Update hit testing
         // and the virtual keys immediately, using the current bounds until those change.
         preparedRows = changed && width > 0 && height > 0
@@ -238,8 +284,109 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
             }
             y += kh + rg
         }
-        surfaceShader = null
+        face.clear()
+        sizeLayers()
         readerChanged()
+    }
+
+    // ---- a key under the finger, on a small view of its own ------------------------------
+
+    /**
+     * Typing is mostly one key going down and coming back up, a dozen frames each time. Drawn on
+     * the board, every one of those frames would paint all the other keys again. So a pressed key
+     * is drawn on a view just its size, laid over the board: first the ground, which hides the
+     * resting key below, then the key as the finger has it. The board itself is not touched until
+     * something on it really changes. Three of them, for thumbs that overlap.
+     */
+    private inner class PressLayer : View(context) {
+        init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO; isClickable = false; isFocusable = false }
+        var key: Key? = null
+        private val ground = Paint()
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(event: MotionEvent) = false
+
+        /** Moves over the key drawn in [r]. */
+        fun over(r: RectF) {
+            val m = layerMargin
+            val tx = this@KeyboardView.left + this@KeyboardView.translationX + r.left - m
+            val ty = this@KeyboardView.top + this@KeyboardView.translationY + r.top - m
+            if (translationX != tx) translationX = tx
+            if (translationY != ty) translationY = ty
+        }
+
+        override fun onDraw(c: Canvas) {
+            val k = key ?: return
+            val i = keys.indexOf(k)
+            val p = presses[k]
+            if (i < 0 || p == null || p.layer !== this) { key = null; return }
+            val r = rects[i]
+            over(r)
+            readLook()
+            c.save()
+            c.translate(layerMargin - r.left, layerMargin - r.top)
+            // whole pixels: half a pixel of it would lie over the paper's grain as a seam
+            val l = floor(r.left - dp(0.4f) - 1f); val t = floor(r.top - 1f)
+            val e = ceil(r.right + dp(0.4f) + 1f); val b = ceil(r.bottom + face.reach(look.paper) + 1f)
+            ground.color = theme.background
+            c.drawRect(l, t, e, b, ground)
+            if (look.paper) Paper.grain(c, l, t, e, b, theme.dark)
+            drawKey(c, i, p)
+            c.restore()
+            when {
+                moving(k, p) -> postInvalidateOnAnimation()
+                // back at rest: the board's own key shows again
+                k !== active -> { presses.remove(k); key = null; postInvalidateOnAnimation() }
+            }
+        }
+    }
+
+    private val layers = ArrayList<PressLayer>()
+    /** Room around a key on its layer: for its shadow, never as far as the next key. */
+    private val layerMargin get() = dp(4f)
+
+    private val addLayers = Runnable {
+        val host = parent as? android.widget.FrameLayout ?: return@Runnable
+        // the number pad lays its own two children out by hand
+        if (host is NumPadView || !isAttachedToWindow || keys.isEmpty()) return@Runnable
+        while (layers.size < 3) layers += PressLayer()
+        val at = host.indexOfChild(this) + 1
+        for (l in layers) if (l.parent !== host) {
+            (l.parent as? android.view.ViewGroup)?.removeView(l)
+            host.addView(l, at, android.widget.FrameLayout.LayoutParams(1, 1, android.view.Gravity.TOP or android.view.Gravity.LEFT))
+        }
+        sizeLayers()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        // the parent is still adding this view: its other children wait a moment
+        handler.post(addLayers)
+    }
+
+    /** One size for all of them, the widest key's, so that a press only moves a layer and never lays anything out. */
+    private fun sizeLayers() {
+        if (layers.isEmpty()) return
+        var w = 0f; var h = 0f
+        for (i in keys.indices) if (keys[i].fn != Fn.SPACE) { w = max(w, rects[i].width()); h = max(h, rects[i].height()) }
+        val lw = (w + 2 * layerMargin).toInt() + 1; val lh = (h + 2 * layerMargin).toInt() + 1
+        for (l in layers) {
+            val lp = l.layoutParams ?: continue
+            if (lp.width != lw || lp.height != lh) { lp.width = lw; lp.height = lh; handler.post { if (l.layoutParams === lp) l.layoutParams = lp } }
+        }
+    }
+
+    /** A free layer for the key in [r], or null when it is drawn on the board: the board moves as a whole now, or there is none ready. */
+    private fun layerFor(k: Key, r: RectF): PressLayer? {
+        if (k.fn == Fn.SPACE || ghost != null || trackpad.value > 0f || labelsAlpha.running || alpha < 1f) return null
+        val need = layerMargin * 2
+        val ready = layers.filter { it.parent === parent && it.isLaidOut && it.width >= r.width() + need && it.height >= r.height() + need }
+        // all three busy: the one whose key is only drying gives way
+        val l = ready.firstOrNull { it.key == null } ?: ready.firstOrNull { it.key !== active } ?: return null
+        l.key?.let { presses.remove(it) }
+        l.key = k
+        l.over(r)
+        return l
     }
 
     // ---- drawing ------------------------------------------------------------------------
@@ -256,40 +403,37 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private val tmpRect = RectF()
     private val bounds = Rect()
 
-    /**
-     * The keys' material: light from above, so a key's face is a touch brighter at the top than
-     * at the bottom (a few percent, felt more than seen), with a hairline of light along its top
-     * edge at night. One shader serves every key of a row height; it is moved to each key.
-     */
-    private var surfaceShader: android.graphics.LinearGradient? = null
-    private var shaderFor = 0
-    private val shaderMatrix = android.graphics.Matrix()
 
-    private fun surfaceShader(t: KbTheme, h: Float, paper: Boolean): android.graphics.Shader {
-        val key = (t.surface * 31 + h.toInt()) * 2 + if (paper) 1 else 0
-        surfaceShader?.let { if (shaderFor == key) return it }
-        // 纸墨 is matte paper: no sheen, at most a breath of shading; the modern keys are molded
-        // at night a key catches a little light along its top, so it reads clear of the ground
-        val top = if (t.dark) Colors.blend(t.surface, android.graphics.Color.WHITE, if (paper) 0.04f else 0.06f) else t.surface
-        val bottom = if (paper) (if (t.dark) t.surface else Colors.blend(t.surface, t.background, 0.04f))
-            else if (t.dark) t.surface else Colors.blend(t.surface, t.background, 0.22f)
-        return android.graphics.LinearGradient(0f, 0f, 0f, h, top, bottom, android.graphics.Shader.TileMode.CLAMP)
-            .also { surfaceShader = it; shaderFor = key }
-    }
+    private val shaderMatrix = android.graphics.Matrix()
 
     /** The settings the keys are drawn with, read once a frame (not once a key). */
     private class Look {
         var hintMode = "all"; var labelScale = 1f; var hintScale = 1f; var showAllHints = false; var saySize = 1f
+        var paper = false; var borders = true; var radius = 0f; var pressedFace = 0
+        /** How far the keys have melted into the trackpad, and how strong their labels are. */
+        var pad = 0f; var labels = 1f
     }
     private val look = Look()
 
-    override fun onDraw(c: Canvas) {
+    private fun readLook() {
         val t = theme
-        val paper = prefs.style == "paper"
         look.hintMode = prefs.hintMode; look.labelScale = prefs.labelScale; look.hintScale = prefs.hintScale; look.showAllHints = prefs.showAllHints
         look.saySize = prefs.kaySaySize
+        look.paper = prefs.style == "paper"
+        look.radius = dp(prefs.keyRadiusDp)
+        look.borders = prefs.keyBorders
+
+        // Pressed keys pick up a little of the custom ink. Keep enough contrast for a dark keyboard.
+        look.pressedFace = Colors.blend(t.surfacePressed, t.accent, if (t.dark) 0.10f else 0.06f)
+        look.pad = trackpad.value
+        look.labels = labelsAlpha.value * (1f - 0.88f * look.pad)
+    }
+
+    override fun onDraw(c: Canvas) {
+        val t = theme
+        readLook()
         c.drawColor(t.background)
-        if (paper) Paper.grain(c, width, height, t.dark)
+        if (look.paper) Paper.grain(c, 0f, 0f, width.toFloat(), height.toFloat(), t.dark)
         val g = ghost
         val sp = swap.value
         if (g != null) {
@@ -298,89 +442,110 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
             c.saveLayerAlpha(0f, 0f, width.toFloat(), height.toFloat(), (sp * 255).toInt().coerceIn(0, 255))
             c.translate(0f, dp(3f) * (1f - sp))
         }
-        val r = dp(prefs.keyRadiusDp)
-        val borders = prefs.keyBorders
-        val shadowDy = dp(if (paper) 0.6f else 1.2f)
-        // Pressed keys pick up the custom ink. Keep enough contrast for a dark keyboard.
-        val pressedFace = Colors.blend(t.surfacePressed, t.accent, if (t.dark) 0.16f else 0.12f)
-        // pressed, a key goes down onto the board: a little smaller, a little lower, its shadow gone
-        val pressInset = dp(1.1f)
-        val pressDy = dp(0.7f)
-        val tp = trackpad.value
-        val la = labelsAlpha.value * (1f - 0.88f * tp)
         // what moves for long (the trackpad, the space key's swipe, a language sliding in) asks for the
         // screen's highest rate; a key's press and an icon's tap motion are short and do not
         var moving = trackpad.running || spaceSwap.running
-        var animating = labelsAlpha.running || keyTapT.running
+        var animating = labelsAlpha.running
         if (spaceOffset.running) { spaceOffset.step(); moving = true }
         for (i in keys.indices) {
             val k = keys[i]
-            val rect = rects[i]
-            val press = pressAnim[k]
-            val pv = press?.value ?: 0f
-            if (press?.running == true) animating = true
-            val armed = k.fn == Fn.BACKSPACE && bsArmed != null
-            val alternate = if (k === active && mode == Mode.PRESS) flick?.let { k.flicks[it] } else null
-            val style = when {
-                armed || alternate != null -> KeyStyle.ACTION
-                k.fn == Fn.SHIFT && shiftOn() || k.fn == Fn.LOCK && lockOn -> KeyStyle.TINT
-                k.fn == Fn.ENTER && listener?.stripActionActive() == true -> KeyStyle.FUNC
-                else -> k.style
-            }
-            val inset = pressInset * pv
-            val sink = pressDy * pv
-            val kr = tmpRect.apply { set(rect.left + inset, rect.top + inset + sink, rect.right - inset, rect.bottom - inset + sink) }
-            var fill = when (style) {
-                KeyStyle.NORMAL -> Colors.blend(t.surface, pressedFace, pv)
-                KeyStyle.FUNC, KeyStyle.SOFT -> Colors.blend(t.soft, t.softPressed, pv)
-                KeyStyle.ACTION -> if (alternate != null) t.accent else Colors.blend(t.accent, t.accentPressed, pv)
-                KeyStyle.TINT -> Colors.blend(t.accentSoft, t.accent, pv * 0.3f)
-            }
-            // the trackpad: every key but space melts into the same soft surface
-            val isSpace = k.fn == Fn.SPACE
-            if (tp > 0f && !isSpace) fill = Colors.blend(fill, t.soft, tp)
-            if (style == KeyStyle.NORMAL && borders && (tp < 1f || isSpace)) {
-                keyPaint.color = Colors.fade(t.shadow, (if (isSpace) 1f else 1f - tp) * (1f - pv))
-                val sd = shadowDy * (1f - pv)
-                c.drawRoundRect(kr.left, kr.top + sd, kr.right, kr.bottom + sd, r, r, keyPaint)
-            }
-            keyPaint.color = fill
-            if (style == KeyStyle.NORMAL && pv < 0.01f && tp < 0.01f) {
-                // at rest, a solid key shows its material; pressed or melting, the plain fill
-                val sh = surfaceShader(t, rect.height(), paper)
-                shaderMatrix.setTranslate(0f, rect.top); sh.setLocalMatrix(shaderMatrix)
-                keyPaint.shader = sh
-                c.drawRoundRect(kr, r, r, keyPaint)
-                keyPaint.shader = null
-                if (t.dark && !paper) {
-                    keyPaint.color = Colors.alpha(android.graphics.Color.WHITE, 0x12)
-                    c.drawRoundRect(kr.left + r * 0.6f, kr.top, kr.right - r * 0.6f, kr.top + dp(1f), dp(0.5f), dp(0.5f), keyPaint)
-                }
-            } else c.drawRoundRect(kr, r, r, keyPaint)
-            if (paper && style == KeyStyle.NORMAL && tp < 0.01f) {
-                // the edge of a sheet of paper: a hairline, warm, instead of a plastic shine
-                keyPaint.style = android.graphics.Paint.Style.STROKE; keyPaint.strokeWidth = dp(0.75f)
-                keyPaint.color = if (t.dark) Colors.alpha(0xECE5D8.toInt() or (0xFF shl 24), 0x0A) else Colors.alpha(0x5B4A36 or (0xFF shl 24), 0x16)
-                c.drawRoundRect(kr, r, r, keyPaint)
-                keyPaint.style = android.graphics.Paint.Style.FILL
-            }
-            val ink = when (style) {
-                KeyStyle.ACTION -> t.onAccent
-                KeyStyle.TINT -> t.accent
-                KeyStyle.FUNC -> t.inkSoft
-                else -> t.ink
-            }
-            when {
-                isSpace -> drawSpace(c, kr, k.label, tp, base = rect, moving = takingSnapshot || (g != null && sp < 1f))
-                alternate != null -> drawFlick(c, kr, flickLabel(k, alternate), la)
-                else -> drawKeyContent(c, k, kr, la, ink)
-            }
+            val press = presses[k]
+            // one with a layer of its own is at rest here: its layer lies over it
+            drawKey(c, i, press?.takeIf { it.layer == null })
+            if (press == null) continue
+            if (press.layer != null) press.layer.invalidate()
+            else if (moving(k, press)) animating = true
+            else if (k !== active) presses.remove(k)
         }
         if (g != null) {
             c.restore()
             if (sp < 1f) moving = true else finishSwap()
         }
         if (moving) postInvalidateOnAnimation() else if (animating) postShortFrame()
+    }
+
+    /** Draws key [i] as [press] has it (null: at rest). */
+    private fun drawKey(c: Canvas, i: Int, press: Press?) {
+        val t = theme
+        val k = keys[i]
+        val rect = rects[i]
+        val r = look.radius
+        val tp = look.pad
+        val pv = press?.down?.value ?: 0f
+        val armed = press != null && k.fn == Fn.BACKSPACE && bsArmed != null
+        val alternate = if (press != null && k === active && mode == Mode.PRESS) flick?.let { k.flicks[it] } else null
+        val style = when {
+            armed || alternate != null -> KeyStyle.ACTION
+            k.fn == Fn.SHIFT && shiftOn() || k.fn == Fn.LOCK && lockOn || k.fn != null && k.fn == openFn -> KeyStyle.TINT
+            k.fn == Fn.ENTER && listener?.stripActionActive() == true -> KeyStyle.FUNC
+            // 回车 lights up when it does something: sends, searches, goes on. A plain new line is
+            // no news, and the one bright thing on the board should be. On paper it is the seal, always red
+            k.fn == Fn.ENTER && !look.paper && (listener?.enterAction() ?: EnterAction.NEWLINE) == EnterAction.NEWLINE -> KeyStyle.TINT
+            else -> k.style
+        }
+        // pressed, a key goes down onto the board: a little smaller, a little lower, its shadow gone
+        val inset = dp(1.1f) * pv
+        val sink = dp(0.7f) * pv
+        val kr = tmpRect.apply { set(rect.left + inset, rect.top + inset + sink, rect.right - inset, rect.bottom - inset + sink) }
+        var fill = when (style) {
+            KeyStyle.NORMAL -> Colors.blend(t.surface, look.pressedFace, pv)
+            KeyStyle.FUNC, KeyStyle.SOFT -> Colors.blend(t.soft, t.softPressed, pv)
+            KeyStyle.ACTION -> if (alternate != null) t.accent else Colors.blend(t.accent, t.accentPressed, pv)
+            KeyStyle.TINT -> Colors.blend(t.accentSoft, t.accent, pv * 0.3f)
+        }
+        // the trackpad: every key but space melts into the same soft surface
+        val isSpace = k.fn == Fn.SPACE
+        if (tp > 0f && !isSpace) fill = Colors.blend(fill, t.soft, tp)
+        if ((style == KeyStyle.NORMAL || style == KeyStyle.ACTION) && look.borders && (tp < 1f || isSpace)) face.shadow(c, kr, r, t, look.paper, (if (isSpace) 1f else 1f - tp) * (1f - pv))
+        // at rest, a solid key shows its material; pressed or melting, the plain fill
+        val whole = style == KeyStyle.NORMAL && pv < 0.01f && tp < 0.01f
+        if (whole) face.fill(c, kr, r, t, look.paper, rect.top, rect.height())
+        else if (style == KeyStyle.ACTION && tp < 0.01f && alternate == null && !armed) face.accent(c, kr, r, t, look.paper, fill, rect.top, rect.height())
+        else { keyPaint.color = fill; c.drawRoundRect(kr, r, r, keyPaint) }
+        if (press != null && alternate == null && !armed) drawInk(c, kr, r, style, press)
+        if (!whole && look.paper && style == KeyStyle.NORMAL && tp < 0.01f) face.edge(c, kr, r, t)
+        val ink = when (style) {
+            KeyStyle.ACTION -> t.onAccent
+            KeyStyle.TINT -> t.accent
+            KeyStyle.FUNC -> t.inkSoft
+            else -> t.ink
+        }
+        when {
+            isSpace -> drawSpace(c, kr, k.label, tp, base = rect, moving = takingSnapshot || (ghost != null && swap.value < 1f))
+            alternate != null -> drawFlick(c, kr, flickLabel(k, alternate), look.labels)
+            else -> drawKeyContent(c, k, kr, look.labels, ink, if (press != null) tapOf(k) else 1f)
+        }
+    }
+
+    private val inkPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var inkShader: android.graphics.RadialGradient? = null
+    private var inkFor = 0
+
+    /**
+     * 落墨: a drop of ink where the finger landed, spreading into the key and drying as it lifts.
+     * The accent's own tint on the modern keys, thinned ink on paper; under a thumb it is hardly
+     * seen, and what is left as the thumb goes says which key took the tap.
+     */
+    private fun drawInk(c: Canvas, r: RectF, radius: Float, style: KeyStyle, p: Press) {
+        val a = p.ink.value
+        if (a < 0.01f) return
+        val t = theme
+        val color = when {
+            style == KeyStyle.ACTION -> Colors.alpha(t.onAccent, 0x42)
+            look.paper -> Colors.alpha(t.ink, if (t.dark) 0x2A else 0x24)
+            else -> Colors.alpha(t.accent, if (t.dark) 0x4C else 0x30)
+        }
+        val sh = inkShader?.takeIf { inkFor == color } ?: android.graphics.RadialGradient(0f, 0f, 1f,
+            intArrayOf(color, Colors.fade(color, 0.62f), Colors.alpha(color, 0)), floatArrayOf(0f, 0.55f, 1f), android.graphics.Shader.TileMode.CLAMP)
+            .also { inkShader = it; inkFor = color }
+        val reach = max(r.width(), r.height()) * (0.55f + 0.75f * p.spread.value)
+        shaderMatrix.setScale(reach, reach)
+        shaderMatrix.postTranslate(p.x.coerceIn(r.left, r.right), p.y.coerceIn(r.top, r.bottom))
+        sh.setLocalMatrix(shaderMatrix)
+        inkPaint.shader = sh
+        inkPaint.alpha = (255 * a).toInt().coerceIn(0, 255)
+        c.drawRoundRect(r, radius, radius, inkPaint)
+        inkPaint.shader = null
     }
 
     private fun shiftOn() = listener?.shiftState()?.on == true
@@ -390,6 +555,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     fun displayLabel(k: Key): String {
         val m = k.main ?: return k.label ?: ""
+        listener?.keyWord(k)?.let { return it }
         val s = k.label ?: m.label
         return if (!mathMode && k.isLetter && shiftOn()) s.uppercase() else s
     }
@@ -420,7 +586,8 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         }
     }
 
-    private fun drawKeyContent(c: Canvas, k: Key, rect: RectF, labelAlpha: Float, ink: Int) {
+    /** [motion] is how far the icon's little motion after a tap has run (1: at rest). */
+    private fun drawKeyContent(c: Canvas, k: Key, rect: RectF, labelAlpha: Float, ink: Int, motion: Float) {
         val cx = rect.centerX()
         val cy = rect.centerY()
         val a = (255 * labelAlpha).toInt()
@@ -441,7 +608,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 fn == Fn.SHIFT -> {
                     val st = listener?.shiftState() ?: Shift.OFF
                     if (st.on) { iconPaint.color = theme.accent; iconPaint.alpha = a }
-                    Icons.draw(c, "shift", cx, cy, dp(Ui.KEY_ICON), iconPaint, filled = st.on, t = tapOf(k))
+                    Icons.draw(c, "shift", cx, cy, dp(Ui.KEY_ICON), iconPaint, filled = st.on, t = motion)
                     // caps lock: a bar under the arrow
                     if (st == Shift.LOCKED) c.drawRoundRect(cx - dp(6f), cy + dp(12f), cx + dp(6f), cy + dp(13.6f), dp(1f), dp(1f), iconPaint)
                 }
@@ -449,16 +616,19 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                     if (lockOn) { iconPaint.color = theme.accent; iconPaint.alpha = a }
                     Icons.draw(c, if (lockOn) "lock" else "unlock", cx, cy, dp(Ui.KEY_ICON), iconPaint)
                 }
-                k.label != null || !Icons.all.containsKey(fn.id) -> {
+                k.label != null || !Icons.all.containsKey(iconOf(fn)) || (fn == Fn.ENTER && listener?.keyWord(k) != null) -> {
                     val tint = k.style == KeyStyle.TINT
-                    textPaint.textSize = min(sp(Ui.KEY_WORD * look.labelScale), rect.height() * 0.6f)
-                    textPaint.typeface = if (tint) Ui.medium else Ui.regular
-                    val label = k.label ?: fn.id
-                    fitText(label, rect.width() - dp(8f), textPaint)
-                    drawText(c, label, cx, cy, textPaint)
+                    val label = k.label ?: listener?.keyWord(k) ?: fn.id
+                    word(c, label, rect, if (tint) Ui.medium else Ui.regular)
                 }
-                else -> Icons.draw(c, fn.id, cx, cy, dp(Ui.KEY_ICON), iconPaint, t = tapOf(k))
+                else -> Icons.draw(c, iconOf(fn), cx, cy, dp(Ui.KEY_ICON), iconPaint, t = motion)
             }
+            return
+        }
+        // a character key that says in a word what it does just now (分词)
+        listener?.keyWord(k)?.let {
+            textPaint.color = theme.accent; textPaint.alpha = a
+            word(c, it, rect, Ui.medium)
             return
         }
         val label = displayLabel(k)
@@ -536,6 +706,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 c.drawText(h, x + hintPaint.measureText(h) / 2 - bounds.exactCenterX(), baselineFor(top, hintPaint), hintPaint)
             } else if (h.codePointCount(0, h.length) == 1 && !h[0].isLetterOrDigit()) {
                 // punctuation: center the ink, not the glyph box (、 and ， sit low in theirs)
+                if (hintPaint.typeface === Ui.regular) hintPaint.textSize *= optical(h)
                 hintPaint.getTextBounds(h, 0, h.length, bounds)
                 val ink = max(bounds.width().toFloat(), hintPaint.textSize * 0.45f)
                 drawByBounds(c, h, rect.right - ink / 2 - dp(6f), top, hintPaint)
@@ -546,6 +717,39 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 else drawText(c, h, rect.right - w / 2 - dp(6f), top, hintPaint)
             }
         }
+    }
+
+    private val opticalSizes = HashMap<String, Float>()
+    private var opticalFor: android.graphics.Typeface? = null
+
+    /**
+     * How much larger or smaller to draw the mark [s] in a key's corner so that all of them look
+     * one size. A font makes ～ @ % as wide as a letter and “ * 、 specks beside them. Measured
+     * against a digit, and only part of the way: a small mark stays the smaller one.
+     */
+    private fun optical(s: String): Float {
+        if (opticalFor !== hintPaint.typeface) { opticalSizes.clear(); opticalFor = hintPaint.typeface }
+        return opticalSizes.getOrPut(s) {
+            hintPaint.getTextBounds("8", 0, 1, bounds)
+            val digit = bounds.height().toFloat().coerceAtLeast(1f)
+            hintPaint.getTextBounds(s, 0, s.length, bounds)
+            val w = bounds.width() / digit; val h = bounds.height() / digit
+            val over = max(w / 0.84f, h / 1.06f)
+            val span = max(w, h)
+            when {
+                over > 1f -> Math.pow(over.toDouble(), -0.7).toFloat()
+                span in 0.05f..0.64f -> Math.pow(0.64 / span, 0.5).toFloat().coerceAtMost(1.24f)
+                else -> 1f
+            }
+        }
+    }
+
+    /** A word on a key, at the size every function key's word has. */
+    private fun word(c: Canvas, s: String, rect: RectF, face: android.graphics.Typeface) {
+        textPaint.textSize = min(sp(Ui.KEY_WORD * look.labelScale), rect.height() * 0.6f)
+        textPaint.typeface = face
+        fitText(s, rect.width() - dp(8f), textPaint)
+        drawText(c, s, rect.centerX(), rect.centerY(), textPaint)
     }
 
     private fun drawHint(c: Canvas, value: String, x: Float, y: Float, w: Float, size: Float) {
@@ -802,6 +1006,12 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         layer.invalidate()
     }
 
+    /** 小K felt something (a key, a pat): only the shark is painted again, not the keys around it. */
+    fun sharkChanged() {
+        val l = layer
+        if (l != null && l.on && l.parent === parent) l.invalidate() else if (listener?.kayOnSpace() == true) invalidate()
+    }
+
     // ---- touch --------------------------------------------------------------------------
 
     private enum class Mode { NONE, PRESS, POPUP, CURSOR, SPACE_SWIPE, BS_GESTURE, BS_REPEAT, CANCELLED }
@@ -872,7 +1082,34 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     private fun keyAt(x: Float, y: Float): Int {
-        for (i in rects.indices) if (rects[i].contains(x, y)) return adapted(i, x, y)
+        val on = under(x, y)
+        if (on < 0 || !learnable(keys[on])) return on
+        val learned = adapted(on, x, y)
+        val odds = listener?.nextLetters() ?: return learned
+        return likelier(learned, x, y, odds)
+    }
+
+    /** 智能落点: [own], or the letter beside it that explains the tap better ([TapReader]). */
+    private fun likelier(own: Int, x: Float, y: Float, odds: LetterOdds): Int {
+        val r = rects[own]
+        val w = r.width() + gap; val h = r.height() + rowGap
+        if (TapReader.certain((x - r.centerX()) / w, (y - r.centerY()) / h)) return own
+        var best = own; var top = Float.NEGATIVE_INFINITY
+        for (i in rects.indices) {
+            val k = keys[i]
+            val q = rects[i]
+            if (!learnable(k) || (i != own && !TapReader.reaches((x - q.centerX()) / w, (y - q.centerY()) / h))) continue
+            center[0] = q.centerX(); center[1] = q.centerY()
+            if (learnTaps) touch?.center(k.main!!.text, q, center)
+            val s = TapReader.score((x - center[0]) / w, (y - center[1]) / h, odds.of(k.main!!.text[0]))
+            if (s > top) { top = s; best = i }
+        }
+        return best
+    }
+
+    /** The key at ([x], [y]) by the shapes alone, or the nearest one to a tap in the gaps; -1 when none is near. */
+    private fun under(x: Float, y: Float): Int {
+        for (i in rects.indices) if (rects[i].contains(x, y)) return i
         // fall back to the nearest key so taps in the gaps still count
         var best = -1
         var bd = Float.MAX_VALUE
@@ -952,8 +1189,11 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         downTime = SystemClock.uptimeMillis()
         flick = null
         mode = Mode.PRESS
-        pressAnim.getOrPut(k) { Tween() }.animateTo(1f, dur(Motion.PRESS))
-        invalidate()
+        val press = presses.getOrPut(k) { Press(layerFor(k, rects[hit])) }
+        press.x = x; press.y = y
+        press.down.animateTo(1f, dur(Motion.PRESS))
+        if (Motion.on(prefs)) { press.spread.set(0f); press.spread.animateTo(1f, dur(Motion.INK), Motion.ENTER); press.ink.set(1f) }
+        repaint(press)
         listener?.onPress(k)
         if (k.main != null && prefs.keyPreview) overlay?.showPreview(previewRect(rects[hit]), displayLabel(k), null)
         val delay = LongPress.delay(if (k.fn == Fn.BACKSPACE) 420 else prefs.longPressMs)
@@ -964,9 +1204,11 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         locateIn(overlay)
         val w = max(r.width() * 1.12f, dp(48f))
         val h = keyH * 1.15f
-        val cx = r.centerX() + layerOffset[0]
+        // the bubbles of q and p stay whole: pushed in from the edge instead of cut by it
+        val edge = dp(3f)
+        val left = (r.centerX() + layerOffset[0] - w / 2).coerceIn(edge, max(edge, layerOffset[0] + width - w - edge))
         val top = r.top + layerOffset[1] - h - dp(6f)
-        return RectF(cx - w / 2, top, cx + w / 2, top + h)
+        return RectF(left, top, left + w, top + h)
     }
 
     private fun move(x: Float, y: Float) {
@@ -1009,7 +1251,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 if (armed != bsArmed) {
                     bsArmed = armed
                     if (armed != null) listener?.onFeedback(Feel.GESTURE)
-                    invalidate()
+                    repaint(presses[k])
                 }
             }
             Mode.BS_REPEAT, Mode.CANCELLED, Mode.NONE -> {}
@@ -1023,15 +1265,14 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                     mode = Mode.CANCELLED
                     flick = null
                     overlay?.hidePreview()
-                    pressAnim[k]?.animateTo(0f, dur(Motion.RELEASE))
+                    lift(k)
                     listener?.onFeedback(Feel.CANCEL)
-                    invalidate()
                     return
                 }
                 if (hypot(dx, dy) < threshold) {
                     if (flick != null) {
                         flick = null
-                        invalidate()
+                        repaint(presses[k])
                         if (k.main != null && prefs.keyPreview) overlay?.showPreview(previewRect(activeRect!!), displayLabel(k), null)
                     }
                 } else {
@@ -1047,7 +1288,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                             val d = if (abs(dx) > abs(dy)) (if (dx > 0) Dir.RIGHT else Dir.LEFT) else (if (dy > 0) Dir.DOWN else Dir.UP)
                             if (d != flick) {
                                 flick = d
-                                invalidate()
+                                repaint(presses[k])
                                 val out = k.flicks[d]
                                 if (prefs.keyPreview) overlay?.showPreview(previewRect(activeRect!!),
                                     out?.let { flickLabel(k, it) } ?: displayLabel(k), if (out != null) d else null)
@@ -1097,7 +1338,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         handler.removeCallbacks(longPressRunnable)
         handler.removeCallbacks(repeatRunnable)
         val k = active
-        if (k != null) pressAnim[k]?.animateTo(0f, dur(Motion.RELEASE), Motion.ENTER)
+        if (k != null) lift(k)
         overlay?.hidePreview()
         // held much longer than a tap without anything to pick: treated as a change of mind
         val heldTooLong = prefs.holdCancelMs > 0 && SystemClock.uptimeMillis() - downTime > prefs.holdCancelMs
@@ -1144,6 +1385,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         // the label springs home from wherever the finger left it
         spaceOffset.enabled = Motion.on(prefs)
         if (spaceOffset.value != 0f) spaceOffset.animateTo(0f)
+        val board = cursorMode || k?.fn == Fn.SPACE
         if (cursorMode) {
             cursorMode = false
             trackpad.animateTo(0f, dur(Motion.RELEASE), Motion.ENTER)
@@ -1153,7 +1395,8 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         active = null
         activeRect = null
         pointerId = -1
-        invalidate()
+        // a key's way back up is its own layer's business; space and the trackpad are the board's
+        if (board || k == null) invalidate() else repaint(presses[k])
     }
 
     override fun onDetachedFromWindow() {
@@ -1165,6 +1408,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         spare?.recycle(); spare = null
         paintedSpaceLabel = null
         if (mode != Mode.NONE) finish(commit = false)
+        dropPresses()
         handler.removeCallbacksAndMessages(null)
     }
 }
