@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -23,11 +25,13 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -40,6 +44,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -52,6 +58,7 @@ import com.kk.shurufa.Tool
 import com.kk.shurufa.ime.HapticEvent
 import com.kk.shurufa.ime.Haptics
 import com.kk.shurufa.keyboard.KbTheme
+import com.kk.shurufa.online.FontPack
 import kotlin.math.roundToInt
 
 // 设置 · 外观, 动效, 振动与声音, 手势 and 工具栏.
@@ -108,7 +115,7 @@ internal fun LookPage(prefs: Prefs) {
     }
 }
 
-/** 字体: one font for keys, candidates and panels; 自选 takes a .ttf or .otf from the phone. */
+/** 字体: one font for keys, candidates and panels; 自选 takes a .ttf or .otf from the phone, and a few can be downloaded. */
 @Composable
 private fun FontChoice(prefs: Prefs) {
     val ctx = LocalContext.current
@@ -148,6 +155,44 @@ private fun FontChoice(prefs: Prefs) {
             pick.launch(arrayOf("font/*", "application/x-font-ttf", "application/x-font-otf", "application/octet-stream"))
         }
         error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        Column { for (f in FontPack.ALL) FontRow(f, chosen = v == f.id, choose = { v = f.id; prefs.put(Prefs.CAND_FONT, f.id) }) {
+            f.delete(ctx)
+            if (v == f.id) { v = def; prefs.sp.edit().remove(Prefs.CAND_FONT).apply() }
+        } }
+    }
+}
+
+/** A font that can be downloaded, its name written in it. A tap fetches it and then uses it. */
+@Composable
+private fun FontRow(font: FontPack, chosen: Boolean, choose: () -> Unit, delete: () -> Unit) {
+    val ctx = LocalContext.current
+    val now by androidx.compose.runtime.rememberUpdatedState(choose)
+    val progress = font.progress
+    var have by remember(progress == null) { mutableStateOf(font.installed(ctx)) }
+    val app = ctx.applicationContext
+    fun tap() { if (have) choose() else if (progress == null) font.fetch(app) { now() } }
+    Column(Modifier.fillMaxWidth().tapRow().clickable(enabled = progress == null) { tap() }.padding(vertical = 6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f)) {
+                Image(painterResource(font.sample), font.name, Modifier.height(26.dp),
+                    colorFilter = ColorFilter.tint(if (chosen && have) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface))
+                Text(when {
+                    progress != null -> "正在下载 ${(progress * 100).toInt()}%"
+                    font.problem != null -> font.problem!!
+                    chosen && !have -> "还没下载，先用黑体"
+                    else -> font.note
+                }, style = MaterialTheme.typography.bodySmall, color = if (font.problem != null && progress == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            when {
+                progress != null -> TextButton(onClick = { font.stop() }) { Text("停止") }
+                have -> {
+                    if (chosen) Icon(Icons.Filled.Check, "正在用", tint = MaterialTheme.colorScheme.primary)
+                    TextButton(onClick = { delete(); have = false }) { Text("删除") }
+                }
+                else -> TextButton(onClick = { tap() }) { Text("下载 ${font.megabytes} MB") }
+            }
+        }
+        if (progress != null) LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
     }
 }
 

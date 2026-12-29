@@ -118,7 +118,7 @@ class KeyboardRenderTest {
         val panel = com.kk.shurufa.keyboard.EditPanel(ctx, prefs)
         val d = ctx.resources.displayMetrics.density
         panel.layout(0, 0, (400 * d).toInt(), (250 * d).toInt())
-        panel.onDocumentEdge = { events += "doc=$it" }
+        panel.onLineEdge = { events += "line=$it" }
         panel.onAction = { events += it.id }
         fun send(kind: Int, x: Float) {
             val t = android.os.SystemClock.uptimeMillis()
@@ -126,7 +126,7 @@ class KeyboardRenderTest {
         }
         send(MotionEvent.ACTION_DOWN, 50f)
         idle(800)
-        assertEquals(listOf("doc=false"), events)
+        assertEquals(listOf("line=false"), events)
         send(MotionEvent.ACTION_UP, 50f)
         send(MotionEvent.ACTION_DOWN, 250f)
         send(MotionEvent.ACTION_UP, 250f)
@@ -134,7 +134,7 @@ class KeyboardRenderTest {
         send(MotionEvent.ACTION_MOVE, 50f)
         idle(800)
         send(MotionEvent.ACTION_UP, 50f)
-        assertEquals(listOf("doc=false", "end"), events)
+        assertEquals(listOf("line=false", "end"), events)
     }
 
     @Test fun flickShowsTheArmedAlternateEvenWithoutAPreviewAndCanRetreat() {
@@ -701,7 +701,7 @@ class KeyboardRenderTest {
         ecells.columns = 3; ecells.textSp = 14f; ecells.rowHeightDp = 44f
         ecells.setItems(ctx.assets.open("data/kaomoji.txt").bufferedReader().readLines().filter { it.isNotBlank() })
         panelShot("emoji_kaomoji", emo)
-        // 语音输入 (no bottom row), AI 改写, 翻译栏
+        // 语音输入 (no bottom row)
         val vp = com.kk.shurufa.keyboard.VoicePanel(ctx, prefs).apply {
             look = com.kk.shurufa.keyboard.VoicePanel.Look.LISTENING; status = "正在听 · 轻点结束"; engineName = "本机离线"
             partial = "明天下午三点在学校门口"; mode = "转文字"; canUndo = true
@@ -710,21 +710,6 @@ class KeyboardRenderTest {
         panelShot("voice", vp) { it.activeTool = Tool.MIC }
         vp.translating = true; vp.mode = "译成English"; vp.partial = "明天下午三点在学校门口"; vp.engineName = "联网 · Gemini"
         panelShot("voice_translate", vp) { it.activeTool = Tool.MIC }
-        val ap = com.kk.shurufa.keyboard.AiPanel(ctx, prefs).apply {
-            actions = com.kk.shurufa.online.AiWriter.ACTIONS.map { com.kk.shurufa.keyboard.AiPanel.Act(it.id, it.title, it.group) }
-            sourceLabel = "全文"; source = "今天天气真好我门去公园吧，顺便买点水果"; provider = "Claude · opus-5-5"; doneTitle = "纠错"
-            setResult("今天天气真好，我们去公园吧，顺便买点水果。", "今天天气真好我门去公园吧，顺便买点水果")
-        }
-        panelShot("ai", ap) { it.activeTool = Tool.AI }
-        val tstrip = com.kk.shurufa.keyboard.TranslateStrip(ctx, prefs).apply {
-            modeLabel = "翻译"; optLabel = "中文 → English"; engineName = "DeepSeek"
-            source = "明天下午三点在学校门口见"; result = "See you at the school gate at three tomorrow afternoon."; action = "commit" to "上屏"
-        }
-        val tcol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        tcol.addView(tstrip, LinearLayout.LayoutParams(-1, -2))
-        tcol.addView(CandidateBar(ctx, prefs).apply { activeTool = Tool.TRANSLATE }, LinearLayout.LayoutParams(-1, -2))
-        tcol.addView(KeyboardView(ctx, prefs).apply { listener = this@KeyboardRenderTest.listener; setRows(LayoutRepo(ctx).keyboard("zh").rows) }, LinearLayout.LayoutParams(-1, -2))
-        panelShotWrap("translate", tcol, noBar = true)
         // 长按选肤色: rows of the emoji's forms
         val d = com.kk.shurufa.ime.EmojiData(ctx).apply { load() }
         val opts = (listOf("👮") + d.variants["👮"]!!).chunked(6).map { r -> r.map { Output.of(it) } }

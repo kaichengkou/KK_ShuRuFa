@@ -9,37 +9,43 @@ import com.kk.shurufa.keyboard.GridPanel
 import com.kk.shurufa.keyboard.Key
 import com.kk.shurufa.keyboard.Output
 import com.kk.shurufa.keyboard.SheetHandle
+import com.kk.shurufa.keyboard.SyllableStrip
 import com.kk.shurufa.keyboard.TabStrip
 import com.kk.shurufa.keyboard.Ui
 
 /**
- * 展开候选: the opened candidate grid, with 声调筛选's rows above it and 收起 · 删除 · 重输 beside it.
- * Picking, the long-press menu and the tones go back to the input method.
+ * 展开候选: the opened candidate grid, with 逐字选's and 声调筛选's rows above it and 收起 · 删除 ·
+ * 重输 beside it. Picking a word, the long-press menu, the tones and a word put together character
+ * by character ([onWord]) go back to the input method.
  */
 internal class CandidatePanel(
     private val host: Host,
     private val toneFilter: ToneFilter,
+    private val picker: CharPicker,
     /** The grab bar that resizes the grid. */
     val handle: SheetHandle,
     private val pick: (Int) -> Unit,
     private val options: (Int) -> List<Output>,
     private val onOption: (Int, Output) -> Unit,
     private val onTone: (Int) -> Unit,
+    private val onWord: () -> Unit,
 ) {
     private val ctx get() = host.context
     private val prefs get() = host.prefs
     private val grid: GridPanel
     private val toneTabs: TabStrip
-    private val syllableTabs: TabStrip
+    private val slots: SyllableStrip
+    private var words: List<String> = emptyList()
+    private var notes: List<String> = emptyList()
     val view: LinearLayout
 
     init {
         grid = GridPanel(ctx, prefs).apply {
             theme = host.kbTheme; cellStyle = GridPanel.CellStyle.FLAT; columns = 8; rowHeightDp = 50f; textSp = Ui.CANDIDATE
             highlightFirst = true; overlay = host.overlay
-            onItem = { i -> pick(i) }
+            onItem = { i -> if (picker.open) pickCharacter(i) else pick(i) }
             onFeedback = { k -> host.haptics.play(if (k == Feel.POPUP) HapticEvent.POPUP else HapticEvent.LETTER) }
-            longOptions = { i -> options(i) }
+            longOptions = { i -> if (picker.open) emptyList() else options(i) }
             onLongOption = { i, o -> onOption(i, o) }
         }
         val side = host.newKeyboard().apply {
@@ -55,39 +61,66 @@ internal class CandidatePanel(
         row.addView(side, LinearLayout.LayoutParams((68f * ctx.resources.displayMetrics.density).toInt(), ViewGroup.LayoutParams.MATCH_PARENT))
         // 声调筛选, in the opened candidates only: the bar stays as it was
         toneTabs = TabStrip(ctx, prefs).apply {
-            theme = host.kbTheme; compact = true
+            theme = host.kbTheme; compact = true; quietFirst = true
             onFeedback = { host.haptics.play(HapticEvent.OPTION) }
-            onTab = { t -> onTone(t.toInt()) }
+            onTab = { t -> if (picker.open) { picker.tone = t.toInt(); sync() } else onTone(t.toInt()) }
             onVerticalDrag = { phase, y, v -> when (phase) { 0 -> handle.begin(y); 1 -> handle.drag(y); else -> handle.end(v) } }
         }
         view = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         view.addView(handle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        // with several syllables, a row above picks which one the tones are for
-        syllableTabs = TabStrip(ctx, prefs).apply {
-            theme = host.kbTheme; compact = true
+        // with several syllables, a row above has a cell for each
+        slots = SyllableStrip(ctx, prefs).apply {
+            theme = host.kbTheme
             onFeedback = { host.haptics.play(HapticEvent.OPTION) }
-            onTab = { t -> toneFilter.syllable = t.toInt(); syncTones() }
+            onWords = { if (picker.open) { picker.close(); sync() } else if (toneFilter.filtering) { toneFilter.restart(); onTone(0) } }
+            onCell = { i -> picker.open(i); sync() }
+            onDone = { onWord() }
             onVerticalDrag = { phase, y, v -> when (phase) { 0 -> handle.begin(y); 1 -> handle.drag(y); else -> handle.end(v) } }
         }
-        view.addView(syllableTabs, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        view.addView(slots, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         view.addView(toneTabs, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         view.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
     }
 
-    /** Shows [cands] with their [notes]. */
-    fun fill(cands: List<String>, notes: List<String>) {
-        grid.notes = notes
-        grid.setItems(cands)
+    /** Shows [cands] with their [notes], the candidates for [pinyin] (Rime's preedit). */
+    fun fill(pinyin: String, cands: List<String>, notes: List<String>) {
+        words = cands; this.notes = notes
+        // narrowed by tones, the words no longer say what Rime reads the pinyin as
+        picker.follow(pinyin, toneFilter.syllables(pinyin), if (toneFilter.filtering) emptyList() else cands)
+        sync()
     }
 
-    /** The tone rows of the opened candidates, or none (声调筛选 off, nothing to narrow). */
-    fun syncTones() {
-        val rows = if (prefs.toneFilter) toneFilter.rows() else null
-        syllableTabs.visibility = if (rows?.syllables != null) View.VISIBLE else View.GONE
-        toneTabs.visibility = if (rows != null) View.VISIBLE else View.GONE
-        if (rows == null) return
-        rows.syllables?.let { syllableTabs.setTabs(it, rows.syllable) }
-        toneTabs.setTabs(rows.tones, rows.tone)
+    /** The rows and the grid as things stand: the words, or the characters of the open slot. */
+    fun sync() {
+        val syl = if (prefs.toneFilter) toneFilter.syllables() else emptyList()
+        val tones = toneFilter.picked(syl)
+        slots.visibility = if (syl.size > 1) View.VISIBLE else View.GONE
+        toneTabs.visibility = if (syl.isNotEmpty()) View.VISIBLE else View.GONE
+        if (picker.open && syl.size != picker.slots.size) picker.close()
+        if (syl.size > 1) slots.set(syl.mapIndexed { i, s ->
+            SyllableStrip.Cell(picker.text(i), PinyinTones.mark(s, if (picker.open) 0 else tones[i]), picker.picked(i), toned = !picker.open && tones[i] != 0)
+        }, picker.at)
+        if (syl.isNotEmpty()) {
+            if (picker.open) toneTabs.setTabs(ToneFilter.choices(syl[picker.at]), picker.tone.toString())
+            else toneTabs.setTabs(ToneFilter.choices(syl[toneFilter.syllable]), tones[toneFilter.syllable].toString())
+        }
+        if (picker.open) {
+            val all = picker.choices()
+            grid.notes = emptyList()
+            grid.lead = all.indexOf(picker.text(picker.at))
+            grid.emptyText = if (picker.tone != 0) "没有这个声调的字" else ""
+            grid.setItems(all)
+        } else {
+            grid.notes = notes
+            grid.lead = 0
+            grid.emptyText = ""
+            grid.setItems(words)
+        }
+    }
+
+    private fun pickCharacter(i: Int) {
+        val c = picker.choices().getOrNull(i) ?: return
+        if (picker.pick(c)) onWord() else sync()
     }
 }
 

@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import com.kk.shurufa.Prefs
+import com.kk.shurufa.keyboard.Manner
 
 /** One user gesture, one utterance. Both the settings preview and the shark use this path. */
 internal class KayPlayback(
@@ -26,20 +27,20 @@ internal class KayPlayback(
 
     fun now(words: String) = current?.takeIf { it.text == words }?.now()
 
-    fun speak(words: String) {
+    fun speak(words: String, manner: Manner = Manner.PLAIN) {
         stop()
         if (words.isBlank()) return
-        play(words, useReader())
+        play(words, manner, useReader())
     }
 
-    private fun play(words: String, reading: Boolean) {
+    private fun play(words: String, manner: Manner, reading: Boolean) {
         val token = ++epoch
         fun retry(reason: String) {
             if (token != epoch) return
             stop()
             if (reading && !reason.contains("音量") && !reason.contains("静音")) {
                 notice("手机朗读暂不可用，换成小K的咿呀声")
-                play(words, false)
+                play(words, manner, false)
             } else {
                 notice(reason)
                 failed()
@@ -56,7 +57,7 @@ internal class KayPlayback(
                     retry(why)
                 } else changed()
             }
-            speaker.speak(words)
+            speaker.speak(words, manner)
             if (reading && token == epoch) handler.postDelayed({
                 if (token == epoch && speaker.text == words && speaker.now()?.preparing == true)
                     retry("朗读准备超时")

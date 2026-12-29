@@ -187,7 +187,7 @@ class PopupOverlay(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private var menuCaption: String? = null
     private var captionHeight = 0f
 
-    fun showOptionRows(key: RectF, keyH: Float, options: List<List<Output>>, fingerX: Float, fingerY: Float? = null, selectFirst: Boolean = true, caption: String? = null) {
+    fun showOptionRows(key: RectF, keyH: Float, options: List<List<Output>>, fingerX: Float, fingerY: Float? = null, selectFirst: Boolean = true, caption: String? = null, around: Boolean = false) {
         val all = options.flatten()
         if (all.isEmpty() || width <= dp(20f)) return
         words = all.any { it.text.startsWith("§") || glyphs(it.label) > 3 }
@@ -243,6 +243,7 @@ class PopupOverlay(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 rect
             }
         }
+        if (around) placeAround(key.centerX(), top, w, h)
         keyBottom = key.bottom
         selRow = if (selectFirst) 0 else -1
         selCol = selRow
@@ -255,6 +256,25 @@ class PopupOverlay(context: Context, prefs: Prefs) : KbView(context, prefs) {
         opShow.set(0f)
         opShow.animateTo(1f, dur(Motion.POP_IN), Motion.ENTER)
         invalidate()
+    }
+
+    /**
+     * Characters to choose from, the card centered over a small target: in every row the first one
+     * goes right over it and the next ones outward from there, so the likeliest is nearest.
+     */
+    private fun placeAround(x: Float, top: Float, w: Float, h: Float) {
+        val left = (x - w / 2).coerceIn(dp(4f), max(dp(4f), width - w - dp(4f)))
+        opRect = RectF(left, top, left + w, top + h)
+        mirror = false
+        val columns = rows.maxOf { it.size }
+        val home = floor((x - left - pad) / minCellW).toInt().coerceIn(0, columns - 1)
+        val outward = (0 until columns).sortedBy { 2 * abs(it - home) + if (it < home) 1 else 0 }
+        val placed = rows.map { row -> row.indices.map { outward[it] to row[it] }.sortedBy { it.first } }
+        rows = placed.map { row -> row.map { it.second } }
+        cells = placed.mapIndexed { r, row ->
+            val y = opRect.bottom - pad - (r + 1) * cellH
+            row.map { (c, _) -> RectF(left + pad + c * minCellW, y, left + pad + (c + 1) * minCellW, y + cellH) }
+        }
     }
 
     fun showOptions(key: RectF, keyH: Float, options: List<Output>, fingerX: Float, fingerY: Float? = null, selectFirst: Boolean = true) =
@@ -336,14 +356,14 @@ class PopupOverlay(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     /** A drag into the menu picks at once. Lifting on the trigger leaves it open for a tap. */
-    fun finishMenu(owner: View, choose: (Output) -> Unit) {
+    fun finishMenu(owner: View, dismissed: () -> Unit = {}, choose: (Output) -> Unit) {
         val pick = selected()?.takeIf { pickedByDrag() }
         if (pick != null) {
             hideOptions()
             choose(pick)
         } else {
             menuOwner = owner
-            stick { it?.let(choose) }
+            stick { if (it != null) choose(it) else dismissed() }
         }
     }
 

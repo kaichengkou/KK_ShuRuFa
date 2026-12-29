@@ -7,7 +7,8 @@ package com.kk.shurufa.voice
  *
  * Styles: "full" keeps the model's punctuation; "chat" drops the full stop at the end (the way
  * people type messages) and joins the next utterance with a comma; "none" removes punctuation
- * and separates with spaces. [fillers] removes hesitation sounds (嗯、呃) the model wrote down.
+ * and separates with spaces. [fillers] drops hesitation sounds (嗯、呃) and words said twice while
+ * thinking (我，我觉得).
  */
 object VoiceText {
     class Edit(val deleteBefore: Int, val insert: String)
@@ -15,6 +16,8 @@ object VoiceText {
     private val zhPunct = "，。！？、；：,.!?;:"
     private fun isCjk(c: Char) = Character.UnicodeScript.of(c.code) == Character.UnicodeScript.HAN
     private val filler = Regex("(^|(?<=[，。！？、；：,.!?\\s]))(嗯+|呃+|额+|唔+|emm+|uh+|um+)(?=$|[，、,。.\\s])[，、,。.\\s]*", RegexOption.IGNORE_CASE)
+    /** What people say twice while they think. A closed list: 谢谢, 看看 and 对对对 are meant. */
+    private val stammer = Regex("(?:^|(?<=[，。！？、；：,.!?\\s]))(我们|你们|他们|我|你|他|她|它|这个|那个|然后|因为|所以|但是|可是|如果)(?:[，、,\\s]*\\1)+(?=[，、,\\s]*[\\u4e00-\\u9fff])")
     private val spaces = Regex("[ \\t\\u00A0\\u3000]+")
     private val multiSpace = Regex("\\s+")
 
@@ -23,6 +26,9 @@ object VoiceText {
         val out = filler.replace(t, "").trim()
         return out.ifEmpty { t }
     }
+
+    /** 我，我觉得 → 我觉得. */
+    fun dropStammer(t: String): String = stammer.replace(t, "$1")
 
     private val fullPunct = "，。！？、；：…“”‘’（）《》"
 
@@ -81,7 +87,7 @@ object VoiceText {
     fun format(raw: String, before: String, continuing: Boolean, style: String, pangu: Boolean, fillers: Boolean = true): Edit {
         var t = raw.trim()
         if (t.any { isCjk(it) }) t = tidy(fullWidth(t))
-        if (fillers) t = dropFillers(t)
+        if (fillers) t = dropStammer(dropFillers(t))
         if (t.isEmpty()) return Edit(0, "")
         if (style == "none") {
             val clean = StringBuilder(t.length)

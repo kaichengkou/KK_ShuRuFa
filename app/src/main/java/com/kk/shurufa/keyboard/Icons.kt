@@ -145,6 +145,11 @@ object Icons {
         addCircle(7f, 17f, 2.8f, Path.Direction.CW); addCircle(17f, 17f, 2.8f, Path.Direction.CW)
         moveTo(9f, 15f); lineTo(17.5f, 4f); moveTo(15f, 15f); lineTo(6.5f, 4f)
     }
+    private val pen = p {
+        moveTo(4.5f, 19.5f); lineTo(5.6f, 15.2f); lineTo(15.6f, 5.2f); quadTo(17f, 3.9f, 18.4f, 5.2f); lineTo(18.8f, 5.6f); quadTo(20.1f, 7f, 18.8f, 8.4f)
+        lineTo(8.8f, 18.4f); close()
+        moveTo(13.8f, 7f); lineTo(17f, 10.2f)
+    }
     private val undo = p {
         moveTo(9f, 6f); lineTo(5f, 10f); lineTo(9f, 14f)
         moveTo(5f, 10f); lineTo(14f, 10f); quadTo(19.5f, 10f, 19.5f, 15f); quadTo(19.5f, 19.5f, 14f, 19.5f); lineTo(10f, 19.5f)
@@ -215,7 +220,7 @@ object Icons {
         "send" to send, "go" to go, "next_field" to nextField, "previous_field" to previousField,
         "incognito" to incognito, "recent" to recent, "predict" to predict, "correct" to correct,
         "voice" to mic, "check" to check, "chevron" to chevron, "search" to search, "swap" to swap, "stop" to stop, "moon" to moon, "vibrate" to vibrate, "speaker" to speaker, "mute" to mute, "grid" to grid,
-        "select_all" to selectAll, "copy" to copy, "paste" to paste, "cut" to cut, "undo" to undo,
+        "select_all" to selectAll, "copy" to copy, "paste" to paste, "cut" to cut, "undo" to undo, "pen" to pen,
         "home" to lineStart, "end" to lineEnd, "abc" to keyboardIcon,
         "quick" to quick, "close" to close, "up" to up, "down" to down, "pin" to pin,
         "backspace" to backspace, "enter" to enter, "shift" to shift, "language" to globe,

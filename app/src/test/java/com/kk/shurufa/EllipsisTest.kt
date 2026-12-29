@@ -66,11 +66,21 @@ class EllipsisTest {
             ime.onCursorMove(-2, 0)
             tap("。")
         })
-        assertEquals("甲…乙……", typing("zh") { ime, tap ->
+        // an ellipsis goes whole wherever it stands, not half of it
+        assertEquals("甲乙……", typing("zh") { ime, tap ->
             tap("甲……乙"); tap("。"); tap("。")
             ime.onCursorMove(-3, 0)
             ime.onFunction(Key(fn = Fn.BACKSPACE))
         })
+    }
+
+    @Test fun ellipsesAndDashesAreDeletedAsOneMark() {
+        for (mark in listOf("……", "——")) {
+            assertEquals("甲", typing("zh") { ime, tap -> tap("甲"); tap(mark); pause(600); ime.onFunction(Key(fn = Fn.BACKSPACE)) })
+            assertEquals("three characters are a pair and one", "甲" + mark[0], typing("zh") { ime, tap ->
+                tap("甲" + mark[0] + mark); pause(600); ime.onFunction(Key(fn = Fn.BACKSPACE)) })
+        }
+        assertEquals("a single one is a character like any other", "Да", typing("ru,zh") { ime, tap -> tap("Да…"); pause(600); ime.onFunction(Key(fn = Fn.BACKSPACE)) })
     }
 
     @Test fun aPastedEllipsisDoesNotBelongToAnEarlierDoubleTap() {
@@ -92,13 +102,18 @@ class EllipsisTest {
         })
     }
 
-    @Test fun backspaceRightAfterAnEllipsisRestoresThePeriods() {
+    @Test fun backspaceRightAfterAnEllipsisDeletesIt() {
         for ((language, mark) in listOf("zh" to "。", "ru,zh" to ".")) {
-            assertEquals("甲" + mark + mark, typing(language) { ime, tap ->
+            assertEquals("not back to two periods", "甲", typing(language) { ime, tap ->
                 tap("甲"); tap(mark); tap(mark)
                 ime.onFunction(Key(fn = Fn.BACKSPACE))
             })
         }
+        // and a period tapped after that is a period
+        assertEquals("甲。", typing("zh") { ime, tap ->
+            tap("甲"); tap("。"); tap("。")
+            ime.onFunction(Key(fn = Fn.BACKSPACE)); tap("。")
+        })
     }
 
     @Test fun threePeriodsStayOneEllipsis() {

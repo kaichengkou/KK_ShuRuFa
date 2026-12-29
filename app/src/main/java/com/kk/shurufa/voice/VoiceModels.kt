@@ -36,7 +36,8 @@ object VoiceModels {
             verifyDownloaded(part, dest, files[index].second, hashes[index])
     }
 
-    internal fun verifyDownloaded(part: File, target: File, length: Long, hash: String) {
+    /** Takes [part] for [target] if it is what it should be; [what] it is called when it is not. */
+    internal fun verifyDownloaded(part: File, target: File, length: Long, hash: String, what: String = "中文模型") {
         val digest = MessageDigest.getInstance("SHA-256")
         part.inputStream().use { input ->
             val block = ByteArray(256 * 1024)
@@ -48,9 +49,9 @@ object VoiceModels {
         }
         if (part.length() != length || digest.digest().joinToString("") { "%02x".format(it) } != hash) {
             part.delete()
-            error("中文模型校验失败，请重新下载")
+            error("${what}校验失败，请重新下载")
         }
-        check(part.renameTo(target)) { "无法保存中文模型，请检查可用空间" }
+        check(part.renameTo(target)) { "无法保存$what，请检查可用空间" }
     }
 
     /** Downloads [url] into [dest] with resume and progress (0..1 of this file). */

@@ -267,6 +267,7 @@ class ZhMemory(context: Context, private val today: () -> Int = { (System.curren
         @Volatile private var live: ZhMemory? = null
         fun clearAll(context: Context) {
             PersonalLanguageModel.clearAll(context)
+            com.kk.shurufa.voice.VoiceMemory.clearAll(context)
             live?.clear()
             File(context.filesDir, FILE).delete()
             File(context.filesDir, "$FILE.tmp").delete()

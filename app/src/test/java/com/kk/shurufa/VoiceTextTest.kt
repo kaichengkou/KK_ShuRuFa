@@ -40,6 +40,17 @@ class VoiceTextTest {
         assertEquals(0 to "嗯，明天吧。", f("嗯，明天吧。", "", false, fillers = false))
     }
 
+    @Test fun aWordSaidTwiceWhileThinkingIsWrittenOnce() {
+        assertEquals(0 to "我觉得可以。", f("我，我觉得可以。", "", false))
+        assertEquals(0 to "我们去吧。", f("我，我们去吧。", "", false))
+        assertEquals(0 to "先吃饭，然后去看电影。", f("先吃饭，然后，然后去看电影。", "", false))
+        assertEquals(0 to "这个是什么？", f("嗯，这个这个，这个是什么？", "", false))
+        assertEquals(0 to "我，我觉得可以。", f("我，我觉得可以。", "", false, fillers = false))
+        // said on purpose
+        for (s in listOf("谢谢你。", "看看这个。", "对对对，就是这样。", "超越自我，我可以。", "他说的就是你，你明白吗？", "我爱我。", "是你，是你们。"))
+            assertEquals(0 to s, f(s, "", false))
+    }
+
     @Test fun userControlsSpacingAcrossTheDictationBoundary() {
         assertEquals(0 to " iPhone", f("iPhone", "用", false, pangu = true))
         assertEquals(0 to "iPhone", f("iPhone", "用", false))

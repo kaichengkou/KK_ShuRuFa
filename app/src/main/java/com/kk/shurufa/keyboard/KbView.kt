@@ -93,6 +93,9 @@ abstract class KbView(context: Context, protected val prefs: Prefs) : View(conte
     // ---- solid things ----
     /** The one material of keys, tiles and cards. */
     internal val face = Face(resources.displayMetrics.density)
+    internal val paper get() = prefs.style == "paper"
+    /** Whether solid things throw a shadow. */
+    internal val borders get() = prefs.keyBorders
 
     /** A card things are read on: plain, on a key's own shadow. */
     protected fun drawSheet(c: Canvas, r: RectF, radius: Float, fill: Int = theme.surface, alpha: Float = 1f) {

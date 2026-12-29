@@ -56,6 +56,8 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     /** Icons drawn before RAIL labels (e.g. 查找), aligned with the items. */
     var railIcons: List<String?> = emptyList()
     var highlightFirst = false
+    /** The cell [highlightFirst] tints; -1 for none. */
+    var lead = 0
     var overlay: PopupOverlay? = null
     var longOptions: ((Int) -> List<Output>)? = null
     /** Like [longOptions], in rows (row 0 nearest the finger). Takes precedence when set. */
@@ -79,6 +81,10 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     /** Margins around and between key-like cells (default 6 dp). */
     var cellPadDp: Float? = null
     var cellGapDp: Float? = null
+    /** How far the grid is scrolled, to come back to. */
+    var position: Float
+        get() = scrollPos
+        set(v) { scroller.forceFinished(true); scrollPos = v.coerceIn(0f, maxScroll); invalidate() }
     /** Fling friction multiplier (higher stops sooner). */
     var friction = 1f
         set(v) { field = v; scroller.setFriction(ViewConfiguration.getScrollFriction() * v) }
@@ -384,7 +390,7 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     private fun drawFlatCell(c: Canvas, i: Int, s: String, r: RectF, a: Float) {
         // the word the space key commits wears the same tint here as in the row above
-        val first = highlightFirst && i == 0
+        val first = highlightFirst && i == lead
         if (i == pressed || first) {
             val rad = dp(prefs.keyRadiusDp)
             bg.color = Colors.fade(if (!first) theme.soft else if (i == pressed) Colors.blend(theme.accentSoft, theme.accent, 0.22f) else theme.accentSoft, a)

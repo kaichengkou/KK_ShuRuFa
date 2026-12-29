@@ -27,7 +27,7 @@ class ToneFilter(private val tones: PinyinTones) {
 
     /** The syllables still to be chosen for (what Rime shows after any part already picked). */
     fun syllables(preedit: String = RimeBridge.preedit()): List<String> =
-        preedit.split(' ', '\'').filter { s -> s.isNotEmpty() && s.all { it in 'a'..'z' } }
+        Preedit.syllables(preedit).filter { s -> s.all { it in 'a'..'z' } }
 
     /** Starts over when the pinyin is another one (or has another number of syllables). */
     private fun follow(input: String, count: Int, resetSyllable: Boolean) {
@@ -48,25 +48,22 @@ class ToneFilter(private val tones: PinyinTones) {
         return true
     }
 
-    /**
-     * The tone rows: the syllables (each with the tone picked for it, nǐ·hao; null with only one),
-     * and the four tones of the chosen one written on it (nī ní nǐ nì), so it is plain which
-     * character is being narrowed. Null when there is nothing to narrow.
-     */
-    class Rows(val syllables: List<Pair<String, String>>?, val syllable: String, val tones: List<Pair<String, String>>, val tone: String)
+    /** Every tone let go, back to the first syllable. */
+    fun restart() { picked = IntArray(picked.size); syllable = 0 }
 
-    fun rows(): Rows? {
-        val syl = syllables()
+    /** The tone kept for each syllable typed (0 for any), for the pinyin as it is now. */
+    fun picked(syl: List<String> = syllables()): IntArray {
         follow(RimeBridge.input(), syl.size, resetSyllable = true)
         syllable = syllable.coerceIn(0, (syl.size - 1).coerceAtLeast(0))
-        if (syl.isEmpty()) return null
-        val s = syl[syllable]
-        val vowel = s.any { it in "aeiouv" }
-        return Rows(
-            if (syl.size > 1) syl.mapIndexed { i, x -> i.toString() to PinyinTones.mark(x, picked[i]) } else null, syllable.toString(),
-            listOf("0" to "全部") + (1..4).map { t -> t.toString() to (if (vowel) PinyinTones.mark(s, t) else "ˉˊˇˋ"[t - 1].toString()) },
-            picked[syllable].toString(),
-        )
+        return picked
+    }
+
+    companion object {
+        /** The four tones written on [syllable] (nī ní nǐ nì), so it is plain which character is being narrowed. */
+        fun choices(syllable: String): List<Pair<String, String>> {
+            val vowel = syllable.any { it in "aeiouv" }
+            return listOf("0" to "全部") + (1..4).map { t -> t.toString() to (if (vowel) PinyinTones.mark(syllable, t) else "ˉˊˇˋ"[t - 1].toString()) }
+        }
     }
 
     /** Up to [n] candidates with their comments; with tones picked, read from the first [pool]. */

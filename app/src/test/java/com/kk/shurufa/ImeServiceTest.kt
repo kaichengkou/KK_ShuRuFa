@@ -435,17 +435,19 @@ class ImeServiceTest {
         back()
         assertEquals(Panel.LETTERS, ime.panel)
 
-        val ai = field(ime, "ai") as com.kk.shurufa.ime.AiFeature
-        ai.showConversation()
-        val panel = field(ai, "panel") as com.kk.shurufa.keyboard.AiPanel
-        panel.needsSetup = false
-        shot(view, "ai_picker_before")
-        tap(panel, "provider")
-        back()
-        assertEquals(View.VISIBLE, panel.visibility)
-        back()
-        assertEquals(View.GONE, panel.visibility)
+        // 小K's page is one layer; its conversation is the strip, pulled up, and comes down first
+        ime.onTool(Tool.AI)
         assertEquals(Panel.AI, ime.panel)
+        val home = field(field(ime, "ai"), "home") as com.kk.shurufa.keyboard.KayHome
+        home.onChoose!!.invoke("all")
+        assertEquals(Sink.TRANSLATE, ime.sink)
+        shot(view, "kay_conversation")
+        back()
+        assertEquals(Sink.TRANSLATE, ime.sink)
+        back()
+        assertNull(ime.sink)
+        assertEquals(Panel.LETTERS, ime.panel)
+        ime.onTool(Tool.AI)
         back()
         assertEquals(Panel.LETTERS, ime.panel)
         ime.onDestroy()
@@ -487,10 +489,10 @@ class ImeServiceTest {
             ime.typeInQuery("再举个例子")
             ime.syncBar()
             idle()
-            assertEquals("插入正文", ai.strip.action?.second)
+            assertEquals(listOf("复制", "插入正文"), ai.strip.page.more.map { it.label })
             assertTrue(ai.strip.maxStripHeight > ctx.resources.displayMetrics.density * 300)
             shot(view, "paper_${theme}_chat")
-            ai.strip.open("opt")
+            ai.strip.open("engine")
             idle()
             shot(view, "paper_${theme}_chat_menu")
             assertTrue(ai.back())

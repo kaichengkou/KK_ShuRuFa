@@ -187,10 +187,10 @@ class DetailsTest {
         ime.punct.restoreFullWidth("好的")
         assertEquals("共3，", field.text.toString())
         field.text.clear(); field.text.append("ok "); Selection.setSelection(field.text, 3); ime.onUpdateSelection(0, 0, 3, 3, -1, -1)
-        // 双击句号 made an ellipsis: backspace gives the two periods back
+        // 双击句号 made an ellipsis: backspace takes the mark away, not back to two periods
         type("..")
         assertEquals("ok …", field.text.toString())
-        back(); assertEquals("ok ..", field.text.toString())
+        back(); assertEquals("ok ", field.text.toString())
         ime.onDestroy()
         Prefs(ctx).sp.edit().remove(Prefs.LANGUAGES).apply()
     }

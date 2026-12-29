@@ -24,6 +24,7 @@ internal class LocalMenu(private val context: Context, private val tones: Pinyin
     private var indices: IntArray? = null
     private var arranged: Pair<List<String>, List<String>>? = null
     private var fetched = 0
+    private var tidied = false
     private val edges = CharArray(11)
     private var taps = ""
 
@@ -53,7 +54,7 @@ internal class LocalMenu(private val context: Context, private val tones: Pinyin
 
     fun clear() {
         generation = null; input = ""; extra = null; preferred = -1; indices = null
-        arranged = null; fetched = 0
+        arranged = null; fetched = 0; tidied = false
         before = ""; rank = null; foreign = null
         contextWords = emptyList(); taps = ""; edges.fill('\u0000')
     }
@@ -98,7 +99,7 @@ internal class LocalMenu(private val context: Context, private val tones: Pinyin
                 recover: Boolean, allowPersonal: Boolean, model: SentenceModel? = null,
                 personal: PersonalLanguageModel? = null, allowFirst: Boolean = false,
                 mixed: MixedLexicon? = null, english: Boolean = false,
-                russian: Boolean = false): Pair<List<String>, List<String>> {
+                russian: Boolean = false, opened: Boolean = false): Pair<List<String>, List<String>> {
         val (words, comments) = page
         if (gen != generation || raw != input) {
             input = raw
@@ -106,6 +107,7 @@ internal class LocalMenu(private val context: Context, private val tones: Pinyin
             indices = null
             arranged = null
             fetched = 0
+            tidied = false
             extra = null
             foreign = null
             rank = ranker.rank(raw, preedit, before, words, comments, model,
@@ -143,13 +145,14 @@ internal class LocalMenu(private val context: Context, private val tones: Pinyin
         val other = foreign
         val pick = rank
         val cached = arranged
-        if (cached != null && words.size <= fetched) {
+        if (cached != null && words.size <= fetched && (tidied || !opened)) {
             if (words.size == fetched) return cached
             val count = minOf(cached.first.size, words.size +
                 if ((added != null && added.word !in words) || (other != null && other.first !in words)) 1 else 0)
             return cached.first.subList(0, count) to cached.second.subList(0, count)
         }
-        if (added == null && other == null && preferred !in 1..words.lastIndex) return page
+        val late = if (opened) strays(words, comments) else null
+        if (added == null && other == null && late == null && preferred !in 1..words.lastIndex) return page
         val shown = ArrayList<String>(words.size + 1)
         val marks = ArrayList<String>(words.size + 1)
         val mapping = IntArray(words.size + 1)
@@ -158,9 +161,11 @@ internal class LocalMenu(private val context: Context, private val tones: Pinyin
             shown += words[i]
             marks += if (i == pick?.index) pick.label else comments.getOrElse(i) { "" }
         }
+        fun skipped(i: Int) = i == preferred || words[i] == added?.word || words[i] == other?.first
         if (pick?.first == true) append(preferred)
         for (i in words.indices) {
-            if (i == preferred || words[i] == added?.word || words[i] == other?.first) continue
+            if (late != null && i == late.last + 1) late.indices.forEach { if (!skipped(it)) append(it) }
+            if (skipped(i) || late != null && i in late.indices) continue
             append(i)
             if (i == 0 && preferred > 0 && pick?.first != true) append(preferred)
             if (i == 0 && other != null) {
@@ -174,13 +179,39 @@ internal class LocalMenu(private val context: Context, private val tones: Pinyin
                 marks += "〔kk:" + raw + ">" + added.spelling + "〕"
             }
         }
+        if (late != null && late.last == words.lastIndex) late.indices.forEach { if (!skipped(it)) append(it) }
         indices = if (shown.size == mapping.size) mapping else mapping.copyOf(shown.size)
         fetched = words.size
+        tidied = opened
         return (shown to marks).also { arranged = it }
+    }
+
+    /** Candidates that stand among the single characters without being one: they come after the [last]. */
+    private class Strays(val indices: Set<Int>, val last: Int)
+
+    /**
+     * Looking for a character in the opened grid, what is not one of this pinyin only gets in the
+     * way: a character of a neighbouring key's pinyin (眼 for "tan") and emoji. They go behind the
+     * characters. What the bar shows at first ([KEPT]) stays where it was.
+     */
+    private fun strays(words: List<String>, comments: List<String>): Strays? {
+        fun stray(i: Int) = isPicture(words[i]) || (words[i].length == 1 && comments.getOrNull(i)?.startsWith("〔kk:") == true)
+        fun character(i: Int) = words[i].length == 1 && isCjk(words[i][0]) && !stray(i)
+        val first = words.indices.firstOrNull(::character) ?: return null
+        val last = words.indices.last(::character)
+        val found = (maxOf(KEPT, first)..last).filterTo(LinkedHashSet(), ::stray)
+        return if (found.isEmpty()) null else Strays(found, last)
+    }
+
+    private fun isPicture(s: String): Boolean {
+        val c = s.codePointAt(0)
+        return c >= 0x1F000 && c < 0x20000 || c in 0x2600..0x27BF || c in 0x2B00..0x2BFF || s.contains('\u20E3')
     }
 
     private companion object {
         const val EXTRA = -1
         const val MIXED = -2
+        /** What a bar shows without being scrolled. */
+        const val KEPT = 8
     }
 }

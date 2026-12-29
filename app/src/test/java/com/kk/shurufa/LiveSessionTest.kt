@@ -113,11 +113,11 @@ class LiveSessionTest {
         log("英语续 → 「${field.text.toString().substringAfterLast('\n')}」")
         p.put(Prefs.AI_ASSIST, "off")
         // 5. 翻译条: typed in Russian, into Chinese
-        val tr = get(ime, "translate")!!
+        val tr = get(ime, "translate") as com.kk.shurufa.ime.TranslateFeature
         ime.openStrip("translate"); idle()
         type("я очень устал сегодня")
-        val wt = waitUntil(20_000) { (get(tr, "result") as String).isNotEmpty() }
-        log("翻译 ${wt} ms → ${get(tr, "result")}")
+        val wt = waitUntil(20_000) { tr.strip.page.answer.isNotEmpty() && tr.strip.page.main?.ready == true }
+        log("翻译 ${wt} ms → ${tr.strip.page.answer}")
         ime.onFunction(Key(fn = Fn.ENTER)); idle(200)
         log("翻译上屏后 → 「${field.text.toString().substringAfterLast('\n')}」")
         // 6. 小K 聊天

@@ -7,6 +7,7 @@ import com.kk.shurufa.ime.KayPlayback
 import com.kk.shurufa.ime.KaySpeaker
 import com.kk.shurufa.ime.KayVoice
 import com.kk.shurufa.online.Llm
+import com.kk.shurufa.voice.Heard
 import com.kk.shurufa.voice.VoiceEngine
 import android.speech.SpeechRecognizer
 import android.speech.RecognizerIntent
@@ -40,8 +41,8 @@ class SpeechServiceTest {
             putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf(s))
         }
         engine.listener = object : VoiceEngine.Listener {
-            override fun onPartial(text: String) { previews.add(text) }
-            override fun onSegment(text: String, pauseMs: Long) { sentences.add(text) }
+            override fun onPartial(heard: Heard) { previews.add(heard.text) }
+            override fun onSegment(heard: Heard, pauseMs: Long) { sentences.add(heard.text) }
         }
         try {
             assertEquals(VoiceEngine.DEVICE, VoiceEngine.selected(context, prefs, false))
@@ -126,7 +127,7 @@ class SpeechServiceTest {
         override var failure: String? = null
         override var onChange: (() -> Unit)? = null
         var starts = 0
-        override fun speak(say: String) { text = say; starts++; onChange?.invoke() }
+        override fun speak(say: String, manner: com.kk.shurufa.keyboard.Manner) { text = say; starts++; onChange?.invoke() }
         override fun stop() { text = null }
         override fun destroy() = stop()
         override fun now() = if (text == null) null else KayVoice.Now(0, true, 0, false)

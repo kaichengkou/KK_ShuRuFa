@@ -635,7 +635,8 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val single = label.codePointCount(0, label.length) <= 1
         val mode = look.hintMode
         // 只第一排数字: a key's corner shows its digit only
-        val clean = label == "。" || label == "." || label == "…" || label == "……"
+        // , and . keep their flicks (、 ？) without saying so: two small marks at rest beside space
+        val clean = label in CLEAN
         val hints = !clean && (mode == "all" || (mode == "digits" && k.flicks[Dir.UP]?.label?.singleOrNull()?.isDigit() == true))
         val fl = k.flicks
         val up = hints && fl.containsKey(Dir.UP)
@@ -1021,6 +1022,8 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         const val KEY_TAP_MS = 320L
         /** A drag that takes longer than this to go far is a change of mind, not a flick. */
         const val SLOW_DRAG_MS = 450L
+        /** Marks whose key shows nothing but the mark. */
+        val CLEAN = setOf("，", "。", ",", ".", "…", "……")
     }
 
     private var downTime = 0L

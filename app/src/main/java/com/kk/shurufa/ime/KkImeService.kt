@@ -35,7 +35,7 @@ import com.kk.shurufa.keyboard.Key
 import com.kk.shurufa.keyboard.KeyboardLayout
 import com.kk.shurufa.keyboard.KeyboardListener
 import com.kk.shurufa.keyboard.KeyboardView
-import com.kk.shurufa.keyboard.TranslateStrip
+import com.kk.shurufa.keyboard.KayStrip
 import com.kk.shurufa.keyboard.LayoutRepo
 import com.kk.shurufa.keyboard.LetterOdds
 import com.kk.shurufa.keyboard.MathPanel
@@ -45,6 +45,7 @@ import com.kk.shurufa.keyboard.QuickPanel
 import com.kk.shurufa.keyboard.SheetHandle
 import com.kk.shurufa.keyboard.FloatPills
 import com.kk.shurufa.keyboard.FrameRate
+import com.kk.shurufa.keyboard.SharkDays
 import com.kk.shurufa.keyboard.SharkLife
 import com.kk.shurufa.keyboard.Shift
 import com.kk.shurufa.keyboard.TouchModel
@@ -55,6 +56,7 @@ import com.kk.shurufa.rime.RimeBridge
 import com.kk.shurufa.rime.RimeEngine
 import com.kk.shurufa.settings.KeyOverrides
 import com.kk.shurufa.settings.SettingsActivity
+import com.kk.shurufa.voice.VoiceMemory
 import kotlin.math.abs
 
 /**
@@ -120,6 +122,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     private lateinit var repo: LayoutRepo
     private lateinit var predictor: Predictor
     private lateinit var zhMemory: ZhMemory
+    private lateinit var voiceWords: VoiceMemory
     private lateinit var personalLm: PersonalLanguageModel
     private lateinit var weights: SentenceWeights
     private lateinit var mixedLexicon: MixedLexicon
@@ -196,6 +199,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     private val useMemory get() = learnHere && prefs.zhPredictLearn && !prefs.incognito
     private var predictionContext = ""
     private var explicitChoice = false
+    /** The word going in was put together character by character. */
+    private var madeByHand = false
     /** Neither a password nor an address (by its type or by its hint): sentences start with a capital. */
     private var plainField = true
     /** 云联想, and the continuations at the front of the suggestions now. */
@@ -225,8 +230,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     /** 自动纠错: the latest correction, which the next backspace (or the 原 chip) undoes. */
     /**
      * An automatic change just made: [word] + [sep] is before the caret where [original] + [sep]
-     * was typed. [isWord]: a word corrected (自动纠错), the rest are 双击空格, 省略号, 半角标点 and
-     * 盘古之白. The next backspace puts back what was typed.
+     * was typed. [isWord]: a word corrected (自动纠错), the rest are 双击空格, 半角标点 and
+     * 盘古之白. The next backspace puts back what was typed (nothing, for 省略号: it goes whole).
      */
     private class Correction(val word: String, val original: String, val sep: String, val isWord: Boolean = true)
 
@@ -263,8 +268,11 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             if (i.allowPersonal && useMemory && !Muted.has(this, i.text)) {
                 if (i.before.isNotEmpty()) zhMemory.learn(i.before, i.text, i.selected, i.rejected)
                 if (prefs.zhSentence) personalLm.learn(i.before, i.text, i.selected || i.rejected != null)
+                voiceWords.typed(simplified(i.text), chosen = i.selected, made = i.made)
             }
         }
+        voiceWords = VoiceMemory(java.io.File(filesDir, VoiceMemory.FILE), ownPhrases())
+        learning.onMade = { i -> if (useMemory && !Muted.has(this, i.text)) voiceWords.typed(simplified(i.text), chosen = true, made = true) }
         zhMemory.onClear = { resetPersonalSuggestions() }
         zh = ZhComposer(this, prefs).also { it.preload() }
         localMenu = LocalMenu(this, zh.tones)
@@ -292,6 +300,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         learning.dropAll()
         wordTables.saveAll()
         zhMemory.save()
+        voiceWords.save()
         personalLm.save()
         zhMemory.onClear = null
         FrameRate.window = null
@@ -539,8 +548,9 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         motion.content = content
         keyboard = newKeyboard().also { it.touch = if (prefs.touchAdapt) touchModel else null }
         keyboard.learnTaps = tapLearn
-        candidates = CandidatePanel(this, toneFilter, newHandle(),
-            pick = { i -> pickZh(i) }, options = { i -> zhOptions(i) }, onOption = { i, o -> zhOption(i, o) }, onTone = { t -> onToneFilter(t) })
+        candidates = CandidatePanel(this, toneFilter, picker, newHandle(),
+            pick = { i -> pickZh(i) }, options = { i -> zhOptions(i) }, onOption = { i, o -> zhOption(i, o) }, onTone = { t -> onToneFilter(t) },
+            onWord = { commitPicked() })
         symbolPanel = symbols.build()
         buildEditPanel()
         numbers.build()
@@ -589,10 +599,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     private fun windowH(): Int {
         val tallest = maxOf(tallH(), mathH() + dp(8f).toInt()) + barH
         val regular = tallest + navInset + dp(96f).toInt()
-        val strip = if (sink == Sink.TRANSLATE) {
-            val maxDp = if (translate.mode == "chat") TranslateStrip.EXPANDED_DP else 266f
-            baseH + barH + navInset + dp(maxDp).toInt()
-        } else 0
+        // 小K's strip can be pulled up to the same height in each of its ways
+        val strip = if (sink == Sink.TRANSLATE) baseH + barH + navInset + dp(KayStrip.TALL_DP).toInt() else 0
         return minOf((resources.displayMetrics.heightPixels * 0.86f).toInt(), maxOf(regular, strip))
     }
 
@@ -614,6 +622,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         var reported = if (motion.reportH > 0) motion.reportH else shown
         val sheet = if (panel == Panel.CLIPBOARD) clipboard.handle else if (panel == Panel.CANDIDATES) candidates.handle else null
         if (sheet != null && sheet.moving) reported = minOf(reported, baseH + barH + navInset)
+        // the same for 小K's strip: while it is pulled, or still on its way, the app keeps its place
+        if (sink == Sink.TRANSLATE && translate.strip.moving) reported += translate.strip.restHeight - translate.strip.height
         val top = bottom - reported
         outInsets.contentTopInsets = top
         outInsets.visibleTopInsets = top
@@ -676,7 +686,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         // A restart resets the panel directly below, bypassing showPanel's exit hooks.
-        if (panel == Panel.AI) { ai.discardDraft(); ai.mute() }
+        if (panel == Panel.AI) ai.mute()
         if (panel == Panel.VOICE) voice.onClosed()
         if (panel == Panel.CLIPBOARD) clipboard.onClosed()
         if (built && panel == Panel.CURSOR) editPanel.cancelGesture()
@@ -690,7 +700,6 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             kay.sceneHeard(null, false)
             predictionContext = ""
             cloudShown = emptyList()
-            ai.discardDraft()
             if (sink != null) dropSink()
         }
         previewWindowActive = true
@@ -738,6 +747,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             SharkLife.greet(greetingAt)
         }
         SharkLife.saver = prefs.powerSave()
+        // what it is busy with today shows on the space key too
+        SharkLife.aside = if (!learnHere) "" else java.time.LocalDateTime.now().let { SharkDays.on(SharkDays.dayOf(it.toLocalDate(), it.hour), SharkDays.seed(prefs)).aside }
         if (isZh && wordsHere) prepareChineseModels()
         if (SharkLife.saver) FrameRate.idle()
         if (learnHere && !restarting && !SharkLife.saver) {
@@ -852,6 +863,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         stopBackgroundWork()
         wordTables.saveAll()
         zhMemory.save()
+        voiceWords.save()
         personalLm.save()
         Background.run { TypingStats.get(this).save() }
     }
@@ -863,7 +875,6 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         if (panel == Panel.VOICE) voice.onClosed()
         if (panel == Panel.CLIPBOARD) clipboard.onClosed()
         if (built && panel == Panel.CURSOR) editPanel.cancelGesture()
-        ai.discardDraft()
         ai.cancel()
     }
 
@@ -1001,7 +1012,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         }
         if (p !in QUERY_PANELS && sink != null) dropSink()
         if (from == Panel.VOICE && p != Panel.VOICE) voice.onClosed()
-        if (from == Panel.AI && p != Panel.AI) { ai.discardDraft(); ai.mute() }
+        if (from == Panel.AI && p != Panel.AI) ai.mute()
         if (p != Panel.LETTERS) greeting = null
         // History is a detour from the editing panel. Leave selection mode on return to keys.
         if ((from == Panel.CURSOR || from == Panel.CLIPBOARD) && p != Panel.CURSOR && p != Panel.CLIPBOARD)
@@ -1056,11 +1067,10 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             }
             Panel.EMOJI -> { emoji.refresh(); content.addView(emojiPanel, fixed) }
             Panel.AI -> { content.addView(aiPanel, fixed); if (entering) ai.onOpened() }
-            Panel.VOICE -> { content.addView(voicePanel, fixed); if (entering) voice.onOpened() }
+            Panel.VOICE -> { content.addView(voicePanel, fixed); if (entering) { syllableChars.load(); voice.onOpened() } }
             Panel.CANDIDATES -> {
-                candidates.syncTones()
-                val (cands, comments) = zhCandidates(GRID_CANDIDATES)
-                candidates.fill(cands, zh.annotations(cands, comments))
+                syllableChars.load { if (built && panel == Panel.CANDIDATES) candidates.sync() }
+                fillCandidates()
                 content.addView(candidates.view, fixed)
             }
         }
@@ -1234,7 +1244,9 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     /** 云联想 for the text before the caret, after a pause, where it may be asked. */
     private fun askCloud(before: String) = cloud.update(before, allowed = learnHere && sink == null)
 
-    override fun offerToolUndo(label: String) {
+    override fun showKeys() = showPanel(editOrigin)
+
+    override fun offerToolUndo(label: String, undone: (() -> Unit)?) {
         // A paste, cut or replacement gets its own undo, never an old auto-correction.
         leaveTypingPosition()
         val undo = editor.toolUndo()
@@ -1243,6 +1255,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             if (undo()) {
                 updateAutoCap()
                 syncBar()
+                undone?.invoke()
             } else notice("光标或内容已变，已保留当前文字")
         }
     }
@@ -1285,11 +1298,11 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
                 )
             }
             onAction = { fn -> onEditAction(fn) }
-            onDocumentEdge = { end ->
-                editor.documentEdge(end)
+            onLineEdge = { end ->
+                editor.lineEdge(end)
                 leaveTypingPosition()
                 syncEditPanel()
-                notice(if (end) "全文结尾" else "全文开头")
+                notice(if (end) "本行末尾" else "本行开头")
             }
         }
     }
@@ -1337,6 +1350,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             Fn.SELECT_ALL -> { editor.selectAll(); editor.selectMode = true; leaveTypingPosition() }
             Fn.BACKSPACE -> { haptics.play(HapticEvent.REPEAT); editor.deleteBackward(); leaveTypingPosition() }
             Fn.COPY, Fn.CUT, Fn.PASTE -> clipboardAction(fn)
+            // 开头 and 结尾 on the pad are the whole text's; on a layout of one's own home and end stay the line's
+            Fn.HOME, Fn.END -> { editor.documentEdge(end = fn == Fn.END); leaveTypingPosition() }
             else -> if (fn.movesCaret) caretAction(fn)
         }
         syncEditPanel()
@@ -1465,7 +1480,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             // learned later if it stays (a slip deleted right away teaches nothing)
             if (learnHere && out == commit && commit.any { isCjk(it) }) learning.committed(syl.joinToString(""), commit,
                 before = if (useMemory) editor.textBeforeComposing(ZhMemory.MAX_CTX) else "", selected = explicitChoice,
-                allowPersonal = useMemory)
+                allowPersonal = useMemory, made = madeByHand)
             punct.restoreFullWidth(out)
             val spaced = pangu(out)
             editor.type(spaced, pairable = false, syllables = if (out == commit) syl else null)
@@ -1495,12 +1510,14 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             }
         }
         // the opened grid first: it fetches the most, and the bar then reads from what it fetched
-        if (panel == Panel.CANDIDATES && composing) {
-            val (c, comments) = zhCandidates(GRID_CANDIDATES)
-            candidates.fill(c, zh.annotations(c, comments))
-        }
+        if (panel == Panel.CANDIDATES && composing) fillCandidates()
         syncBar()
         if (panel == Panel.CANDIDATES && !composing) showPanel(Panel.LETTERS)
+    }
+
+    private fun fillCandidates() {
+        val (cands, comments) = zhCandidates(GRID_CANDIDATES, opened = true)
+        candidates.fill(RimeBridge.preedit(), cands, zh.annotations(cands, comments))
     }
 
     /**
@@ -1700,10 +1717,10 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     internal val punct by lazy { Punctuation(editor, prefs) { wordsHere } }
     private fun pangu(t: String) = punct.pangu(t)
 
-    /** 双击句号; true when the tap made an ellipsis (which the next backspace takes back). */
+    /** 双击句号; true when the tap made an ellipsis. The next backspace takes the whole mark away, not back to two periods: 。。 is not what was wanted. */
     private fun ellipsis(t: String): Boolean {
-        val (made, typed) = punct.ellipsis(t) ?: return false
-        corrected = Correction(made, typed, "", isWord = false)
+        val made = punct.ellipsis(t) ?: return false
+        corrected = Correction(made, "", "", isWord = false)
         return true
     }
 
@@ -1717,6 +1734,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             Fn.BACKSPACE -> {
                 predictions = emptyList()
                 when {
+                    panel == Panel.CANDIDATES && picker.back() -> candidates.sync()
                     pinyinEdit && composing -> deletePinyinLetter()
                     composing -> rimeKey(RimeBridge.XK_BackSpace)
                     sink != null -> { queryBack(); syncBar() }
@@ -1795,7 +1813,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             Fn.MORE_SYMBOLS -> showPanel(Panel.SYMBOLS)
             Fn.MATH -> { finishComposing(); showPanel(Panel.MATH) }
             Fn.ABC -> { editor.selectMode = false; showPanel(Panel.LETTERS) }
-            Fn.COLLAPSE -> { toneFilter.reset(); showPanel(Panel.LETTERS) }
+            Fn.COLLAPSE -> { closeChoices(); showPanel(Panel.LETTERS) }
             Fn.REINPUT -> { RimeBridge.clearComposition(); flushRime(); showPanel(Panel.LETTERS) }
             Fn.UNDO -> undo()
             Fn.LOCK -> symbols.toggleLock()
@@ -1979,15 +1997,16 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         if (overlay.sticky) { overlay.dismissSticky(); return true }
         if (pinyinEdit && composing) { onEditDone(); return true }
         if (sink == Sink.TRANSLATE && translate.back()) return true
+        if (panel == Panel.CANDIDATES && picker.open) { picker.close(); candidates.sync(); return true }
         if (sink != null && panel != Panel.LETTERS) {
-            if (panel == Panel.CANDIDATES) toneFilter.reset()
+            if (panel == Panel.CANDIDATES) closeChoices()
             showPanel(Panel.LETTERS); return true
         }
         if (sink != null) { closeSink(); return true }
         if (panel == Panel.VOICE && voice.dismissPicker()) return true
-        if (panel == Panel.AI && ai.back()) return true
+
         if (panel in BACK_CLOSES) {
-            if (panel == Panel.CANDIDATES) toneFilter.reset()
+            if (panel == Panel.CANDIDATES) closeChoices()
             closeTool(); return true
         }
         return false
@@ -2019,7 +2038,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             Tool.TRANSLATE ->
                 if (sink == Sink.TRANSLATE && translate.mode == "translate") closeSink()
                 else if (sink == Sink.TRANSLATE) translate.switchTo("translate")
-                else { translate.nextMode = "translate"; openSink(Sink.TRANSLATE) }
+                else openStrip("translate")
             Tool.AI, Tool.EMOJI, Tool.MIC, Tool.CURSOR, Tool.CLIPBOARD, Tool.SYMBOLS, Tool.QUICK ->
                 if (target != null) showPanel(target)
         }
@@ -2221,6 +2240,73 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         syncBar()
     }
 
+    // ---- 逐字选 ------------------------------------------------------------------------------
+
+    private val syllableChars by lazy { SyllableChars(applicationContext) }
+    private val picker by lazy { CharPicker(syllableChars, zh.tones).also { it.convert = ::traditional } }
+
+    /** What was narrowed or half put together in the opened candidates is let go with them. */
+    private fun closeChoices() { toneFilter.reset(); picker.close() }
+
+    /** The word as its slots have it takes the place of the pinyin, after what was chosen before it, and is learned like any other. */
+    private fun commitPicked() {
+        val pre = RimeBridge.preedit()
+        zh.track(pre)
+        val word = pre.substring(0, Preedit.typedFrom(pre)) + picker.word()
+        val syllables = zh.syllables()
+        closeChoices()
+        explicitChoice = true; madeByHand = true
+        try {
+            RimeBridge.clearComposition()
+            flushRime(RescueIndex.Match(word, syllables))
+        } finally { explicitChoice = false; madeByHand = false }
+    }
+
+    /** The characters of 字表 as 繁体 has them, while it is what is typed. */
+    private fun traditional(chars: List<String>): List<String> {
+        if (!prefs.zhTraditional || chars.isEmpty()) return chars
+        return Opencc.traditional(this, chars.joinToString("\n")).split("\n").takeIf { it.size == chars.size } ?: chars
+    }
+
+    // ---- 听写 ----
+
+    override val voiceMemory get() = if (useMemory) voiceWords else null
+
+    override fun readings(c: Char) = zh.tones.readings(c)
+
+    override fun soundsLike(c: Char): List<Char> {
+        syllableChars.load()
+        // by how common they are, those in another tone set back
+        val far = HashMap<String, Int>()
+        zh.tones.readings(c).forEachIndexed { n, reading ->
+            val (syllable, tone) = zh.tones.split(reading)
+            syllableChars.of(syllable).take(80).forEachIndexed { i, s ->
+                val back = 4 * n + if (tone in zh.tones.tonesOf(s[0], syllable)) i else 2 * i + 3
+                far[s] = minOf(far[s] ?: Int.MAX_VALUE, back)
+            }
+        }
+        return traditional(far.entries.sortedBy { it.value }.map { it.key }.take(24)).mapNotNull { it.singleOrNull() }.distinct() - c
+    }
+
+    /** What dictation learns is kept in 简体. */
+    private fun simplified(t: String) = if (prefs.zhTraditional) Opencc.simplified(this, t) else t
+
+    /** The phrases the person put into 自定义词库 (names, mostly; not those it comes with), whenever they changed. */
+    private fun ownPhrases(): () -> List<String>? {
+        var seen = -1L
+        return {
+            val file = RimeEngine.customPhraseFile(this)
+            val at = if (file.isFile) file.lastModified() else 0L
+            if (at == seen) null else runCatching {
+                fun words(lines: Sequence<String>) = lines.filter { it.isNotEmpty() && it[0] != '#' }.mapTo(HashSet()) { it.substringBefore('\t') }
+                val shipped = assets.open("rime/custom_phrase.txt").bufferedReader().useLines { words(it) }
+                val now = if (at == 0L) emptyList() else file.bufferedReader().useLines { words(it) }.filter { it !in shipped }
+                seen = at
+                now
+            }.getOrNull()
+        }
+    }
+
     // ---- 声调筛选 ----------------------------------------------------------------------------
 
     private val toneFilter by lazy { ToneFilter(zh.tones) }
@@ -2233,8 +2319,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         if (panel == Panel.CANDIDATES) showPanel(Panel.CANDIDATES)
     }
 
-    /** Up to [n] candidates with their comments, narrowed by the tones picked. */
-    private fun zhCandidates(n: Int): Pair<List<String>, List<String>> {
+    /** Up to [n] candidates with their comments, narrowed by the tones picked; [opened]: for the grid, not only the bar. */
+    private fun zhCandidates(n: Int, opened: Boolean = false): Pair<List<String>, List<String>> {
         val page = toneFilter.candidates(n, TONE_POOL)
         if (toneFiltering || pinyinEdit || sink != null || !wordsHere || prefs.zhTraditional || prefs.pinyinMode) {
             localMenu.clear()
@@ -2245,7 +2331,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             recover = prefs.zhCorrection, allowPersonal = useMemory,
             model = if (sentence && !SharkLife.saver) weights.model else null,
             personal = if (sentence && useMemory) personalLm else null, allowFirst = prefs.zhSentenceFirst,
-            mixed = if (prefs.zhMixed) mixedLexicon else null, english = mixedEnglish, russian = mixedRussian)
+            mixed = if (prefs.zhMixed) mixedLexicon else null, english = mixedEnglish, russian = mixedRussian, opened = opened)
     }
 
     /** A 云联想 continuation taken: typed after the text, then what may follow it. */
@@ -2344,7 +2430,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         val pending = learning.forget(word)
         val association = zhMemory.forget(word)
         val fragments = personalLm.forget(word, editor.textBeforeComposing(ZhMemory.MAX_CTX))
-        return pending || association || fragments
+        val spoken = voiceWords.forget(simplified(word))
+        return pending || association || fragments || spoken
     }
 
     private fun disputed(index: Int) = localMenu.difference(index, RimeBridge.generation(),
@@ -2581,8 +2668,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         syncBar()
     }
 
-    override fun openStrip(mode: String) {
-        translate.nextMode = mode
+    override fun openStrip(mode: String, tall: Boolean) {
+        translate.next(mode, tall)
         openSink(Sink.TRANSLATE)
     }
 

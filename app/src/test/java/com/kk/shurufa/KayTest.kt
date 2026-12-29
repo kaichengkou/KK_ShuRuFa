@@ -23,12 +23,9 @@ import com.kk.shurufa.ime.TranslateFeature
 import com.kk.shurufa.keyboard.SharkLife
 import com.kk.shurufa.keyboard.SharkTalk
 import com.kk.shurufa.keyboard.Fn
-import com.kk.shurufa.keyboard.ChatTimeline
-import com.kk.shurufa.keyboard.Hits
 import com.kk.shurufa.keyboard.KbTheme
 import com.kk.shurufa.keyboard.Key
 import com.kk.shurufa.keyboard.Output
-import com.kk.shurufa.keyboard.TranslateStrip
 import com.kk.shurufa.keyboard.chatDisplayText
 import com.kk.shurufa.keyboard.chatBody
 import org.junit.Assert.assertEquals
@@ -249,167 +246,12 @@ class KayTest {
         assertEquals("**hi**", chatDisplayText(chatBody(code)).toString().trim())
     }
 
-    @Test fun chatPanel() {
-        val prefs = Prefs(ctx)
-        val p = com.kk.shurufa.keyboard.AiPanel(ctx, prefs).apply {
-            theme = KbTheme.resolve(ctx, prefs)
-            actions = com.kk.shurufa.online.AiWriter.ACTIONS.map { com.kk.shurufa.keyboard.AiPanel.Act(it.id, it.title, it.group) }
-            chatTab = "聊天"; kayName = "小K"; provider = "Gemini 3.5 Flash Lite"; place = "🇯🇵 日本"; placeOk = true
-            selectGroup("聊天")
-            val sb = SpannableStringBuilder()
-            fun line(who: String, text: String) { if (sb.isNotEmpty()) sb.append("\n"); sb.append(who).append("  ").append(text) }
-            line("小K", "小雪。宜热汤 (｡･ω･｡)"); line("我", "今天好冷，还要去实验室"); line("小K", "那就把手揣兜里走过去，回来给你热汤的位置留着 ( ˘ω˘ )")
-            chat = sb; chatHasAnswer = true
-        }
-        val w = ctx.resources.displayMetrics.widthPixels
-        p.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec((236 * d).toInt(), View.MeasureSpec.EXACTLY))
-        p.layout(0, 0, w, (236 * d).toInt())
-        val b = Bitmap.createBitmap(w, (236 * d).toInt(), Bitmap.Config.ARGB_8888); p.draw(Canvas(b))
-        save(b, "kay_chat")
-    }
-
-    @Test
-    @Config(qualifiers = "w320dp-h640dp-xhdpi")
-    fun inlineChatScrollsLongRepliesWithoutMovingTheComposer() {
-        val prefs = Prefs(ctx).also { it.put(Prefs.ANIMATIONS, false) }
-        val answer = "*游过来吐了个小泡泡*\n\n## **实数**\n" +
-            "每个实数都可以表示数轴上的一个点。\n".repeat(18) + "这里是回复的末尾。"
-        val formatted = chatDisplayText(answer).toString()
-        assertTrue(formatted.startsWith("游过来吐了个小泡泡\n\n实数\n"))
-        assertTrue(formatted.endsWith("这里是回复的末尾。"))
+    @Test fun chatTextKeepsWhatItSays() {
+        val answer = "*游过来吐了个小泡泡*\n\n## **实数**\n每个实数都是数轴上的一个点。\n- 有理数\n- 无理数"
+        val shown = chatDisplayText(answer).toString()
+        assertTrue(shown.startsWith("游过来吐了个小泡泡\n\n实数\n"))
+        assertTrue(shown.endsWith("• 有理数\n• 无理数"))
         assertEquals("2 * 3 * 4", chatDisplayText("2 * 3 * 4").toString())
-        val buttons = mutableListOf<String>()
-        val strip = TranslateStrip(ctx, prefs).apply {
-            mode = "chat"; modeLabel = "聊天"; optLabel = "小K"; engineName = "Gemini"
-            showSwap = false; chatSendEnabled = true; source = "给个例子"
-            action = "insert" to "插入"
-            showChat(listOf(ChatTimeline.Message(true, "什么是实数？"), ChatTimeline.Message(false, answer)), 1)
-            onButton = { buttons += it }
-        }
-        val w = ctx.resources.displayMetrics.widthPixels
-        strip.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec((255 * d).toInt(), View.MeasureSpec.AT_MOST))
-        strip.layout(0, 0, w, strip.measuredHeight)
-        fun shot(name: String) {
-            val bitmap = Bitmap.createBitmap(w, strip.height, Bitmap.Config.ARGB_8888)
-            try { strip.draw(Canvas(bitmap)); save(bitmap, name) } finally { bitmap.recycle() }
-        }
-        fun touch(action: Int, x: Float, y: Float, t: Long) {
-            val event = MotionEvent.obtain(0, t, action, x, y, 0)
-            try { strip.dispatchTouchEvent(event) } finally { event.recycle() }
-        }
-        val hits = TranslateStrip::class.java.getDeclaredField("hits").apply { isAccessible = true }.get(strip) as Hits
-        val timeline = TranslateStrip::class.java.getDeclaredField("chat").apply { isAccessible = true }.get(strip)
-        fun offset(name: String) = timeline.javaClass.getDeclaredField(name).apply { isAccessible = true }.getFloat(timeline)
-        shot("chat_strip_top")
-        val send = android.graphics.RectF(hits.rect("b:send")!!)
-        val x = w / 2f
-        val y = 105f * d
-        touch(MotionEvent.ACTION_DOWN, x, y, 0)
-        touch(MotionEvent.ACTION_MOVE, x, y - 1000f * d, 400)
-        touch(MotionEvent.ACTION_UP, x, y - 1000f * d, 900)
-        shot("chat_strip_bottom")
-        assertTrue(offset("maxScroll") > 0)
-        assertEquals(offset("maxScroll"), offset("scroll"), d)
-        assertEquals(send, hits.rect("b:send"))
-        touch(MotionEvent.ACTION_DOWN, send.centerX(), send.centerY(), 1000)
-        touch(MotionEvent.ACTION_UP, send.centerX(), send.centerY(), 1010)
-        assertEquals(listOf("send"), buttons)
-
-        fun tap(id: String) {
-            val rect = hits.rect(id)!!
-            touch(MotionEvent.ACTION_DOWN, rect.centerX(), rect.centerY(), 1200)
-            touch(MotionEvent.ACTION_UP, rect.centerX(), rect.centerY(), 1210)
-        }
-        fun layoutAndDraw() {
-            strip.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec((400 * d).toInt(), View.MeasureSpec.AT_MOST))
-            strip.layout(0, 0, w, strip.measuredHeight)
-            val bitmap = Bitmap.createBitmap(w, strip.height, Bitmap.Config.ARGB_8888)
-            try { strip.draw(Canvas(bitmap)) } finally { bitmap.recycle() }
-        }
-        val compact = strip.height
-        tap("expand")
-        layoutAndDraw()
-        assertTrue(strip.height > compact)
-        assertTrue(strip.collapseAnswer())
-        layoutAndDraw()
-        assertEquals(compact, strip.height)
-        assertEquals("给个例子", strip.source)
-        strip.showChat(listOf(ChatTimeline.Message(true, "第一问"), ChatTimeline.Message(false, answer),
-            ChatTimeline.Message(true, "第二问"), ChatTimeline.Message(false, "最新的回答")), 2)
-        layoutAndDraw()
-        touch(MotionEvent.ACTION_DOWN, x, y, 1500)
-        touch(MotionEvent.ACTION_MOVE, x, y + 1000f * d, 1900)
-        touch(MotionEvent.ACTION_UP, x, y + 1000f * d, 2400)
-        layoutAndDraw()
-        assertNull(hits.rect("b:insert"))
-        tap("latest")
-        layoutAndDraw()
-        assertTrue(hits.rect("b:insert") != null)
-    }
-
-    @Test
-    @Config(qualifiers = "w320dp-h640dp-xhdpi")
-    fun longTranslationCanBeReadToTheEndBeforeInsertion() {
-        val prefs = Prefs(ctx).also { it.put(Prefs.ANIMATIONS, false); it.put(Prefs.STYLE, "paper") }
-        val strip = TranslateStrip(ctx, prefs).apply {
-            mode = "translate"; optLabel = "英 → 中"; engineName = "离线"
-            source = "It was raining in the old city."
-            result = "雨落在老城的屋檐上，沿着青瓦慢慢淌下来。".repeat(90) + "雨停了。"
-            action = "commit" to "插入译文"
-            maxStripHeight = (220 * d).toInt()
-        }
-        val w = ctx.resources.displayMetrics.widthPixels
-        strip.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec((300 * d).toInt(), View.MeasureSpec.AT_MOST))
-        strip.layout(0, 0, w, strip.measuredHeight)
-        val hits = TranslateStrip::class.java.getDeclaredField("hits").apply { isAccessible = true }.get(strip) as Hits
-        fun field(name: String) = TranslateStrip::class.java.getDeclaredField(name).apply { isAccessible = true }.get(strip)
-        fun shot(name: String) {
-            val bitmap = Bitmap.createBitmap(w, strip.height, Bitmap.Config.ARGB_8888)
-            try { strip.draw(Canvas(bitmap)); save(bitmap, name) } finally { bitmap.recycle() }
-        }
-        shot("paper_translate_top")
-        assertEquals(strip.result, (field("resLayout") as android.text.StaticLayout).text.toString())
-        val insert = android.graphics.RectF(hits.rect("b:commit")!!)
-        for ((i, event) in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP).withIndex()) {
-            val e = MotionEvent.obtain(0, 10L * i, event, w / 2f, (if (i == 0) 126f else -5000f) * d, 0)
-            try { strip.dispatchTouchEvent(e) } finally { e.recycle() }
-        }
-        shot("paper_translate_bottom")
-        assertTrue((field("answerMax") as Float) > 0)
-        assertEquals(field("answerMax"), field("answerScroll"))
-        assertEquals(insert, hits.rect("b:commit"))
-    }
-
-    /** The 小K panel in each of its states (for build/screens/kay_panel_*.png). */
-    @Test fun panelStates() {
-        val prefs = Prefs(ctx)
-        val w = ctx.resources.displayMetrics.widthPixels
-        val h = (250 * d).toInt()
-        fun shot(name: String, setup: com.kk.shurufa.keyboard.AiPanel.() -> Unit) {
-            val p = com.kk.shurufa.keyboard.AiPanel(ctx, prefs).apply {
-                theme = KbTheme.resolve(ctx, prefs)
-                actions = com.kk.shurufa.online.AiWriter.ACTIONS.map { com.kk.shurufa.keyboard.AiPanel.Act(it.id, it.title, it.group) }
-                chatTab = "聊天"; kayName = "小K"; provider = "Gemini 3.5 Flash Lite"; place = "🇯🇵 日本"; placeOk = true
-                sourceLabel = "全文"; source = "今天天气真好我门去公园吧，顺便买点水果"
-                setup()
-            }
-            p.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
-            p.layout(0, 0, w, h)
-            val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888); p.draw(Canvas(b))
-            save(b, "kay_panel_$name")
-        }
-        shot("chat_empty") { selectGroup("聊天") }
-        shot("chat") {
-            selectGroup("聊天")
-            chat = "小K  小雪。宜热汤 (｡･ω･｡)\n我  今天好冷，还要去实验室\n小K  那就把手揣兜里走过去，回来给你热汤的位置留着 ( ˘ω˘ )"; chatHasAnswer = true
-        }
-        shot("chat_thinking") { selectGroup("聊天"); chat = "我  晚饭吃什么"; running = "chat" }
-        shot("rewrite") { selectGroup("改写") }
-        shot("rewrite_result") { selectGroup("改写"); doneTitle = "纠错"; setResult("今天天气真好，我们去公园吧，顺便买点水果。", "今天天气真好我门去公园吧，顺便买点水果") }
-        shot("translate") { selectGroup("翻译") }
-        shot("setup") { needsSetup = true }
     }
 
     private class Field(view: View) : BaseInputConnection(view, true) {
@@ -451,15 +293,15 @@ class KayTest {
         }
     }
 
-    @Test fun viewingHistoryPreservesBothTheDraftAndTheSpokenScene() = withKay { ime, tool, kay ->
+    @Test fun turningAwayAndBackPreservesBothTheDraftAndTheSpokenScene() = withKay { ime, tool, kay ->
         ime.openStrip("chat")
         ime.query.append("另外半个呢？")
         ime.queryCaret = 2
         val moon = SharkTalk.Scene.MOON
         kay.sceneHeard(moon, true)
-        tool.strip.onPick?.invoke("opt", "all")
-        assertEquals(Panel.AI, ime.panel)
-        assertTrue(tool.ai.back())
+        tool.switchTo("translate")
+        assertEquals("", ime.query.toString())
+        tool.switchTo("chat")
         assertEquals(Panel.LETTERS, ime.panel)
         assertEquals("另外半个呢？", ime.query.toString())
         assertEquals(2, ime.queryCaret)
@@ -517,8 +359,8 @@ class KayTest {
 
     /**
      * 小K's way in: the 小K key opens its page (小K large, the line of the day, 改写 · 翻译 · 聊天);
-     * a choice brings the keyboard back with the strip above it, in that way; the strip's list
-     * switches ways. Frames to build/screens/kay_flow_*.png.
+     * a choice brings the keyboard back with the strip above it, in that way; its switch
+     * turns to another. Frames to build/screens/kay_flow_*.png.
      */
     @Test fun kayFlow() {
         val prefs = Prefs(ctx).apply { put(Prefs.ANIMATIONS, false); put(Prefs.LANGUAGES, "zh,en") }
@@ -552,26 +394,26 @@ class KayTest {
         ime.openStrip("rewrite"); idle()
         assertEquals("LETTERS", panel())
         assertEquals("rewrite", feature().mode)
-        // it opens empty; 一键插入 brings in what is in the field
+        // it opens empty; the button at the end of its line brings in what is in the field
         assertEquals("", ime.query.toString())
-        feature().strip.onInsert?.invoke(); idle()
+        feature().strip.onAct?.invoke("bring"); idle()
         assertEquals("今天天气真好我门去公园吧，顺便买点水果", ime.query.toString())
         shot("kay_flow_2_rewrite")
         // ✕ empties it, and back again
         feature().strip.onClear?.invoke(); idle()
         assertEquals("", ime.query.toString())
-        feature().strip.onInsert?.invoke(); idle()
-        // its list, open
+        feature().strip.onAct?.invoke("bring"); idle()
+        // the services, open
         val strip = feature().strip
-        strip.open("opt"); idle()
+        strip.open("engine"); idle()
         shot("kay_flow_3_menu")
         strip.closeLists(); idle()
-        // a way picked from the list: 翻译, the text stays
-        strip.onPick?.invoke("mode", "mode:translate"); idle()
+        // turned to 翻译, the text stays
+        strip.onMode?.invoke("translate"); idle()
         assertEquals("translate", feature().mode)
         shot("kay_flow_4_translate")
         // 聊天: what is typed is said to 小K
-        strip.onPick?.invoke("mode", "mode:chat"); idle()
+        strip.onMode?.invoke("chat"); idle()
         assertEquals("chat", feature().mode)
         assertEquals("", ime.query.toString())
         shot("kay_flow_5_chat")

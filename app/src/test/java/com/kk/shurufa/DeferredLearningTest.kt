@@ -121,6 +121,62 @@ class DeferredLearningTest {
         commit("nihao", "你好"); commit("shijie", "世界"); l.clearedAll(); assertEquals(0, l.pending)
     }
 
+    /** What the engine is asked to learn, each commit after the one before it. */
+    private fun taught(vararg commits: Triple<String, String, Boolean>, gapMs: Long = 2_000, leave: Boolean = true): List<Pair<String, String>> {
+        FakeRime.ready()
+        try {
+            val l = DeferredLearning()
+            var field = "看"
+            for ((py, t, looked) in commits) {
+                l.committed(py, t, before = field, selected = looked); field += t
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(gapMs))
+            }
+            if (leave) l.flush(all = true)
+            val done = CountDownLatch(1)
+            RimeEngine.whenReady { done.countDown() }
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            return FakeRime.learned.toList()
+        } finally { FakeRime.reset() }
+    }
+
+    /** 自动造词: characters looked for one at a time are one word the next time. */
+    @Test
+    @Config(shadows = [ShadowRimeBridge::class], instrumentedPackages = ["com.kk.shurufa.rime"])
+    fun charactersLookedForOneAtATimeMakeAWord() {
+        val whole = "qingtanjian" to "轻坦歼"
+        assertTrue(whole in taught(Triple("qing", "轻", true), Triple("tan", "坦", true), Triple("jian", "歼", true)))
+        assertTrue("taught in several goes, still one word", whole in taught(Triple("qing", "轻", true), Triple("tan", "坦", true), Triple("jian", "歼", true), gapMs = 9_000))
+        assertTrue("a word after it ends it", whole in taught(Triple("qing", "轻", true), Triple("tan", "坦", false), Triple("jian", "歼", false), Triple("huopao", "火炮", false)))
+        // each character is still learned by itself
+        assertEquals(listOf("qing" to "轻", "tan" to "坦", "qingtan" to "轻坦"), taught(Triple("qing", "轻", true), Triple("tan", "坦", true)))
+        // nothing had to be looked for: characters typed one by one are just that
+        assertEquals(2, taught(Triple("qing", "轻", false), Triple("tan", "坦", false)).size)
+        // words of a sentence
+        assertEquals(2, taught(Triple("wo", "我", false), Triple("qu", "去", true)).size)
+        assertEquals(2, taught(Triple("women", "我们", true), Triple("qu", "去", true)).size)
+        // too long after one another, or five in a row
+        assertEquals(2, taught(Triple("qing", "轻", true), Triple("tan", "坦", true), gapMs = 20_000).size)
+        assertEquals(5, taught(*"轻坦歼击车".map { Triple("x", it.toString(), true) }.toTypedArray()).size)
+    }
+
+    @Test
+    @Config(shadows = [ShadowRimeBridge::class], instrumentedPackages = ["com.kk.shurufa.rime"])
+    fun aWordHalfDeletedIsNotMade() {
+        FakeRime.ready()
+        try {
+            val l = DeferredLearning()
+            l.committed("qing", "轻", before = "看", selected = true)
+            l.committed("tan", "坦", before = "看轻", selected = true)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(DeferredLearning.DELAY_MS + 100))
+            l.deleting { "看轻坦".takeLast(it) }
+            l.flush(all = true)
+            val done = CountDownLatch(1)
+            RimeEngine.whenReady { done.countDown() }
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            assertEquals(listOf("qing" to "轻", "tan" to "坦"), FakeRime.learned)
+        } finally { FakeRime.reset() }
+    }
+
     @Test fun onlyAQuickReselectionInTheSameContextCountsAsFeedback() {
         val learned = mutableListOf<DeferredLearning.Item>()
         val l = DeferredLearning().apply { onTaught = { learned += it } }

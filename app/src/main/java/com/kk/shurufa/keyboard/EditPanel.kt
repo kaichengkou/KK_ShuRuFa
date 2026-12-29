@@ -11,7 +11,8 @@ import android.view.MotionEvent
 import com.kk.shurufa.Prefs
 
 /**
- * 文字编辑: a round direction pad with 选择 in its middle, 行首 · 全选 · 行尾 under it, and
+ * 文字编辑: a round direction pad with 选择 in its middle, 开头 · 全选 · 结尾 under it (of the whole
+ * text, which on a phone is what is usually meant; held, of this line), and
  * 删除 / 复制 / 剪切 / 粘贴 down the right side; on the left one switch, whether a copy keeps its
  * formatting. The pad's four sectors and the side keys use the
  * keyboard's own soft and solid fills. Arrows and 删除 repeat while held (sliding to another
@@ -19,7 +20,8 @@ import com.kk.shurufa.Prefs
  */
 @SuppressLint("ViewConstructor")
 class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
-    var onDocumentEdge: ((Boolean) -> Unit)? = null
+    /** 开头 or 结尾 (true) held: the caret goes to this line's. */
+    var onLineEdge: ((Boolean) -> Unit)? = null
     var onAction: ((Fn) -> Unit)? = null
     var onFormat: ((Boolean) -> Unit)? = null
     var plain = prefs.clipPlain
@@ -49,9 +51,9 @@ class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     private val buttons = listOf(
-        Btn(Fn.HOME, "home", "行首", Kind.SOFT, false),
+        Btn(Fn.HOME, "home", "开头", Kind.SOFT, false),
         Btn(Fn.SELECT_ALL, "select_all", "全选", Kind.SOFT, false),
-        Btn(Fn.END, "end", "行尾", Kind.SOFT, false),
+        Btn(Fn.END, "end", "结尾", Kind.SOFT, false),
         Btn(Fn.BACKSPACE, "backspace", "删除", Kind.SOFT, true),
         Btn(Fn.COPY, "copy", "复制", Kind.SOFT, false),
         Btn(Fn.CUT, "cut", "剪切", Kind.SOFT, false),
@@ -133,8 +135,8 @@ class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
             val name = when {
                 b === center && selecting -> "${b.fn.said}，已开启"
                 !enabled(b) -> "${b.fn.said}，先选中文字"
-                b.fn == Fn.HOME -> "行首，长按到全文开头"
-                b.fn == Fn.END -> "行尾，长按到全文结尾"
+                b.fn == Fn.HOME -> "全文开头，长按到本行开头"
+                b.fn == Fn.END -> "全文结尾，长按到本行末尾"
                 else -> b.fn.said
             }
             Readable(name, RectF(r)) { fire(b) }
@@ -291,7 +293,7 @@ class EditPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         pressed = null
         release(b)
         onFeedback?.invoke(Feel.POPUP)
-        onDocumentEdge?.invoke(b.fn == Fn.END)
+        onLineEdge?.invoke(b.fn == Fn.END)
     }
     private var repeats = 0
     private val repeatRunnable = object : Runnable {

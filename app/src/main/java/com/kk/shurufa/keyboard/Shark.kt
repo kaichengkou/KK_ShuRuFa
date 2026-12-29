@@ -22,6 +22,8 @@ object Shark {
         CHOMP("(>▽<)嗷"), BITE("(>ω<)"), DOWN("(・ω・)…"), SING("(ˊoˋ)♪"), COOL("(⌐■_■)"), WINK("(^ω・)")
     }
     enum class Extra { NONE, BANG, HEART, Z }
+    /** While it talks its mouth opens and shuts on the face it is making; else the face has its own. */
+    enum class Mouth { OWN, OPEN, SHUT }
     /** What it holds or has on for a longer act. */
     enum class Prop { NONE, LAPTOP, NOTES, SHADES, FISH, DUMBBELL }
 
@@ -31,7 +33,7 @@ object Shark {
         val blush: Boolean = false, val extra: Extra = Extra.NONE, val phase: Int = 0, val flick: Boolean = false,
         /** Where the eyes look (−1 left, 1 right), how far it has moved (whole pixels), facing the other way. */
         val look: Int = 0, val dx: Int = 0, val flip: Boolean = false,
-        val prop: Prop = Prop.NONE, val waveLeft: Boolean = false,
+        val prop: Prop = Prop.NONE, val waveLeft: Boolean = false, val mouth: Mouth = Mouth.OWN,
     )
 
     private const val BODY = 0xFF7096BA.toInt()
@@ -185,7 +187,10 @@ object Shark {
             if (pose.blush) at(ex + side, 7, BLUSH)
         }
         // the mouth
-        when (pose.face) {
+        if (pose.mouth != Mouth.OWN) {
+            at(5, 8, EYE); at(6, 9, EYE); at(7, 9, EYE); at(8, 8, EYE)
+            if (pose.mouth == Mouth.OPEN) { at(6, 8, BLUSH); at(7, 8, BLUSH) }
+        } else when (pose.face) {
             Face.SURPRISED -> { at(6, 8, EYE); at(7, 8, EYE); at(6, 9, EYE); at(7, 9, EYE) }
             Face.CHOMP -> { for (x in 5..8) { at(x, 8, EYE); at(x, 10, EYE) }; at(5, 9, EYE); at(8, 9, EYE); at(6, 9, BLUSH); at(7, 9, BLUSH) }
             Face.BITE -> { at(5, 8, EYE); at(6, 9, EYE); at(7, 8, EYE); at(8, 9, EYE) }
@@ -464,10 +469,17 @@ object SharkLife {
         return 0
     }
 
+    /** A word about what it is busy with today ([SharkDays]), set when the keyboard opens. */
+    @Volatile var aside = ""
+        set(v) { if (v != field) asideSaid = 0; field = v }
+    private var asideSaid = 0
+
     /** Its small odd sayings, dealt like cards: none comes again until all have been said. */
     private val WORDS get() = SharkWords.IDLE
     private val deck = ArrayList<String>()
     private fun nextWords(): String {
+        // its own day shows here too, twice at most
+        if (aside.isNotEmpty() && asideSaid < 2 && rnd.nextInt(6) == 0) { asideSaid++; return aside }
         if (deck.isEmpty()) {
             deck.addAll(WORDS); deck.shuffle(rnd)
             if (deck.last() == lastWord) java.util.Collections.swap(deck, 0, deck.lastIndex)
@@ -510,39 +522,48 @@ object SharkLife {
     fun longAct(now: Long, which: Int = rnd.nextInt(5)) {
         if (saver || privateInput || (long && playing(now))) return
         pushFrames = emptySet()
-        val frames = ArrayList<Pair<Shark.Pose, Int>>()
-        val words: String
-        when (which) {
-            0 -> {  // 唱歌: sways, mouth opening and closing, notes rising
-                words = SharkWords.SING.random(rnd.asKotlin())
-                for (i in 0 until 14) frames += P(F.SING, phase = i, look = if (i % 4 < 2) -1 else 1, prop = Shark.Prop.NOTES) to 260
+        val name = ACTS[which.coerceIn(0, ACTS.lastIndex)]
+        play(now, film(name) + (P() to 200), longAct = true, own = true)
+        val words = when (name) { "sing" -> SharkWords.SING; "laptop" -> SharkWords.LAPTOP; "sun" -> SharkWords.SUN; "fish" -> SharkWords.FISH; else -> SharkWords.EXERCISE }
+        if (canSay(now)) say(now + 200, words.random(rnd.asKotlin()), maxOf(sayMs(), animMs))
+    }
+
+    private val ACTS = listOf("sing", "laptop", "sun", "fish", "gym")
+
+    /** The frames of something it does, on the space key and large on its page. */
+    internal fun film(name: String): List<Pair<Shark.Pose, Int>> = buildList {
+        when (name) {
+            // 唱歌: sways, mouth opening and closing, notes rising
+            "sing" -> for (i in 0 until 14) add(P(F.SING, phase = i, look = if (i % 4 < 2) -1 else 1, prop = Shark.Prop.NOTES) to 260)
+            // 敲电脑: a laptop out, eyes down, fins tapping
+            "laptop" -> {
+                add(P(F.CALM, prop = Shark.Prop.LAPTOP, phase = 0) to 400)
+                for (i in 0 until 22) add(P(if (i % 9 == 8) F.BLINK else F.DOWN, prop = Shark.Prop.LAPTOP, phase = i) to 150)
+                add(P(F.HAPPY, prop = Shark.Prop.LAPTOP) to 500)
             }
-            1 -> {  // 敲电脑: a laptop out, eyes down, fins tapping
-                words = SharkWords.LAPTOP.random(rnd.asKotlin())
-                frames += P(F.CALM, prop = Shark.Prop.LAPTOP, phase = 0) to 400
-                for (i in 0 until 22) frames += P(if (i % 9 == 8) F.BLINK else F.DOWN, prop = Shark.Prop.LAPTOP, phase = i) to 150
-                frames += P(F.HAPPY, prop = Shark.Prop.LAPTOP) to 500
+            // 晒太阳: shades on, leaning back
+            "sun" -> {
+                add(P(F.COOL, prop = Shark.Prop.SHADES) to 300)
+                for (i in 0 until 6) add(P(F.COOL, dy = 1, prop = Shark.Prop.SHADES, flick = i % 3 == 1) to 600)
+                add(P(F.HAPPY) to 300)
             }
-            2 -> {  // 晒太阳: shades on, leaning back
-                words = SharkWords.SUN.random(rnd.asKotlin())
-                frames += P(F.COOL, prop = Shark.Prop.SHADES) to 300
-                for (i in 0 until 6) frames += P(F.COOL, dy = 1, prop = Shark.Prop.SHADES, flick = i % 3 == 1) to 600
-                frames += P(F.HAPPY) to 300
+            // 小鱼干: bite by bite
+            "fish" -> {
+                for (i in 0 until 5) { add(P(F.CHOMP, prop = Shark.Prop.FISH, phase = i) to 240); add(P(F.BITE, prop = Shark.Prop.FISH, phase = i) to 240) }
+                add(P(F.HAPPY, blush = true) to 700)
             }
-            3 -> {  // 小鱼干: bite by bite
-                words = SharkWords.FISH.random(rnd.asKotlin())
-                for (i in 0 until 5) { frames += P(F.CHOMP, prop = Shark.Prop.FISH, phase = i) to 240; frames += P(F.BITE, prop = Shark.Prop.FISH, phase = i) to 240 }
-                frames += P(F.HAPPY, blush = true) to 700
+            // 做操: fins up left and right, a little lifting
+            "gym" -> {
+                for (i in 0 until 8) add(P(F.HAPPY, wave = i % 2 == 0, waveLeft = i % 2 == 1, squash = i % 4 == 3) to 330)
+                for (i in 0 until 4) add(P(F.PAT, prop = Shark.Prop.DUMBBELL, phase = i, dy = if (i % 2 == 0) -1 else 0) to 380)
+                add(P(F.HAPPY) to 300)
             }
-            else -> {  // 做操: fins up left and right, a little lifting
-                words = SharkWords.EXERCISE.random(rnd.asKotlin())
-                for (i in 0 until 8) frames += P(F.HAPPY, wave = i % 2 == 0, waveLeft = i % 2 == 1, squash = i % 4 == 3) to 330
-                for (i in 0 until 4) frames += P(F.PAT, prop = Shark.Prop.DUMBBELL, phase = i, dy = if (i % 2 == 0) -1 else 0) to 380
-                frames += P(F.HAPPY) to 300
-            }
+            // it nods off, and the z rises
+            "nap" -> { add(P(F.YAWN) to 700); add(P(F.BLINK) to 300); for (i in 0 until 5) add(P(F.SLEEP, extra = Shark.Extra.Z, phase = i) to 1200) }
+            "sneeze" -> { add(P(F.YAWN, dy = -1) to 260); add(P(F.SURPRISED, squash = true) to 420) }
+            "wave" -> for (i in 0 until 5) add(P(F.HAPPY, wave = i % 2 == 0) to 300)
+            "stretch" -> { add(P(squash = true) to 220); add(P(F.YAWN, dy = -1) to 520); add(P(F.HAPPY) to 260) }
         }
-        play(now, frames + (P() to 200), longAct = true, own = true)
-        if (canSay(now)) say(now + 200, words, maxOf(sayMs(), animMs))
     }
 
     /** [sec] seconds, give or take a third, in ms. */
@@ -620,6 +641,7 @@ object SharkLife {
         typing(now)
         play(now, listOf(Shark.Pose(squash = true) to 90, Shark.Pose(Shark.Face.STAR, dy = -2) to 140, Shark.Pose(Shark.Face.STAR, dy = -1, wave = true) to 220,
             Shark.Pose(Shark.Face.STAR, wave = true) to 260, Shark.Pose(Shark.Face.HAPPY) to 300))
+        if (canSay(now) && rnd.nextInt(8) == 0) say(now + 300, SharkWords.SENT.random(rnd.asKotlin()), minOf(sayMs(), 4000L))
     }
 
     /** The keyboard came up: after a long while, it wakes with a start. */

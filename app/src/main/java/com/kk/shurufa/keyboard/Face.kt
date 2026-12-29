@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 
@@ -70,6 +71,24 @@ internal class Face(private val density: Float) {
         paint.shader = sh
         c.drawRoundRect(r, radius, radius, paint)
         paint.shader = null
+    }
+
+    /** The same material in a shape that is no key: 小K's bubble. */
+    fun sheet(c: Canvas, shape: Path, t: KbTheme, paper: Boolean, alpha: Float, shadow: Boolean) {
+        if (alpha <= 0.01f) return
+        fun under(by: Float, color: Int) { c.save(); c.translate(0f, by); paint.color = color; c.drawPath(shape, paint); c.restore() }
+        if (shadow) {
+            if (!paper) under(2.4f * density, Colors.fade(t.shadow, 0.36f * alpha))
+            under(density * if (paper) 0.6f else 1f, Colors.fade(t.shadow, alpha))
+        }
+        paint.color = Colors.fade(t.surface, alpha)
+        c.drawPath(shape, paint)
+        if (paper) {
+            paint.style = Paint.Style.STROKE; paint.strokeWidth = 0.75f * density
+            paint.color = Colors.fade(if (t.dark) 0x0AECE5D8 else 0x165B4A36, alpha)
+            c.drawPath(shape, paint)
+            paint.style = Paint.Style.FILL
+        }
     }
 
     /** The edge of a sheet of paper: a hairline, warm, instead of a plastic shine. */

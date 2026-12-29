@@ -22,22 +22,21 @@ class ZhComposer(context: Context, private val prefs: Prefs) {
 
     // ---- 拼音模式: the syllables of the chosen part of the composition, kept as it is confirmed ----
     private val confirmed = mutableListOf<String>()
-    private var hanPrefix = 0
     private var pending: List<String> = emptyList()
 
-    fun reset() { confirmed.clear(); hanPrefix = 0; pending = emptyList() }
+    fun reset() { confirmed.clear(); pending = emptyList() }
 
     /** The syllables behind the committed text, in order. */
     fun syllables(): List<String> = confirmed + pending
 
-    /** Follows the preedit ("今天 tian qi") to remember which syllables produced the chosen characters. */
+    /** Follows the preedit ("今天tian qi") to remember which syllables produced the chosen characters. */
     fun track(preedit: String) {
-        val tokens = preedit.split(' ', '\'').filter { it.isNotEmpty() }
-        val han = tokens.takeWhile { t -> t.all { isCjk(it) } }.sumOf { it.length }
-        val syl = tokens.dropWhile { t -> t.all { isCjk(it) } }
-        if (han > hanPrefix) confirmed += pending.take(han - hanPrefix)
-        hanPrefix = han
-        pending = syl
+        val from = Preedit.typedFrom(preedit)
+        val han = Preedit.characters(preedit, from)
+        // backspace opened a choice again: its characters are pinyin once more
+        while (confirmed.size > han) confirmed.removeAt(confirmed.lastIndex)
+        if (han > confirmed.size) confirmed += pending.take(han - confirmed.size)
+        pending = Preedit.syllables(preedit)
     }
 
     /** Where syllables start in the typed letters, read from the pinyin part of the preedit. */

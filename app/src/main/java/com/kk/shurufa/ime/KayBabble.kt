@@ -10,6 +10,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import com.kk.shurufa.Prefs
+import com.kk.shurufa.keyboard.Manner
+import com.kk.shurufa.keyboard.Wrap
 
 /**
  * 小K's 咿呀 ([Babble]): what it says in its bubble comes out as a run of its own small syllables,
@@ -38,17 +40,13 @@ class KayBabble(context: Context, private val prefs: Prefs) : KaySpeaker {
         .build()
 
     /** The plan and sound for [say] in the voice set in 设置 (off the main thread). */
-    fun make(say: String): Pair<Babble.Plan, ShortArray> {
-        val voice = Babble.Voice(prefs.kayPitch.toFloat(), prefs.kayTalkSpeed.toFloat())
-        // The bank covers any spelling by onset, vowel and glide. No dictionary scan on first use.
-        val units = Babble.units(say) { tones.reading(it) }
-        val keys = units.map { it.key }.toSet()
-        val sounds = BabbleBank.sounds(app, keys)
-        val plan = Babble.plan(say, units, voice, sounds::length, sounds::hz)
-        return plan to Babble.render(plan, sounds, BabbleBank.RATE)
+    fun make(say: String, manner: Manner = Manner.PLAIN): Pair<Babble.Plan, ShortArray> {
+        val units = Babble.units(say, Wrap.between(say)) { tones.reading(it) }
+        val plan = Babble.plan(say, units, prefs.kayVoice(manner))
+        return plan to Babble.render(plan)
     }
 
-    override fun speak(say: String) {
+    override fun speak(say: String, manner: Manner) {
         stop()
         if (say.isBlank()) return
         failure = null
@@ -59,7 +57,7 @@ class KayBabble(context: Context, private val prefs: Prefs) : KaySpeaker {
         Thread({
             if (my != gen) return@Thread
             val made = runCatching {
-                make(say).takeIf { audible(it.second) } ?: make("嗯哼！")
+                make(say, manner).takeIf { audible(it.second) } ?: make("嗯哼！", manner)
             }.getOrNull()
             main.post {
                 if (my != gen) return@post
@@ -71,7 +69,7 @@ class KayBabble(context: Context, private val prefs: Prefs) : KaySpeaker {
 
     private fun play(my: Int, p: Babble.Plan, pcm: ShortArray, stream: Boolean = false) {
         if (my != gen) return
-        val rate = BabbleBank.RATE
+        val rate = Babble.RATE
         fun failed() {
             if (my != gen) return
             releaseTrack()
@@ -154,7 +152,7 @@ class KayBabble(context: Context, private val prefs: Prefs) : KaySpeaker {
         val say = text ?: return null
         val p = plan ?: return KayVoice.Now(0, true, 0, false)
         val tr = track ?: return KayVoice.Now(0, true, 0, false)
-        val ms = (runCatching { tr.playbackHeadPosition.toLong() and 0xffffffffL }.getOrDefault(0L)) * 1000 / BabbleBank.RATE
+        val ms = (runCatching { tr.playbackHeadPosition.toLong() and 0xffffffffL }.getOrDefault(0L)) * 1000 / Babble.RATE
         return at(p, ms, say.length)
     }
 
@@ -164,24 +162,17 @@ class KayBabble(context: Context, private val prefs: Prefs) : KaySpeaker {
             for (s in pcm) if (kotlin.math.abs(s.toInt()) > 96 && ++count >= 24) return true
             return false
         }
-        /** Where [p] is [ms] in: characters shown, until when, and whether a syllable is sounding. */
+        /** Where [p] is [ms] in: characters shown, until when, whether a syllable is sounding and the mouth open for it. */
         fun at(p: Babble.Plan, ms: Long, length: Int): KayVoice.Now {
             var upto = 0
             while (upto < p.revealMs.size && p.revealMs[upto] <= ms) upto++
-            var next = if (upto < p.revealMs.size) p.revealMs[upto] - ms else (p.totalMs - ms).coerceAtLeast(16)
-            var sounding = false
-            for (u in p.units) {
-                if (u.startMs > ms) {
-                    next = minOf(next, kotlin.math.ceil(u.startMs - ms).toLong())
-                    break
-                }
-                val remaining = u.startMs + u.durationMs - ms
-                if (remaining > 0) {
-                    sounding = true
-                    next = minOf(next, kotlin.math.ceil(remaining).toLong())
-                }
-            }
-            return KayVoice.Now(upto.coerceAtMost(length), false, next.coerceIn(16, 400), sounding)
+            var next = (if (upto < p.revealMs.size) p.revealMs[upto] - ms else p.totalMs - ms).toDouble()
+            // one syllable at a time: the first that is not over yet
+            val u = p.units.firstOrNull { it.endMs > ms }
+            val sounding = u != null && u.startMs <= ms
+            val open = sounding && u!!.opens && u.opensMs <= ms
+            if (u != null) next = minOf(next, (if (!sounding) u.startMs else if (u.opens && !open) u.opensMs else u.endMs) - ms)
+            return KayVoice.Now(upto.coerceAtMost(length), false, kotlin.math.ceil(next).toLong().coerceIn(16, 400), sounding, open)
         }
     }
 }

@@ -177,33 +177,5 @@ class MenuRenderTest {
         val f1 = frame(250, CandidateBar(ctx, prefs).apply { activeTool = Tool.MIC }, vp.also { it.layoutParams = LinearLayout.LayoutParams(-1, (240 * d).toInt()) })
         setPicking(vp, true); f1.invalidate(); idle(100)
         f1.layout(0, 0, f1.width, f1.height); save("pick_voice", f1)
-        val ap = com.kk.shurufa.keyboard.AiPanel(ctx, prefs).apply {
-            actions = com.kk.shurufa.online.AiWriter.ACTIONS.map { com.kk.shurufa.keyboard.AiPanel.Act(it.id, it.title, it.group) }
-            sourceLabel = "全文"; source = "今天天气真好我门去公园吧"; provider = "Gemini 3.5 Flash Lite"
-            targets = models.filter { !it.name.contains("Transcribe") }; currentTarget = "gemini|gemini-3.5-flash-lite"
-        }
-        val f2 = frame(250, CandidateBar(ctx, prefs).apply { activeTool = Tool.AI }, ap.also { it.layoutParams = LinearLayout.LayoutParams(-1, (240 * d).toInt()) })
-        // the actions of each kind, wrapped onto lines; the switch picks the kind
-        f2.invalidate(); idle(100); save("ai_rewrite", f2)
-        ap.javaClass.getDeclaredField("group").apply { isAccessible = true }.set(ap, "翻译")
-        f2.invalidate(); idle(400); save("ai_translate", f2)
-        setPicking(ap, true); f2.invalidate(); save("pick_ai", f2)
-        setPicking(ap, false)
-        ap.doneTitle = "润色"
-        ap.setResult("我昨天去那家店买东西，发现他们家的东西其实挺贵的，不过质量还行，就是服务态度不太好。".repeat(4), null)
-        f2.invalidate(); save("ai_long_top", f2)
-        val t0 = android.os.SystemClock.uptimeMillis(); val cx = f2.width / 2f; val y0 = 200 * d
-        val loc = IntArray(2); ap.getLocationInWindow(loc)
-        fun ev(a: Int, y: Float, t: Long) = android.view.MotionEvent.obtain(t0, t0 + t, a, cx, y - loc[1], 0).also { ap.dispatchTouchEvent(it) }
-        fun lev(a: Int, y: Float, t: Long) = android.view.MotionEvent.obtain(t0, t0 + t, a, cx, y * d, 0).also { ap.onTouchEvent(it) }
-        lev(0, 170f, 0); lev(2, 160f, 50); lev(2, 130f, 100); lev(2, 100f, 150); lev(1, 100f, 400)
-        assertEquals(true, (ap.javaClass.getDeclaredField("resScroll").apply { isAccessible = true }.get(ap) as Float) > 0f)
-        f2.invalidate(); save("ai_long_scrolled", f2)
-        val ts = com.kk.shurufa.keyboard.TranslateStrip(ctx, prefs).apply {
-            modeLabel = "翻译"; optLabel = "自动 → English"; engineName = "Gemini"
-            engines = listOf(PickList.Item("mlkit", "离线翻译", "ML Kit")) + models; engine = "gemini|gemini-3.5-flash"
-        }
-        val f3 = frame(140, ts)
-        setPicking(ts, "engine"); f3.invalidate(); save("pick_translate", f3)
     }
 }

@@ -59,8 +59,8 @@ class SpeechRouteTest {
     @Test fun cancellationDuringRemoteErrorDoesNotStartAnotherDecoder() {
         var active = true
         val r = VoiceRoute(false) { "chosen" }
-        val text = r.recognize({ active }, { active = false; error("offline") }, { fail() }, { error("late") })
-        assertEquals("", text)
+        val text: String? = r.recognize({ active }, { active = false; error("offline") }, { fail() }, { error("late") })
+        assertNull(text)
     }
 
     @Test fun splitMicrophoneReadsAndZeroFillTrailingData() {

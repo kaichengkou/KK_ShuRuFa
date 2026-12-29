@@ -15,10 +15,8 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import com.kk.shurufa.Prefs
-import com.kk.shurufa.rime.RimeBridge
-import com.kk.shurufa.rime.RimeEngine
+import com.kk.shurufa.ime.Opencc
 import com.kk.shurufa.said
-import java.io.File
 import kotlin.math.sqrt
 
 /**
@@ -35,10 +33,10 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
     interface Listener {
         fun onLevel(level: Float) {}
         fun onState(state: State, detail: String = "") {}
-        fun onPartial(text: String) {}
+        fun onPartial(heard: Heard) {}
         fun onFallback(detail: String) {}
         /** A finished sentence; [pauseMs] is the silence before it (0 for the first). */
-        fun onSegment(text: String, pauseMs: Long) {}
+        fun onSegment(heard: Heard, pauseMs: Long) {}
     }
 
     enum class State { IDLE, LOADING, LISTENING, RECOGNIZING, ERROR }
@@ -83,6 +81,8 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
     }
 
     var listener: Listener? = null
+    /** 校对, on the thread that recognizes: what was heard, and whether it carries this phone's own recognizer's scores. */
+    var proofreader: ((Heard, Boolean) -> Heard)? = null
     var state = State.IDLE
         private set
 
@@ -290,9 +290,9 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
         }
     }
 
-    private fun recognizeLocal(c: Capture, pcm: FloatArray): String {
-        if (c.id != session) return ""
-        return simplified(checkNotNull(sense).recognize(pcm, lang = "zh"))
+    private fun recognizeLocal(c: Capture, pcm: FloatArray): Heard {
+        if (c.id != session) return Heard("")
+        return written(checkNotNull(sense).hear(pcm, lang = "zh"), scored = true)
     }
 
     private fun partialSegment(c: Capture, pcm: FloatArray) {
@@ -300,8 +300,8 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
         decode.post {
             try {
                 if (c.id != session || !c.listening) return@post
-                val t = recognizeLocal(c, pcm)
-                if (t.isNotEmpty()) main.post { if (c.id == session && c.listening) listener?.onPartial(t) }
+                val h = recognizeLocal(c, pcm)
+                if (h.text.isNotEmpty()) main.post { if (c.id == session && c.listening) listener?.onPartial(h) }
             } catch (_: Exception) {
                 // An unfinished utterance can be too short to decode. Always try the final one.
             } finally { c.partialBusy = false }
@@ -313,11 +313,11 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
             if (c.id != session || c.error != null) return@post
             val pcm = event.recognitionAudio()
             try {
-                val text = c.route.recognize(
+                val heard = c.route.recognize(
                     current = { c.id == session },
                     remote = { target ->
                         com.kk.shurufa.online.AiBudget.asked(prefs)
-                        simplified(com.kk.shurufa.online.Llm.transcribe(prefs, target, pcm, c.lang))
+                        written(Heard(com.kk.shurufa.online.Llm.transcribe(prefs, target, pcm, c.lang)), scored = false)
                     },
                     prepareFallback = {
                         if (!VoiceModels.SenseVoiceModel.installed(context)) error("在线识别失败，且没有可用的离线模型")
@@ -325,19 +325,23 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
                         main.post { if (c.id == session) listener?.onFallback("在线识别失败，已切换到本机识别") }
                     },
                     local = { recognizeLocal(c, pcm) },
-                )
-                main.post { if (c.id == session) listener?.onSegment(text, event.pauseMs) }
+                ) ?: return@post
+                main.post { if (c.id == session) listener?.onSegment(heard, event.pauseMs) }
             } catch (e: Throwable) {
                 c.fail("识别失败：" + e.said("再说一次试试"))
             }
         }
     }
 
-    /** The characters the keyboard writes: Simplified, or Traditional when 繁体 is on (the models answer in either). */
-    private fun simplified(t: String): String {
-        if (!RimeEngine.ready || t.isEmpty()) return t
-        val cfg = File(RimeEngine.sharedDir(context), if (prefs.zhTraditional) "opencc/s2t.json" else "opencc/t2s.json")
-        return if (cfg.isFile) runCatching { RimeBridge.t2s(t, cfg.absolutePath) }.getOrDefault(t) else t
+    /**
+     * What was heard as the keyboard writes it. The models answer in either script: it is gone over
+     * in Simplified, which the person's words and corrections are kept in, and turned into
+     * Traditional last, when 繁体 is on.
+     */
+    private fun written(h: Heard, scored: Boolean): Heard {
+        val plain = h.turned(keepRaw = false) { Opencc.simplified(context, it) }
+        val read = proofreader?.let { go -> runCatching { go(plain, scored) }.getOrNull() } ?: plain
+        return if (prefs.zhTraditional) read.turned(keepRaw = true) { Opencc.traditional(context, it) } else read
     }
 
     // ---- system recognizer ----
@@ -380,14 +384,14 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
                 system = null
                 runCatching { r.destroy() }
                 session++ // invalidate any queued ready/end callbacks for the previous capture
-                val t = simplified(results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull { it.isNotBlank() }.orEmpty())
+                val h = written(Heard.among(results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()), scored = false)
                 state = State.IDLE
-                if (t.isNotEmpty()) listener?.onSegment(t, 0)
-                listener?.onState(State.IDLE, if (t.isBlank()) "没有听清" else "")
+                if (h.text.isNotEmpty()) listener?.onSegment(h, 0)
+                listener?.onState(State.IDLE, if (h.text.isBlank()) "没有听清" else "")
             }
             override fun onPartialResults(partial: Bundle?) {
                 if (id != session || system !== r) return
-                partial?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let { listener?.onPartial(it) }
+                partial?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let { listener?.onPartial(Heard(it)) }
             }
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
@@ -403,19 +407,20 @@ internal class VoiceRoute(localOnly: Boolean, resolve: () -> String?) {
     private var target = if (localOnly) null else resolve()
     val online get() = target != null
 
-    fun recognize(current: () -> Boolean, remote: (String) -> String, prepareFallback: () -> Unit, local: () -> String): String {
-        if (!current()) return ""
+    /** Null once it is not [current] any more. */
+    fun <T : Any> recognize(current: () -> Boolean, remote: (String) -> T, prepareFallback: () -> Unit, local: () -> T): T? {
+        if (!current()) return null
         val service = target
         if (service != null) {
             try {
                 return remote(service)
             } catch (_: Exception) {
-                if (!current()) return ""
+                if (!current()) return null
                 target = null
                 prepareFallback()
             }
         }
-        return if (current()) local() else ""
+        return if (current()) local() else null
     }
 }
 

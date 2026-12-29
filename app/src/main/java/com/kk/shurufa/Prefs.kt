@@ -116,7 +116,7 @@ class Prefs(context: Context) {
         else -> "all"
     }
     val hintMode get() = s(HINT_MODE, defaultHints)
-    /** 字体, for everything on the keyboard: sans 黑体, serif 宋体, custom a font file the user chose. */
+    /** 字体, for everything on the keyboard: sans 黑体, serif 宋体, custom a font file the user chose, or the id of a downloaded one. */
     val font get() = s(CAND_FONT, if (style == "paper") "serif" else "sans")
     val showAllHints get() = b(SHOW_ALL_HINTS, false)
     val keyBorders get() = b(KEY_BORDERS, true)
@@ -189,7 +189,7 @@ class Prefs(context: Context) {
     /** 自动纠错 for Russian and English: an obvious slip is corrected when the word is finished. */
     val wordAutocorrect get() = b(WORD_AUTOCORRECT, true)
     val zhCorrection get() = b(ZH_CORRECTION, true)
-    /** 声调筛选: ˉ ˊ ˇ ˋ on the pinyin line. */
+    /** 逐字选 and 声调筛选: the rows over the opened candidates. */
     val toneFilter get() = b(TONE_FILTER, true)
     /** 盘古之白: a space between Chinese and Latin letters or digits. */
     val pangu get() = b(PANGU, false)
@@ -228,9 +228,12 @@ class Prefs(context: Context) {
     val kaySaySize get() = sp.getInt(KAY_SAY_SIZE, 100) / 100f
     /** How 小K talks on its page when the speaker is on: "babble" (咿呀, a syllable a character) or "read" (朗读). */
     val kaySound get() = s(KAY_SOUND, "babble").takeIf { it in setOf("babble", "read") } ?: "babble"
-    /** 咿呀's pitch (Hz) and pace (most syllables a second). */
-    val kayPitch get() = sp.getInt(KAY_PITCH, com.kk.shurufa.ime.Babble.DEFAULT_HZ)
-    val kayTalkSpeed get() = sp.getInt(KAY_TALK_SPEED, com.kk.shurufa.ime.Babble.DEFAULT_SPEED)
+    /** 咿呀's voice as it is set up, in some manner: whose it is, semitones off its own pitch, percent of its own pace. */
+    fun kayVoice(manner: com.kk.shurufa.keyboard.Manner = com.kk.shurufa.keyboard.Manner.PLAIN): com.kk.shurufa.ime.Babble.Voice {
+        val of = s(KAY_TIMBRE, "milk")
+        return com.kk.shurufa.ime.Babble.Voice(com.kk.shurufa.ime.Babble.Timbre.entries.firstOrNull { it.name.lowercase() == of } ?: com.kk.shurufa.ime.Babble.Timbre.MILK,
+            sp.getInt(KAY_TUNE, 0), sp.getInt(KAY_PACE, 100), manner)
+    }
     /** 云联想: characters before the caret sent, the pause before asking (ms), how many continuations. */
     val cloudContext get() = sp.getInt(CLOUD_CONTEXT, 80)
     val cloudPauseMs get() = sp.getInt(CLOUD_PAUSE, 300)
@@ -484,8 +487,9 @@ class Prefs(context: Context) {
         const val KAY_SPACE = "kay_space"
         const val KAY_ICON = "kay_icon"
         const val KAY_SOUND = "kay_sound"
-        const val KAY_PITCH = "kay_pitch"
-        const val KAY_TALK_SPEED = "kay_talk_speed"
+        const val KAY_TIMBRE = "kay_timbre"
+        const val KAY_TUNE = "kay_tune"
+        const val KAY_PACE = "kay_pace"
         const val AI_THINKING = "ai_thinking"
         const val KAY_PROMPT_CHAT = "kay_prompt_chat"
         const val KAY_PROMPT_GREET = "kay_prompt_greet"

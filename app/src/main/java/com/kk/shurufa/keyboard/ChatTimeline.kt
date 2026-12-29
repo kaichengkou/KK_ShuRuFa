@@ -19,9 +19,10 @@ import android.widget.OverScroller
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Chat messages scroll within the strip, keeping the composer in reach. */
+/** What came back, read in place: a tool's one answer, or a conversation with the questions on the right. It scrolls on its own, so the text line stays in reach. */
 internal class ChatTimeline(private val host: KbView) {
-    data class Message(val mine: Boolean, val text: String)
+    /** [styled]: shown as it is (a rewrite with its changes marked); otherwise the reply's own markup is. */
+    data class Message(val mine: Boolean, val text: String, val styled: CharSequence? = null)
 
     private class Block(val layout: StaticLayout, val top: Float, val mine: Boolean, val pad: Float) {
         val bottom get() = top + layout.height + 2 * pad
@@ -34,7 +35,6 @@ internal class ChatTimeline(private val host: KbView) {
     private fun sp(value: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, value, metrics)
     private val viewport = RectF()
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val text = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val scroller = OverScroller(host.context)
     private val slop = ViewConfiguration.get(host.context).scaledTouchSlop
     private val minimumVelocity = ViewConfiguration.get(host.context).scaledMinimumFlingVelocity
@@ -81,13 +81,13 @@ internal class ChatTimeline(private val host: KbView) {
         dirty = true
     }
 
-    fun draw(c: Canvas, bounds: RectF, hint: String) {
-        viewport.set(bounds)
-        if (bounds.isEmpty) return
+    private val padX get() = dp(10f)
+
+    /** Lays it out for [room]; its whole height. */
+    fun layout(room: Int): Float {
         val theme = host.theme
-        val padX = dp(10f)
         val padY = dp(5f)
-        val width = (bounds.width() - dp(7f)).toInt().coerceAtLeast(1)
+        val width = (room - dp(7f)).toInt().coerceAtLeast(1)
         if (width != layoutWidth) { layoutWidth = width; invalidateLayouts() }
         if (dirty) {
             var y = dp(3f)
@@ -96,7 +96,7 @@ internal class ChatTimeline(private val host: KbView) {
                 // Keep the answer at the full column width so the first screen still contains
                 // useful text on a 320 dp device.
                 val layout = layouts.getOrPut(message) {
-                    val styled = if (message.mine) message.text else chatDisplayText(chatBody(message.text))
+                    val styled = message.styled ?: if (message.mine) message.text else chatDisplayText(chatBody(message.text))
                     val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                         textSize = sp(if (message.mine) Ui.SMALL else Ui.EMPHASIS)
                         color = if (message.mine) theme.inkSoft else theme.ink
@@ -110,9 +110,19 @@ internal class ChatTimeline(private val host: KbView) {
             }
             dirty = false
         }
-        maxScroll = ((blocks.lastOrNull()?.bottom ?: 0f) + dp(3f) - bounds.height()).coerceAtLeast(0f)
+        return (blocks.lastOrNull()?.bottom ?: 0f) + dp(3f)
+    }
+
+    fun draw(c: Canvas, bounds: RectF) {
+        viewport.set(bounds)
+        if (bounds.isEmpty) return
+        val theme = host.theme
+        maxScroll = (layout(bounds.width().toInt()) - bounds.height()).coerceAtLeast(0f)
+        val width = layoutWidth
         if (scrollToLatest) {
-            val latest = blocks.indexOfLast { it.mine }.coerceAtLeast(0)
+            // the last question with its reply; a line of 小K's own is read by itself
+            val last = blocks.lastIndex
+            val latest = if (last > 0 && !blocks[last].mine && blocks[last - 1].mine) last - 1 else last
             val question = blocks.getOrNull(latest)
             val reply = blocks.getOrNull(latest + 1)
             val start = question?.top ?: 0f
@@ -141,12 +151,6 @@ internal class ChatTimeline(private val host: KbView) {
             c.translate(left, block.top + block.pad)
             block.layout.draw(c)
             c.restore()
-        }
-        if (blocks.isEmpty() && hint.isNotBlank()) {
-            text.color = theme.inkSoft
-            text.textSize = sp(Ui.SMALL)
-            text.typeface = Ui.regular
-            c.drawText(hint, dp(2f), dp(19f), text)
         }
         c.restore()
         if (maxScroll > 0f) {

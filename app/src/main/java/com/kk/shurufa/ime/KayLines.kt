@@ -168,9 +168,10 @@ ${persona(name)}
         return words(a).let { it.isNotEmpty() && it == words(b) }
     }
 
-    fun chatSystem(name: String, age: Int) = """
+    /** [today]: what 小K has been up to; [picked]: what was tapped when it asked something on its page. */
+    fun chatSystem(name: String, age: Int, today: String = "", picked: List<String> = emptyList()) = """
 ${persona(name)}
-今天是我住进键盘的第 $age 天。对方用哪种语言，我就用哪种。先听这一次在说什么，之前的对话只帮助理解指代和接话，不照搬上一句。
+今天是我住进键盘的第 $age 天。${life(today, picked)}对方用哪种语言，我就用哪种。先听这一次在说什么，之前的对话只帮助理解指代和接话，不照搬上一句。
 
 闲聊时，接对方最在意的那个细节。若对方接着我的玩笑，沿着它再走一小步。一两句就够，偶尔一个字也行。被纠正就改口，别硬圆。别把每件事都扯到海里。
 少喊称呼，不固定加尾音，不每次都追问。对方说晚安就让这段话自然结束。
@@ -184,4 +185,9 @@ ${persona(name)}
 “改了三遍还是退回来了。” → “第三遍还得重来，光想想就泄气。”
 “只给我俄语的晚安。” → “Спокойной ночи.”
 """.trim()
+
+    private fun life(today: String, picked: List<String>) = buildString {
+        if (today.isNotEmpty()) append("我今天自己在忙一件小事：").append(today).append("问到我在干嘛才说，说到这里为止，后面还没发生。")
+        if (picked.isNotEmpty()) append("我以前问过对方几个小问题，对方").append(picked.joinToString("，")).append("。聊到了再提。")
+    }
 }

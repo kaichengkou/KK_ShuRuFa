@@ -21,6 +21,8 @@ class TabStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     /** Tabs as wide as their names, from the left, in a lower row (filters rather than pages). */
     var compact = false
+    /** The first tab is "everything", the row's resting state: named in the accent only, the highlight is for a real choice. */
+    var quietFirst = false
 
     private var tabs: List<Pair<String, String>> = emptyList()
     private var current = ""
@@ -85,6 +87,7 @@ class TabStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val l = at(p) { edge(it) } + dp(3f)
         val r = at(p) { edge(it + 1) } - dp(3f)
         bg.color = theme.accentSoft
+        if (quietFirst) bg.alpha = (bg.alpha * p.coerceIn(0f, 1f)).toInt()
         c.drawRoundRect(l, top, r, bottom, (bottom - top) / 2, (bottom - top) / 2, bg)
         val labelSize = sp(if (compact) Ui.LABEL else Ui.BODY)
         mp.typeface = Ui.medium

@@ -65,7 +65,11 @@ object AiWriter {
         "alternatives, no markdown. Keep the original language unless the instruction asks for a translation. Keep line " +
         "breaks, emoji, names, numbers, links and @mentions exactly as they are, and never add facts that are not in the text."
 
-    fun prompt(a: Action, text: String) = "Instruction: ${a.instruction}\n\nText:\n$text"
+    /** [not]: an earlier version, when another one is wanted (换一版). */
+    fun prompt(a: Action, text: String, not: String? = null) = "Instruction: ${a.instruction}\n\nText:\n$text" + another(not)
+
+    private fun another(not: String?) = if (not == null) "" else
+        "\n\nThe writer has already seen the version below and wants a different one: follow the same instruction, but choose clearly different wording.\n$not"
 
     /** For translations (the 翻译 strip, voice translation): natural, same register, masculine first person. */
     fun translateSystem(from: String, to: String) =
@@ -73,4 +77,8 @@ object AiWriter {
             "Translate meaning, not words: sound like a native speaker writing the same message, in the same register " +
             "(casual stays casual, formal stays formal). Reply with the translation only: no quotes, notes or alternatives. " +
             "Keep line breaks, emoji, names, numbers and links."
+
+    /** The same, when the translation [not] was seen and another is wanted. */
+    fun translateSystem(from: String, to: String, not: String?) = translateSystem(from, to) + if (not == null) "" else
+        " The user has already seen the translation below and wants a different one: keep the meaning, choose clearly different wording.\n$not"
 }

@@ -12,6 +12,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import com.kk.shurufa.keyboard.Manner
 import com.kk.shurufa.said
 import java.io.File
 import java.util.Locale
@@ -47,8 +48,11 @@ class KayVoice(context: Context) : KaySpeaker {
     override var text: String? = null; private set
     val talking get() = text != null
 
-    /** Where it is: [upto] characters of [text] begun, [nextMs] until that changes (0: wait for [onChange]). */
-    class Now(val upto: Int, val preparing: Boolean, val nextMs: Long, val voiced: Boolean)
+    /**
+     * Where it is: [upto] characters of [text] begun, [nextMs] until that changes (0: wait for
+     * [onChange]), and whether the mouth is open just now ([open], null when nobody can tell).
+     */
+    class Now(val upto: Int, val preparing: Boolean, val nextMs: Long, val voiced: Boolean, val open: Boolean? = null)
 
     @Volatile private var gen = 0
     private var tts: TextToSpeech? = null
@@ -80,7 +84,7 @@ class KayVoice(context: Context) : KaySpeaker {
         .build()
 
     /** Says [say] from the start (anything it was saying stops). */
-    override fun speak(say: String) {
+    override fun speak(say: String, manner: Manner) {
         stop()
         if (say.isBlank()) return
         failure = null

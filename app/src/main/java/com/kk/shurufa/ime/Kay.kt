@@ -2,6 +2,8 @@ package com.kk.shurufa.ime
 
 import android.content.Context
 import com.kk.shurufa.Prefs
+import com.kk.shurufa.keyboard.KayMemory
+import com.kk.shurufa.keyboard.SharkDays
 import com.kk.shurufa.keyboard.SharkTalk
 import com.kk.shurufa.online.Llm
 import java.io.File
@@ -73,6 +75,10 @@ class Kay(private val context: Context, private val prefs: Prefs) {
 
     private fun yesterdayChars(today: LocalDate): Int =
         TypingStats.get(context).snapshot().days[today.minusDays(1).toString()]?.total ?: 0
+
+    /** How much was typed today: the count, which is all there is of it. */
+    fun typedToday(today: LocalDate = LocalDate.now()): Int =
+        TypingStats.get(context).snapshot().days[today.toString()]?.total ?: 0
 
     /**
      * In the evening, tomorrow's line is asked for once (so the morning needs no waiting), with
@@ -154,7 +160,13 @@ class Kay(private val context: Context, private val prefs: Prefs) {
         return s.substringBefore('|') to (s.substringAfter('|', "0").toIntOrNull() ?: 0)
     }
 
-    fun chatSystem() = own(prefs.kayPromptChat) ?: KayLines.chatSystem(name, age())
+    /**
+     * Who it is, for the chat. [life]: with what it has been up to today, so that asked "在干嘛" it
+     * tells the same day as its page does, and with what was picked when it asked something there.
+     */
+    fun chatSystem(life: Boolean = true): String = own(prefs.kayPromptChat) ?: KayLines.chatSystem(name, age(),
+        if (life && !prefs.incognito) SharkDays.sofar(LocalDate.now(), LocalTime.now().hour, SharkDays.seed(prefs)) else "",
+        if (life && !prefs.incognito) KayMemory(prefs).forChat() else emptyList())
 
     /** The person's own prompt, its {名字} and {天数} filled in; null when they wrote none. */
     private fun own(p: String): String? = p.takeIf { it.isNotBlank() }?.replace("{名字}", name)?.replace("{天数}", age().toString())

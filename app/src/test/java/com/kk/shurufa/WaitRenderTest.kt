@@ -10,7 +10,6 @@ import android.view.inputmethod.EditorInfo
 import android.widget.FrameLayout
 import androidx.test.core.app.ApplicationProvider
 import com.kk.shurufa.ime.KkImeService
-import com.kk.shurufa.keyboard.AiPanel
 import com.kk.shurufa.keyboard.Motion
 import com.kk.shurufa.keyboard.VoicePanel
 import org.junit.Test
@@ -63,9 +62,6 @@ class WaitRenderTest {
         vp.look = VoicePanel.Look.WORKING; vp.status = "正在识别…"; since(vp, "workSince", 2600)
         org.junit.Assert.assertTrue((0..39).all { vp.magnitude(it) == 0f })
         save(vp, 220, "voice_waiting")
-        val ap = AiPanel(ctx, prefs).apply { doneTitle = "润色"; running = "polish" }
-        since(ap, "runSince", 3200)
-        save(ap, 230, "ai_waiting")
     }
 
     @Test fun floatStrip() {
@@ -95,23 +91,6 @@ class WaitRenderTest {
         shot("float_cloud")
         org.junit.Assert.assertTrue(f.showing && f.tabRects.size == 3)
         ime.onDestroy()
-    }
-
-    @Test fun translateStrip() {
-        val prefs = Prefs(ctx).apply { put(Prefs.ANIMATIONS, false) }
-        val st = com.kk.shurufa.keyboard.TranslateStrip(ctx, prefs).apply {
-            theme = com.kk.shurufa.keyboard.KbTheme.resolve(ctx, prefs)
-            modeLabel = "翻译"; optLabel = "English → Русский"; engineName = "Gemini"; insertable = "See you tomorrow at the station"
-        }
-        save(st, 136, "translate_empty")
-        st.source = "See you tomorrow at the station"; st.result = "Увидимся завтра на вокзале"; st.action = "commit" to "替换"; st.insertable = ""; st.refresh()
-        save(st, 136, "translate_done")
-        fun P(a: String, b: String, c: String = "") = com.kk.shurufa.keyboard.PickList.Item(a, b, c)
-        st.modeLabel = "改写"; st.optLabel = "润色"
-        st.optItems = listOf(P("polish", "润色"), P("formal", "正式"), P("ins:更像我说话", "更像我说话", "我的"), P("ins:加个表情", "加个表情", "我的"), P("custom", "✎ 我来说"))
-        st.optCurrent = "formal"
-        st.open("opt")
-        save(st, 136, "rewrite_options")
     }
 
     @Test fun incognitoKeyboard() {

@@ -107,6 +107,11 @@ class ClipStrip(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private val tp = Paint(Paint.ANTI_ALIAS_FLAG)
     private val body = TextPaint(Paint.ANTI_ALIAS_FLAG)
 
+    /** How far the row is scrolled, to come back to. */
+    var position: Float
+        get() = scrollPos
+        set(v) { scroller.forceFinished(true); scrollPos = v.coerceIn(0f, maxScroll); invalidate() }
+
     fun setCards(list: List<Card>, keepPosition: Boolean) {
         if (cards.size != list.size || cards.indices.any { cards[it].key != list[it].key || cards[it].starred != list[it].starred }) {
             handler.removeCallbacks(longRunnable)

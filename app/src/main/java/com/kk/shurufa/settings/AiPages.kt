@@ -37,8 +37,8 @@ import com.kk.shurufa.AiAssist
 import com.kk.shurufa.AiPlace
 import com.kk.shurufa.Prefs
 import com.kk.shurufa.Thinking
-import com.kk.shurufa.ime.Babble
 import com.kk.shurufa.keyboard.Key
+import com.kk.shurufa.keyboard.Manner
 import com.kk.shurufa.online.Llm
 import com.kk.shurufa.said
 
@@ -163,16 +163,21 @@ private fun KayGroups(prefs: Prefs, ready: Boolean) {
         Reveal(ready && watch(prefs, Prefs.KAY_GREET) { it.getBoolean(Prefs.KAY_GREET, true) }, "这句话让 AI 来写") {
             Toggle(prefs, Prefs.KAY_AI_GREET, "这句话让 AI 来写", "参考日期、节气、字数和最近五条问候，每天也准备一组闲聊。不发送你打的字", true)
         }
+        // twice, for it cannot be brought back
+        var step by remember { mutableIntStateOf(0) }
+        LinkRow("清空它记得的事", listOf("", "再点一次清空", "都忘了")[step], "摸过几次头、你替它选过什么。只存在手机里，没有你打的字", icon = null, enabled = step < 2) {
+            if (step == 1) com.kk.shurufa.keyboard.KayMemory(prefs).forget()
+            step++
+        }
     }
     Group("小K的声音") {
-        LocalPageKeys.current?.addAll(listOf(Prefs.KAY_SOUND, Prefs.KAY_PITCH, Prefs.KAY_TALK_SPEED))
+        LocalPageKeys.current?.addAll(listOf(Prefs.KAY_SOUND, Prefs.KAY_TIMBRE, Prefs.KAY_TUNE, Prefs.KAY_PACE))
         var feedback by remember { mutableStateOf("") }
         val playback = remember { com.kk.shurufa.ime.KayPlayback(ctx, prefs).apply { notice = { feedback = it } } }
         DisposableEffect(playback) { onDispose { playback.destroy() } }
         var mode by remember { mutableStateOf(prefs.kaySound) }
-        var reset by remember { mutableIntStateOf(0) }
         val sample = "你好呀！我是${prefs.kayName.ifBlank { "小K" }}，住在你的键盘里。今天想写点什么？"
-        fun play(words: String) { feedback = ""; playback.speak(words) }
+        fun play(words: String, manner: Manner = Manner.PLAIN) { feedback = ""; playback.speak(words, manner) }
         fun listen() = play(sample)
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
             val modes = listOf("babble" to "咿呀", "read" to "朗读")
@@ -184,20 +189,20 @@ private fun KayGroups(prefs: Prefs, ready: Boolean) {
             }
         }
         if (mode == "babble") {
-            Note("在主页点亮喇叭，它就跟着字咿呀说话。松开滑块可以听效果。")
-            key(reset) {
-                IntSlider(prefs, Prefs.KAY_PITCH, "音高", Babble.DEFAULT_HZ, 150..700, " Hz", onDone = ::listen)
-                IntSlider(prefs, Prefs.KAY_TALK_SPEED, "语速", Babble.DEFAULT_SPEED, 8..18, " 音节/秒", onDone = ::listen)
-            }
+            Note("在主页点亮喇叭，它就跟着字咿呀说话。换音色、松开滑块都会说一句给你听。")
+            Choice(prefs, Prefs.KAY_TIMBRE, "音色", listOf("milk" to "奶声", "bell" to "清脆", "soft" to "软糯"), onDone = ::listen)
+            IntSlider(prefs, Prefs.KAY_TUNE, "音高", 0, -6..6, " 个半音", onDone = ::listen)
+            IntSlider(prefs, Prefs.KAY_PACE, "语速", 100, 60..150, "%", onDone = ::listen)
         } else Note("用手机的朗读引擎念出来，用不了时换成咿呀声。")
         if (feedback.isNotEmpty()) Note(feedback)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            if (mode == "babble") TextButton(onClick = {
-                prefs.sp.edit().remove(Prefs.KAY_PITCH).remove(Prefs.KAY_TALK_SPEED).apply()
-                reset++; listen()
-            }) { Text("恢复默认") }
-            TextButton(onClick = { play("嗯？到我值班了？醒了醒了。鳍还没醒。") }) { Text("听刚睡醒") }
-            TextButton(onClick = ::listen) { Text("听自我介绍") }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("试听")
+            TextButton(onClick = ::listen) { Text("打招呼") }
+            if (mode == "babble") {
+                TextButton(onClick = { play("嘀嘀咕咕……嘀嘀咕咕……没说你。", Manner.LOW) }) { Text("嘀咕") }
+                TextButton(onClick = { play("嗯哼哼～啦啦啦，嗯哼～", Manner.HUM) }) { Text("哼歌") }
+            }
+            TextButton(onClick = { play("嗯？到我值班了？醒了醒了……鳍还没醒。", Manner.DROWSY) }) { Text("犯困") }
         }
     }
     Reveal(watch(prefs, Prefs.KAY_SPACE) { prefs.kayOnSpace }, "多久动一下", "长动作的比例", "动作速度", "多久说一句话", "一句话停留", "小字大小") {
@@ -219,7 +224,7 @@ private fun KayGroups(prefs: Prefs, ready: Boolean) {
         }
     }
     Reveal(ready, "每天最多聊", "显示 IP 属地") { Group("聊天") {
-        IntSlider(prefs, Prefs.KAY_CHAT_CAP, "每天最多聊", 30, 5..100, " 句", "你说的话会发给 AI 服务。聊过的不保存，键盘关掉就忘了")
+        IntSlider(prefs, Prefs.KAY_CHAT_CAP, "每天最多聊", 30, 5..100, " 句", "你说的话、它今天在忙的小事和你替它选过的，会发给 AI 服务。聊过的不保存，键盘关掉就忘了")
         Toggle(prefs, Prefs.KAY_SHOW_IP, "显示 IP 属地", "打开主页时向 Cloudflare 查一次网络出口地区，不附带输入内容", false)
     } }
 }

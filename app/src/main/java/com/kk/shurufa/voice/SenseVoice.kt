@@ -37,9 +37,13 @@ class SenseVoice private constructor(private val tokens: List<String>, threads: 
     private fun id(k: String, def: Int) = meta[k]?.toIntOrNull() ?: def
 
     /** [lang] "zh", "en", "yue", "ja", "ko" or "auto". */
-    fun recognize(samples: FloatArray, from: Int = 0, to: Int = samples.size, lang: String = "auto", itn: Boolean = true): String {
+    fun recognize(samples: FloatArray, from: Int = 0, to: Int = samples.size, lang: String = "auto", itn: Boolean = true): String =
+        hear(samples, from, to, lang, itn).text
+
+    /** The same, with the characters that came close to being written instead. */
+    fun hear(samples: FloatArray, from: Int = 0, to: Int = samples.size, lang: String = "auto", itn: Boolean = true): Heard {
         val x = fbank.lfr(fbank.features(samples, from, to))
-        if (x.isEmpty()) return ""
+        if (x.isEmpty()) return Heard("")
         val t = x.size; val d = x[0].size
         val buf = FloatBuffer.allocate(t * d)
         for (row in x) buf.put(row)
@@ -58,19 +62,34 @@ class SenseVoice private constructor(private val tokens: List<String>, threads: 
         }}}}
     }
 
-    /** CTC greedy decoding; the first four outputs are the language/emotion/event/ITN tags. */
-    private fun decode(logits: Array<FloatArray>): String {
-        val ids = ArrayList<Int>()
+    /** CTC greedy decoding: every symbol where it first peaks, and what came close there. */
+    private fun decode(logits: Array<FloatArray>): Heard {
+        val steps = ArrayList<Heard.Step>()
         var prev = -1
         for (row in logits) {
             var best = 0; var bv = row[0]
             for (k in 1 until row.size) if (row[k] > bv) { bv = row[k]; best = k }
-            if (best != prev && best != 0) ids += best
+            if (best != prev && best != 0) steps += Heard.Step(best, near(row, best))
             prev = best
         }
-        val sb = StringBuilder()
-        for (k in ids.drop(4)) { val s = tokens.getOrNull(k) ?: continue; if (!s.startsWith("<|")) sb.append(s) }
-        return sb.toString().replace('▁', ' ').trim()
+        return Heard.of(tokens, steps)
+    }
+
+    /** The symbols within [Heard.REACH] of the best, closest first. Differences of logits are differences of log probabilities. */
+    private fun near(row: FloatArray, best: Int): List<Pair<Int, Float>> {
+        val ids = IntArray(Heard.KEPT); val at = FloatArray(Heard.KEPT)
+        var n = 0
+        var floor = row[best] + Heard.REACH
+        for (k in 1 until row.size) {
+            val v = row[k]
+            if (v <= floor || k == best) continue
+            var i = minOf(n, Heard.KEPT - 1)
+            while (i > 0 && at[i - 1] < v) { at[i] = at[i - 1]; ids[i] = ids[i - 1]; i-- }
+            at[i] = v; ids[i] = k
+            if (n < Heard.KEPT) n++
+            if (n == Heard.KEPT) floor = at[n - 1]
+        }
+        return List(n) { ids[it] to at[it] - row[best] }
     }
 
     override fun close() = session.close()

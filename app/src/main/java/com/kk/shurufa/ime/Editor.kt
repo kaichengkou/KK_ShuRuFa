@@ -541,11 +541,11 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
             ?: run { ime.sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL); return true }
         // at the start, as far as the field says: the key still goes, for what it cannot show
         if (window.isEmpty()) { ime.sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL); return false }
-        var from = previousGrapheme(window)
+        var from = deletedFrom(window)
         if (from == 0 && window.length >= beforeAsked && beforeAsked < LINE_WINDOW) {
             // The cached window may start halfway through a long sequence of combining marks.
             window = read(LINE_WINDOW) ?: window
-            from = previousGrapheme(window)
+            from = deletedFrom(window)
         }
         val asked = beforeAsked
         if (window.isEmpty() || from == 0 && window.length >= asked) {
@@ -576,6 +576,10 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
         return true
     }
 
+    /** Where one backspace deletes from: the character before [end], and the whole of …… or ——, which are one mark each though two characters long. */
+    private fun deletedFrom(text: String, end: Int = text.length): Int =
+        if (end >= 2 && (text[end - 1] == '…' || text[end - 1] == '—') && text[end - 2] == text[end - 1]) end - 2 else previousGrapheme(text, end)
+
     /** Match the caret's ICU boundaries, including CRLF, accents, skin tones and joined emoji.
      * The common plain-text path avoids constructing a break iterator on every repeat. */
     private fun previousGrapheme(text: String, end: Int = text.length): Int {
@@ -603,12 +607,12 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
             // no full text: the caret as the editor last reported it, and the character before it
             val before = ic.getTextBeforeCursor(NEAR, 0)?.toString()
             if (before.isNullOrEmpty() || selEnd <= 0) { ime.sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL); return !before.isNullOrEmpty() || before == null }
-            val gone = before.substring(previousGrapheme(before))
+            val gone = before.substring(deletedFrom(before))
             return removeRange(ic, selEnd - gone.length, selEnd, gone)
         }
         val s = minOf(et.selectionStart, et.selectionEnd).coerceIn(0, text.length)
         val e = maxOf(et.selectionStart, et.selectionEnd).coerceIn(0, text.length)
-        val from = if (s != e) s else if (e > 0) previousGrapheme(text.toString(), e) else return false
+        val from = if (s != e) s else if (e > 0) deletedFrom(text.toString(), e) else return false
         return removeRange(ic, et.startOffset + from, et.startOffset + e, text.subSequence(from, e).toString())
     }
 

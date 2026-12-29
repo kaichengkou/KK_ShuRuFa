@@ -36,6 +36,10 @@ object FakeRime {
         Entry("da'zi", "打字"),
         Entry("xian", "先"), Entry("xi'an", "西安"),
         Entry("qi'zi", "旗子"),
+        // a word no dictionary has: Rime pieces one together (轻叹见), and offers its characters
+        Entry("qingtanjian", "轻叹见"), Entry("qing", "请"), Entry("qing", "轻"),
+        Entry("tanjian", "探监"), Entry("tan", "谈"), Entry("tan", "坦"),
+        Entry("jian", "见"), Entry("jian", "间"), Entry("jian", "歼"),
     )
 
     var input = ""
@@ -122,11 +126,10 @@ object FakeRime {
         return false
     }
 
-    fun preedit() = if (chosen.isNotEmpty() && input.isNotEmpty()) "$chosen $input" else when (input) {
-        "jintiantianqibucuo" -> "jin tian tian qi bu cuo"
-        "lixiang" -> "li xiang"
-        else -> chosen + input
-    }
+    /** As librime writes it: what is chosen, and right after it, with nothing between, the pinyin left. */
+    fun preedit() = chosen + (SPELLED[input] ?: input)
+    private val SPELLED = mapOf("jintiantianqibucuo" to "jin tian tian qi bu cuo", "lixiang" to "li xiang",
+        "qingtanjian" to "qing tan jian", "tanjian" to "tan jian")
 
     fun takeCommit(): String = committed.also { committed = "" }
 

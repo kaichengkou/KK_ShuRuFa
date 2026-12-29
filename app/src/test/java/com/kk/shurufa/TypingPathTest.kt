@@ -841,7 +841,7 @@ class TypingPathTest {
         type("。")
         assertEquals("好……", text)
         back()
-        assertEquals("好。。", text)
+        assertEquals("好", text)
     }
 
     @Test fun clipboardPreviewHasTwoAppearancesAndExpiresWithoutAnotherKey() {
@@ -880,19 +880,19 @@ class TypingPathTest {
         type("\n\n")
         val first = ShadowTranslateService.calls.single()
         assertEquals("Hello", first.text)
-        strip.onPick?.invoke("opt", "to:fr")
+        strip.onChoice?.invoke("to:fr")
         first.done(Result.success("旧译文"))
-        assertEquals("", strip.result)
+        assertEquals("", strip.page.answer)
         assertEquals("", text)
 
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(800))
         val second = ShadowTranslateService.calls.last()
         assertEquals("fr", second.target)
         second.done(Result.success("Bonjour"))
-        assertEquals("Bonjour", strip.result)
+        assertEquals("Bonjour", strip.page.answer)
         assertEquals("", text)
         assertEquals(Sink.TRANSLATE, ime.sink)
-        strip.onButton?.invoke("commit")
+        strip.onAct?.invoke("put")
         assertEquals("Bonjour", text)
         assertNull(ime.sink)
     }
@@ -908,13 +908,13 @@ class TypingPathTest {
         val strip = translation().strip
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(800))
         ShadowTranslateService.calls.single().done(Result.success("Bonjour"))
-        assertEquals("替换原文", strip.action?.second)
+        assertEquals("替换原文", strip.page.main?.label)
         Selection.setSelection(field.text, 6, 11)
         ime.onUpdateSelection(0, 5, 6, 11, -1, -1)
-        strip.onButton?.invoke("commit")
+        strip.onAct?.invoke("put")
         assertEquals("Hello there", text)
-        assertEquals("Bonjour", strip.result)
-        assertEquals("插入译文", strip.action?.second)
+        assertEquals("Bonjour", strip.page.answer)
+        assertEquals("插入译文", strip.page.main?.label)
     }
 
     @Test
@@ -929,15 +929,15 @@ class TypingPathTest {
         val first = ShadowToolAi.calls.single()
         type("er")
         first.done(Result.success("旧改写"))
-        assertEquals("", strip.result)
+        assertEquals("", strip.page.answer)
+        assertEquals("the ↵ before was for the text before", "", text)
         type("\n")
         val second = ShadowToolAi.calls.last()
         assertEquals("briefer", second.source)
-        second.done(Result.success("新的改写结果"))
-        assertEquals("新的改写结果", strip.result)
         assertEquals("", text)
-        strip.onButton?.invoke("apply")
+        second.done(Result.success("新的改写结果"))
         assertEquals("新的改写结果", text)
+        assertNull(ime.sink)
     }
 
     @Test fun chatKeepsUnsentTextAndRestoresTheRewriteDraftWhenSwitchingModes() {
@@ -946,20 +946,20 @@ class TypingPathTest {
         ime.openStrip("rewrite")
         type("draft")
         val strip = translation().strip
-        strip.onPick?.invoke("opt", "custom")
+        strip.onChoice?.invoke("say")
         type("briefer")
-        strip.onPick?.invoke("mode", "mode:chat")
+        strip.onMode?.invoke("chat")
         assertEquals("", ime.query.toString())
         type("hello\n")
         assertEquals("hello", ime.query.toString())
-        strip.onPick?.invoke("mode", "mode:rewrite")
+        strip.onMode?.invoke("rewrite")
         assertEquals("draft", ime.query.toString())
-        strip.onPick?.invoke("mode", "mode:chat")
+        strip.onMode?.invoke("chat")
         assertEquals("hello", ime.query.toString())
         assertEquals("", text)
     }
 
-    @Test fun readingTheFullConversationPreservesDraftsOnlyInThisField() {
+    @Test fun draftsStayWithTheStripAndGoWithTheField() {
         Prefs(ctx).put(Prefs.AUTO_CAP, false)
         lang("en")
         ime.openStrip("rewrite")
@@ -968,24 +968,29 @@ class TypingPathTest {
         tool.switchTo("chat")
         type("unsent")
         ime.queryCaret = 2
-        tool.strip.onPick?.invoke("opt", "all")
-        assertTrue(tool.ai.back())
-        assertEquals("unsent", ime.query.toString())
-        assertEquals(2, ime.queryCaret)
         tool.switchTo("rewrite")
         assertEquals("rewrite draft", ime.query.toString())
         tool.switchTo("chat")
-        tool.strip.onPick?.invoke("opt", "all")
+        assertEquals("unsent", ime.query.toString())
+        assertEquals(2, ime.queryCaret)
         ime.onFinishInputView(true)
-        tool.ai.back()
         assertEquals("", ime.query.toString())
         assertEquals(null, ime.sink)
+        ime.openStrip("chat")
+        assertEquals("", ime.query.toString())
     }
 
     private fun edit(fn: Fn) {
         val panel = KkImeService::class.java.getDeclaredField("editPanel")
             .apply { isAccessible = true }.get(ime) as com.kk.shurufa.keyboard.EditPanel
         panel.onAction!!.invoke(fn)
+    }
+
+    /** 开头 or 结尾 held: the edge of this line, where a tap goes to the edge of the text. */
+    private fun holdEdge(end: Boolean) {
+        val panel = KkImeService::class.java.getDeclaredField("editPanel")
+            .apply { isAccessible = true }.get(ime) as com.kk.shurufa.keyboard.EditPanel
+        panel.onLineEdge!!.invoke(end)
     }
 
     private fun caret() = Selection.getSelectionStart(field.text) to Selection.getSelectionEnd(field.text)
@@ -1041,14 +1046,34 @@ class TypingPathTest {
         assertEquals(anchor to anchor + right.length, caret())
         edit(Fn.RIGHT)
         assertEquals(anchor to anchor + right.length + 2, caret())
-        edit(Fn.HOME)
+        holdEdge(end = false)
         assertEquals(anchor to anchor + right.length + 2, caret())
         edit(Fn.LEFT)
         assertEquals(anchor to anchor + right.length, caret())
-        edit(Fn.HOME)
+        holdEdge(end = false)
         assertEquals(anchor to 0, caret())
-        edit(Fn.END)
+        holdEdge(end = true)
         assertEquals(anchor to anchor + right.length, caret())
+    }
+
+    /** 开头 and 结尾 go to the ends of the text, as they say; held, to the ends of the line. */
+    @Test fun startAndEndMeanTheWholeTextAndHeldTheLine() {
+        for (exposed in listOf(true, false)) {
+            field.exposeSelection = exposed
+            fieldHas("第一行\n第二行甲乙\n第三行")
+            Selection.setSelection(field.text, 7)
+            ime.editor.onSelection(7, 7)
+            ime.onTool(Tool.CURSOR)
+            holdEdge(end = false)
+            assertEquals("line start, exposed=$exposed", 4 to 4, caret())
+            holdEdge(end = true)
+            assertEquals("line end, exposed=$exposed", 9 to 9, caret())
+            edit(Fn.HOME)
+            assertEquals("text start, exposed=$exposed", 0 to 0, caret())
+            // an editor that does not show its text is asked to go there itself (Ctrl+End), which this field does not do
+            if (exposed) { edit(Fn.END); assertEquals("text end", 13 to 13, caret()) }
+            ime.onTool(Tool.CURSOR)
+        }
     }
 
     @Test fun clearingAndUndoRestoresFormattedTextAndDirectionalSelection() {
@@ -1077,7 +1102,7 @@ class TypingPathTest {
         Selection.setSelection(field.text, 7)
         ime.onTool(Tool.CURSOR)
         edit(Fn.SELECT)
-        edit(Fn.HOME)
+        holdEdge(end = false)
         assertEquals(7 to 4, caret())
         assertEquals("甲🦈", ime.editor.selectedText())
         repeat(4) {
@@ -1089,10 +1114,10 @@ class TypingPathTest {
             assertTrue(ime.editor.selectMode)
             assertEquals(7 to 4, ime.editor.selStart to ime.editor.selEnd)
         }
-        edit(Fn.END)
+        holdEdge(end = true)
         assertEquals(7 to 9, caret())
         assertEquals("乙丙", ime.editor.selectedText())
-        edit(Fn.HOME)
+        holdEdge(end = false)
         edit(Fn.RIGHT)
         assertEquals(7 to 5, caret())
         edit(Fn.COPY)
@@ -1265,7 +1290,7 @@ class TypingPathTest {
         assertEquals("好的今天", text)
     }
 
-    @Test fun switchingAmongThreeToolsKeepsEachDraftAndCaret() {
+    @Test fun theToolsShareTheTextAndItsCaretAndChatKeepsItsOwn() {
         Prefs(ctx).put(Prefs.AUTO_CAP, false)
         lang("en")
         ime.openStrip("translate")
@@ -1278,8 +1303,6 @@ class TypingPathTest {
         tool.switchTo("chat")
         type("question")
         tool.switchTo("translate")
-        assertEquals("draft", ime.query.toString())
-        tool.switchTo("rewrite")
         assertEquals("drafting", ime.query.toString())
         assertEquals(3, ime.queryCaret)
         tool.switchTo("chat")
@@ -1287,6 +1310,45 @@ class TypingPathTest {
         ime.closeSink()
         ime.openStrip("chat")
         assertEquals("", ime.query.toString())
+    }
+
+    /** 剪贴板: a clip pasted, the keys are back; taken back with 撤销, so is the panel, as it was left. */
+    @Test fun aPasteReturnsToTheKeysAndItsUndoToTheClipboard() {
+        field.exposeSelection = true
+        fieldHas("前")
+        fun part(name: String) = ClipboardFeature::class.java.getDeclaredField(name).apply { isAccessible = true }
+        val clip = KkImeService::class.java.getDeclaredField("clipboard").apply { isAccessible = true }.get(ime) as ClipboardFeature
+        val bar = KkImeService::class.java.getDeclaredField("bar").apply { isAccessible = true }.get(ime) as com.kk.shurufa.keyboard.CandidateBar
+        fun undo() { bar.javaClass.getDeclaredMethod("tap", String::class.java).apply { isAccessible = true }.invoke(bar, "toolUndo"); idle() }
+        clip.clips.entries().forEach { clip.clips.remove(it.text) }
+        for (t in (1..14).map { "第 $it 条，稍微长一点的内容" } + listOf("https://kk.example/a", "https://kk.example/b", "好的，明天见")) clip.clips.add(t)
+        ime.onTool(Tool.CLIPBOARD); idle()
+        val strip = part("strip").get(clip) as com.kk.shurufa.keyboard.ClipStrip
+        strip.measure(android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY), android.view.View.MeasureSpec.makeMeasureSpec(600, android.view.View.MeasureSpec.EXACTLY))
+        strip.layout(0, 0, 1080, 600)
+        strip.position = 180f
+        assertEquals("it scrolls", 180f, strip.position, 1f)
+        strip.onTap!!.invoke(3); idle()
+        assertEquals("back on the keys", Panel.LETTERS, ime.panel)
+        assertTrue(text, text.startsWith("前第 "))
+        undo()
+        assertEquals("前", text)
+        assertEquals("taken back: the clipboard again", Panel.CLIPBOARD, ime.panel)
+        assertEquals("where it was scrolled to", 180f, strip.position, 1f)
+        // under a filter: the filter is still on
+        part("filter").set(clip, com.kk.shurufa.ime.ClipKind.LINK); clip.refresh(); idle()
+        strip.onTap!!.invoke(0); idle()
+        assertEquals(Panel.LETTERS, ime.panel)
+        assertTrue(text, text.startsWith("前https://"))
+        undo()
+        assertEquals("前", text)
+        assertEquals(Panel.CLIPBOARD, ime.panel)
+        assertEquals(com.kk.shurufa.ime.ClipKind.LINK, part("filter").get(clip))
+        // opened from the numbers, it goes back to the numbers
+        ime.onTool(Tool.CLIPBOARD); idle()
+        ime.show(Panel.NUM); ime.onTool(Tool.CLIPBOARD); idle()
+        strip.onTap!!.invoke(0); idle()
+        assertEquals(Panel.NUM, ime.panel)
     }
 
     @Test fun chatWritesOnlyItsBodyAndTheUndoButtonRestoresTheField() {
@@ -1298,14 +1360,14 @@ class TypingPathTest {
             .get(tool.ai) as com.kk.shurufa.ime.Kay
         kay.heard("什么是实数？", "*游过来吐了个小泡泡*\n\n**实数**包括有理数和无理数。")
         tool.sync()
-        tool.strip.onButton?.invoke("insert")
+        tool.strip.onAct?.invoke("insert")
         assertEquals("笔记实数包括有理数和无理数。", text)
         assertNull(ime.sink)
         val bar = KkImeService::class.java.getDeclaredField("bar").apply { isAccessible = true }.get(ime)
         bar.javaClass.getDeclaredMethod("tap", String::class.java).apply { isAccessible = true }.invoke(bar, "toolUndo")
         assertEquals("笔记", text)
         ime.openStrip("chat")
-        tool.strip.onButton?.invoke("insert")
+        tool.strip.onAct?.invoke("insert")
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(4100))
         bar.javaClass.getDeclaredMethod("tap", String::class.java).apply { isAccessible = true }.invoke(bar, "toolUndo")
         assertEquals("笔记实数包括有理数和无理数。", text)
@@ -1355,7 +1417,7 @@ class ShadowTranslateService {
     data class Call(val text: String, val target: String, val done: (Result<String>) -> Unit)
 
     @Implementation fun translate(text: String, from: String, to: String,
-        onPartial: (String) -> Unit, done: (Result<String>) -> Unit) {
+        onPartial: (String) -> Unit, not: String?, done: (Result<String>) -> Unit) {
         calls += Call(text, to, done)
     }
 
@@ -1364,10 +1426,10 @@ class ShadowTranslateService {
 
 @Implements(AiFeature::class)
 class ShadowToolAi {
-    data class Call(val source: String, val done: (Result<String>) -> Unit)
-    @Implementation fun rewrite(action: AiWriter.Action, source: String,
+    data class Call(val source: String, val not: String?, val done: (Result<String>) -> Unit)
+    @Implementation fun rewrite(action: AiWriter.Action, source: String, not: String?,
         onText: (String) -> Unit, done: (Result<String>) -> Unit) {
-        calls += Call(source, done)
+        calls += Call(source, not, done)
     }
     companion object { val calls = mutableListOf<Call>() }
 }

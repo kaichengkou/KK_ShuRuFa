@@ -22,7 +22,7 @@ import org.robolectric.annotation.Config
 class DataTest {
     private val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
 
-    @Test fun bundledCommonCharactersForReadingsAndBabble() {
+    @Test fun bundledCommonCharacters() {
         val common = ctx.assets.open("data/common_chars.txt").bufferedReader().use { it.readText() }
         assertEquals(6500, common.codePointCount(0, common.length))
         assertTrue("我你他".all { it in common })

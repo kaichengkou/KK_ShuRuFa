@@ -113,7 +113,7 @@ internal fun VoicePage(prefs: Prefs) {
             "none" -> "只用空格分开。"
             else -> "逗号和句号按意思加。"
         })
-        Toggle(prefs, Prefs.VOICE_FILLERS, "去掉语气词", "嗯、呃、额不上屏", true)
+        Toggle(prefs, Prefs.VOICE_FILLERS, "去掉语气词", "嗯、呃不上屏，「我，我觉得」只留一个我", true)
         Toggle(prefs, Prefs.VOICE_PANGU, "盘古之白 · 语音加空格", "如「我用 iPhone 拍了 3 张」", false)
         IntSlider(prefs, Prefs.VOICE_COMMIT_PAUSE, "一段话说完的停顿", 2000, 1000..4000, "ms", "想得慢可以调长，中途停顿不会截断")
         IntSlider(prefs, Prefs.VOICE_AUTO_STOP, "自动结束", 3, 0..10, "秒", "这么久没说话就停止收音，0 为不自动结束")

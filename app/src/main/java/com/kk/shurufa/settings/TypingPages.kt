@@ -106,7 +106,7 @@ internal fun ChinesePage(prefs: Prefs, openDict: () -> Unit) {
     Group("候选") {
         Toggle(prefs, Prefs.ZH_TRAD, "输出繁体", null, false)
         Toggle(prefs, Prefs.ZH_EMOJI, "候选里带 emoji", null, true)
-        Toggle(prefs, Prefs.TONE_FILTER, "声调筛选", "展开候选后按声调挑字，多个字可以逐字挑", true)
+        Toggle(prefs, Prefs.TONE_FILTER, "逐字选和声调筛选", "展开候选后每个音节一格，点哪格换哪个字，也能只看某个声调。词库里没有的词这样拼一次就记住", true)
         Toggle(prefs, Prefs.RARE_ANNOTATE, "生僻字注音", null, true)
         Toggle(prefs, Prefs.ZH_MIXED, "中文键盘混输英俄语", "打 latex 可以点选 LaTeX，打 ghbdtn 可以点选 привет，空格照常选中文", true)
         Toggle(prefs, Prefs.PANGU, "盘古之白 · 自动加空格", "汉字和英文、数字之间自动隔开，如「用 iPhone 拍了 3 张」", false)
@@ -121,10 +121,10 @@ internal fun ChinesePage(prefs: Prefs, openDict: () -> Unit) {
         Reveal(watch(prefs, Prefs.ZH_SENTENCE) { it.getBoolean(Prefs.ZH_SENTENCE, true) }, "允许整句成为首选") {
             Toggle(prefs, Prefs.ZH_SENTENCE_FIRST, "允许整句成为首选", "把握较大时排第一，空格直接上屏，原首选留在旁边", false)
         }
-        Toggle(prefs, Prefs.ZH_PREDICT_LEARN, "联想记住我的习惯", "记住你选过的词和搭配，用在联想和整句里。只存在本机", true)
+        Toggle(prefs, Prefs.ZH_PREDICT_LEARN, "联想记住我的习惯", "记住你选过的词和搭配，用在联想、整句和听写里。只存在本机", true)
         run {
             var cleared by remember { mutableStateOf(false) }
-            RowButton(if (cleared) "已清除" else "清除联想和整句记忆", enabled = !cleared) { com.kk.shurufa.ime.ZhMemory.clearAll(ctx); cleared = true }
+            RowButton(if (cleared) "已清除" else "清除联想、整句和听写记忆", enabled = !cleared) { com.kk.shurufa.ime.ZhMemory.clearAll(ctx); cleared = true }
         }
     }
     Group("拼音") {

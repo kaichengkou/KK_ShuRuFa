@@ -375,14 +375,33 @@ class ClipboardFeature(private val host: Host) {
         host.editor.contextMenu(if (prefs.clipPlain) android.R.id.pasteAsPlainText else android.R.id.paste)
     }
 
+    /** Where the panel was: what it showed and how far it was scrolled. */
+    private class Place(val filter: ClipKind?, val recent: Float, val favs: Float)
+
+    /**
+     * Pasted from the panel, the keys come back: the next thing is to go on typing. Taken back with
+     * 撤销, it was the wrong clip: the panel opens again just as it was, to pick another.
+     */
     private fun pasteValue(value: CharSequence) {
         host.finishComposing()
         dismissChip()
-        if (!host.editor.pasteLiteral(value)) host.notice("未能粘贴")
-        else {
-            host.editor.selectMode = false
-            if (!host.editor.secret) host.offerToolUndo("已粘贴")
-        }
+        if (!host.editor.pasteLiteral(value)) return host.notice("未能粘贴")
+        host.editor.selectMode = false
+        val from = leavePanel()
+        if (!host.editor.secret) host.offerToolUndo("已粘贴", from?.let { place -> { reopen(place) } })
+    }
+
+    private fun leavePanel(): Place? {
+        if (host.panel != Panel.CLIPBOARD) return null
+        val place = Place(filter, strip.position, favs.position)
+        host.showKeys()
+        return place
+    }
+
+    private fun reopen(at: Place) {
+        filter = at.filter
+        host.show(Panel.CLIPBOARD)
+        strip.position = at.recent; favs.position = at.favs
     }
 
     fun paste(text: String) {
@@ -391,7 +410,7 @@ class ClipboardFeature(private val host: Host) {
         dismissChip()
         val (file, mime) = img
         val uri = images.uri(file) ?: return host.notice("图片已经不在了")
-        if (host.editor.commitImage(uri, mime)) return
+        if (host.editor.commitImage(uri, mime)) { leavePanel(); return }
         // the field takes no pictures: put it on the clipboard for the app's own paste
         val copied = runCatching { manager.setPrimaryClip(ClipData.newUri(ctx.contentResolver, "图片", uri)) }.isSuccess
         host.notice(if (copied) "已复制图片，请长按输入框粘贴" else "这里无法插入图片")

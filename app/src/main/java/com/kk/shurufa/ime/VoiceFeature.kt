@@ -8,9 +8,14 @@ import com.kk.shurufa.keyboard.PickList
 import com.kk.shurufa.keyboard.VoicePanel
 import com.kk.shurufa.online.Llm
 import com.kk.shurufa.online.TranslateService
+import com.kk.shurufa.voice.Heard
 import com.kk.shurufa.voice.PermissionActivity
+import com.kk.shurufa.voice.Proofreader
+import com.kk.shurufa.voice.Sounds
 import com.kk.shurufa.voice.VoiceEngine
 import com.kk.shurufa.voice.VoiceText
+import java.util.TreeSet
+import kotlin.math.abs
 
 /** Only final sentences reach the editor. A cancelled preview never consumes a selection. */
 class VoiceFeature(private val host: Host, private val translate: TranslateService) {
@@ -21,7 +26,6 @@ class VoiceFeature(private val host: Host, private val translate: TranslateServi
     private var service = VoiceEngine.LOCAL
     private var translating = false
     private var spoke = false
-    private var lastUndo: (() -> Boolean)? = null
     private var active = false
     private var fallback = false
     private var generation = 0
@@ -29,8 +33,39 @@ class VoiceFeature(private val host: Host, private val translate: TranslateServi
     private val release = Runnable { recognizer?.releaseModels() }
     private val goBack = Runnable {
         if (active && host.panel == Panel.VOICE && recognizer?.state == VoiceEngine.State.IDLE &&
-            spoke && pending.isEmpty() && prefs.voiceReturn) host.show(Panel.LETTERS)
+            spoke && pending.isEmpty() && prefs.voiceReturn && !view.choosing) host.show(Panel.LETTERS)
     }
+
+    /** 说完自动回到键盘; a character worth a second look gets the time for one. */
+    private fun leaveSoon() {
+        handler.removeCallbacks(goBack)
+        if (prefs.voiceReturn && spoke && recognizer?.state == VoiceEngine.State.IDLE)
+            handler.postDelayed(goBack, if (view.line.marks.isEmpty()) 650L else 3_500L)
+    }
+
+    // mapped once, when something is first heard; the file's pages are the ones Rime has in memory
+    private val grammar by lazy { SentenceGrammar.open(host.context) }
+    private val proofreader = Proofreader({ host.voiceMemory }, { grammar }, Sounds { host.readings(it) })
+
+    /**
+     * A sentence as it stands in the field: what it took the place of, how to take it back, and
+     * what was [heard] for it. That is null when it cannot be looked over: for a translation, and
+     * in an editor that does not say what it holds.
+     */
+    private class Said(var text: String, val replaced: String, val restore: (() -> Boolean)?, val heard: Heard?) {
+        /** Where each character of [text] is in what was heard. */
+        val at = heard?.let { Heard.align(it.text, text) } ?: IntArray(text.length) { -1 }
+        private val doubts = heard?.doubts.orEmpty()
+        /** Looked at since, and right as it is. */
+        val seen = HashSet<Int>()
+        val changed = TreeSet<Int>()
+        /** The word last put together of what was changed here. */
+        var word = ""
+        fun marked(i: Int) = i !in seen && at[i] in doubts
+    }
+    /** The sentences written since the panel opened, as long as the text still ends with them. */
+    private val said = ArrayDeque<Said>()
+    private var shown: List<Said> = emptyList()
 
     fun build(): View {
         view = VoicePanel(host.context, prefs).apply {
@@ -47,6 +82,9 @@ class VoiceFeature(private val host: Host, private val translate: TranslateServi
                 }
             }
             onUndo = { undo() }
+            overlay = host.overlay
+            onTick = { host.haptics.play(HapticEvent.OPTION) }
+            onLook = { look(it) }
             onEngine = { e ->
                 if (!host.voiceLocalOnly && e != service && mayChange()) {
                     prefs.put(Prefs.VOICE_ENGINE, e)
@@ -54,11 +92,11 @@ class VoiceFeature(private val host: Host, private val translate: TranslateServi
                 }
             }
             onDelete = { repeat ->
-                lastUndo = null
-                canUndo = false
-                handler.removeCallbacks(goBack)
+                // this feature's own handler: a view has one of the same name
+                this@VoiceFeature.handler.removeCallbacks(goBack)
                 if (host.editor.deleteBackward() || !repeat)
                     host.haptics.play(if (repeat) HapticEvent.REPEAT else HapticEvent.BACKSPACE)
+                shorten()
             }
         }
         return view
@@ -104,12 +142,13 @@ class VoiceFeature(private val host: Host, private val translate: TranslateServi
 
     private fun engine(): VoiceEngine = recognizer ?: VoiceEngine(host.context, prefs).also { e ->
         recognizer = e
+        e.proofreader = proofreader::read
         e.listener = object : VoiceEngine.Listener {
             override fun onLevel(level: Float) { if (active) view.setLevel(level) }
-            override fun onPartial(text: String) {
-                if (active && !host.editor.secret && pending.isEmpty()) view.partial = text
+            override fun onPartial(heard: Heard) {
+                if (active && !host.editor.secret && pending.isEmpty()) view.partial = heard.text
             }
-            override fun onSegment(text: String, pauseMs: Long) = onSentence(text)
+            override fun onSegment(heard: Heard, pauseMs: Long) = onSentence(heard)
             override fun onState(state: VoiceEngine.State, detail: String) {
                 if (active) onEngineState(state, detail)
             }
@@ -145,7 +184,9 @@ class VoiceFeature(private val host: Host, private val translate: TranslateServi
         }
         if (finishing) {
             view.partial = ""
-            if (state == VoiceEngine.State.IDLE && prefs.voiceReturn && spoke) handler.postDelayed(goBack, 650)
+            // something to say about it comes before the sentence that was written
+            if (detail.isNotEmpty()) view.line.clear()
+            leaveSoon()
         }
         if (state == VoiceEngine.State.LISTENING) host.haptics.play(HapticEvent.GESTURE)
     }
@@ -153,9 +194,9 @@ class VoiceFeature(private val host: Host, private val translate: TranslateServi
     fun onOpened() {
         active = true
         handler.removeCallbacks(release)
-        lastUndo = null
-        view.canUndo = false
+        letGo()
         spoke = false
+        host.voiceMemory?.let { Background.run(it::refresh) }
         begin(false)
     }
 
@@ -182,6 +223,8 @@ class VoiceFeature(private val host: Host, private val translate: TranslateServi
     private fun begin(request: Boolean) {
         generation++
         active = true
+        view.closeChoices()
+        view.line.clear()
         handler.removeCallbacks(release)
         handler.removeCallbacks(goBack)
         fallback = false
@@ -207,9 +250,7 @@ class VoiceFeature(private val host: Host, private val translate: TranslateServi
     fun onClosed() {
         active = false
         dismissPicker()
-        if (::view.isInitialized) cancelCurrent()
-        lastUndo = null
-        if (::view.isInitialized) view.canUndo = false
+        if (::view.isInitialized) { cancelCurrent(); letGo() }
         translating = false
         handler.removeCallbacks(release)
         if (recognizer != null) handler.postDelayed(release, if (prefs.powerSave()) 5_000L else 60_000L)
@@ -240,12 +281,12 @@ class VoiceFeature(private val host: Host, private val translate: TranslateServi
         }
     }
 
-    private fun onSentence(text: String) {
+    private fun onSentence(heard: Heard) {
         if (!active || host.panel != Panel.VOICE || host.editor.secret) return
         view.partial = ""
-        if (text.isBlank()) return
-        if (!translating || host.voiceLocalOnly) return insert(text)
-        pending.addLast(text)
+        if (heard.text.isBlank()) return
+        if (!translating || host.voiceLocalOnly) return insert(heard.text, heard)
+        pending.addLast(heard.text)
         if (pending.size == 1) translateNext()
     }
 
@@ -265,22 +306,137 @@ class VoiceFeature(private val host: Host, private val translate: TranslateServi
         }
     }
 
-    private fun insert(text: String) {
+    private fun insert(text: String, heard: Heard? = null) {
         val edit = VoiceText.format(text, host.editor.textBefore(4), spoke, prefs.voicePunct, prefs.voicePangu, prefs.voiceFillers)
         view.partial = ""
         if (edit.insert.isBlank()) return
+        val replaced = host.editor.selectedText().orEmpty()
+        // the caret was put elsewhere: what was said before is no longer what the text ends with
+        said.lastOrNull()?.let { if (host.editor.textBefore(it.text.length) != it.text) said.clear() }
         if (!host.editor.commitVoice(edit.deleteBefore, edit.insert)) return host.notice("输入框没有接受这句话")
-        lastUndo = host.editor.toolUndo()
         spoke = true
-        view.canUndo = lastUndo != null
+        val known = host.editor.textBefore(edit.insert.length) == edit.insert
+        if (!known) said.clear() else if (said.size == KEPT) said.removeFirst()
+        said.addLast(Said(edit.insert, replaced, host.editor.toolUndo(), heard.takeIf { known }))
+        show()
+        if (view.line.marks.isNotEmpty() && prefs.state.getInt(TOLD, 0) < 2) {
+            prefs.state.edit().putInt(TOLD, prefs.state.getInt(TOLD, 0) + 1).apply()
+            host.notice("划线的字拿不准，点一下换成别的")
+        }
+    }
+
+    // ---- looking over what was written ----
+
+    /** The sentences the text ends with, on one line; a translation is not looked over, nor what is before it. */
+    private fun show() {
+        view.canUndo = said.isNotEmpty() && (said.last().restore != null || said.last().heard != null)
+        var length = 0
+        shown = said.takeLastWhile { s -> s.heard != null && (length == 0 || length + s.text.length <= LINE).also { length += s.text.length } }
+        val marks = HashSet<Int>()
+        var from = 0
+        for (s in shown) {
+            for (i in s.text.indices) if (s.marked(i)) marks += from + i
+            from += s.text.length
+        }
+        if (shown.isEmpty()) view.line.clear() else view.line.set(shown.joinToString("") { it.text }, marks)
+        view.lineChanged()
+    }
+
+    /** What is on the line is no longer known to be what the text ends with. */
+    private fun letGo() {
+        said.clear(); shown = emptyList()
+        if (::view.isInitialized) { view.canUndo = false; view.closeChoices(); view.line.clear() }
+    }
+
+    /** The character [index] of the line was tapped: what else may it be? */
+    private fun look(index: Int) {
+        var i = index
+        val s = shown.firstOrNull { if (i < it.text.length) true else { i -= it.text.length; false } } ?: return
+        handler.removeCallbacks(goBack)
+        val now = s.text[i]
+        val options = LinkedHashSet<Char>()
+        val h = s.heard
+        val k = s.at[i]
+        if (h != null && k >= 0) {
+            options += h.text[k]
+            h.others[k].orEmpty().take(5).forEach { options += it.char }
+        }
+        options += host.soundsLike(now)
+        options -= now
+        view.offer(index, options.toList(), dismissed = { s.seen += i; show(); leaveSoon() }) { c -> change(s, i, c) }
+    }
+
+    /** Puts [c] where the sentence has its [i]th character; everything after it is written again as it is. */
+    private fun change(s: Said, i: Int, c: Char) {
+        val after = said.dropWhile { it !== s }.drop(1)
+        val tail = s.text.substring(i) + after.joinToString("") { it.text }
+        if (s !in said || !host.editor.replaceBefore(tail.length, c + tail.substring(1), expected = tail)) {
+            letGo()
+            return host.notice("光标或内容已变，已保留当前文字")
+        }
+        s.text = s.text.replaceRange(i, i + 1, c.toString())
+        s.seen += i
+        remember(s, i, c)
+        host.haptics.play(HapticEvent.OPTION)
+        show()
+        leaveSoon()
+    }
+
+    /** A character put right is put right by itself the next time; two close together make a word of their own. */
+    private fun remember(s: Said, i: Int, c: Char) {
+        val memory = host.voiceMemory ?: return
+        val h = s.heard ?: return
+        val k = s.at[i]
+        if (k < 0 || h.raw.length != h.text.length) return
+        fun plain(t: String): String = if (prefs.zhTraditional) Opencc.simplified(host.context, t) else t
+        val meant = plain(c.toString()).singleOrNull() ?: return
+        memory.corrected(h.raw, k, meant)
+        if (meant == h.raw[k]) s.changed -= i else s.changed += i
+        val near = s.changed.filter { it < s.text.length && abs(it - i) <= 3 && s.text[it] !in "的得地他她它" }
+        if (near.size > 1 && near.last() - near.first() < 6) {
+            val word = plain(s.text.substring(near.first(), near.last() + 1))
+            if (word.all(::isCjk)) {
+                if (s.word.isNotEmpty() && s.word in word) memory.forget(s.word)
+                memory.typed(word, chosen = true, made = true)
+                s.word = word
+            }
+        }
+        memory.save()
+    }
+
+    /** The backspace took something off the end: the line keeps what the text still ends with. */
+    private fun shorten() {
+        val s = said.lastOrNull() ?: return
+        val length = s.text.length
+        val left = (length - 1 downTo maxOf(0, length - 3)).firstOrNull { it == 0 || host.editor.textBefore(it) == s.text.substring(0, it) }
+        when {
+            left == null -> return letGo()
+            left == 0 -> said.removeLast()
+            else -> s.text = s.text.substring(0, left)
+        }
+        show()
     }
 
     private fun undo() {
         handler.removeCallbacks(goBack)
-        val restore = lastUndo ?: return
-        lastUndo = null
-        view.canUndo = false
-        if (restore()) { spoke = false; host.haptics.play(HapticEvent.GESTURE) }
-        else host.notice("光标或内容已变，已保留当前文字")
+        val s = said.lastOrNull() ?: return
+        // with a character changed since, the sentence is taken back as it is now
+        if (s.restore?.invoke() == true || host.editor.replaceBefore(s.text.length, s.replaced, expected = s.text)) {
+            said.removeLast()
+            spoke = said.isNotEmpty()
+            show()
+            host.haptics.play(HapticEvent.GESTURE)
+        } else {
+            letGo()
+            host.notice("光标或内容已变，已保留当前文字")
+        }
+    }
+
+    private companion object {
+        /** Sentences that can be taken back one after another. */
+        const val KEPT = 30
+        /** Characters on the line at most. */
+        const val LINE = 240
+        const val TOLD = "voice_marks_told"
     }
 }

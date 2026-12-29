@@ -14,22 +14,23 @@ object Ui {
     private var fontId = "sans"
     private var fontStamp = 0L
 
-    /** Where a font file the user chose is kept. */
-    fun fontFile(context: android.content.Context) = java.io.File(context.filesDir, "kk_font")
+    /** Where the font [id] is kept: the file the user chose (custom), or one that was downloaded. */
+    fun fontFile(context: android.content.Context, id: String = "custom") =
+        if (id == "custom") java.io.File(context.filesDir, "kk_font") else java.io.File(context.filesDir, "fonts/$id.ttf")
 
     /**
-     * 字体: sans (黑体, the system's), serif (宋体: Android pairs it with Noto Serif CJK) or custom
-     * (a .ttf / .otf the user chose). Set before the views are built; they read it as they draw.
+     * 字体: sans (黑体, the system's), serif (宋体: Android pairs it with Noto Serif CJK), custom (a
+     * .ttf / .otf the user chose) or one that was downloaded, by its id. One that is not there (any
+     * more) is 黑体. Set before the views are built; they read it as they draw.
      */
     fun useFont(context: android.content.Context, id: String) {
-        val file = fontFile(context)
-        val stamp = if (id == "custom") file.lastModified() else 0L
+        val file = if (id == "sans" || id == "serif") null else fontFile(context, id)
+        val stamp = file?.lastModified() ?: 0L
         if (id == fontId && stamp == fontStamp) return
         fontId = id; fontStamp = stamp
         val base: Typeface? = when (id) {
             "serif" -> Typeface.SERIF
-            "custom" -> runCatching { Typeface.createFromFile(file) }.getOrNull()
-            else -> null
+            else -> file?.takeIf { it.isFile }?.let { runCatching { Typeface.createFromFile(it) }.getOrNull() }
         }
         if (base == null) {
             regular = Typeface.create("sans-serif", Typeface.NORMAL); medium = Typeface.create("sans-serif-medium", Typeface.NORMAL)

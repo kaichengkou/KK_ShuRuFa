@@ -73,6 +73,14 @@ object SharkWords {
         "哎哟，硌牙",
     )
 
+    /** Now and then, when a message has gone out. */
+    val SENT = listOf(
+        "嗖——",
+        "寄出去啦",
+        "我给它盖了个戳",
+        "游得真快",
+    )
+
     // ---- with the longer acts, one of each list at random ----
 
     /** 唱歌 */

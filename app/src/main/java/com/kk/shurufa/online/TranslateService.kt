@@ -46,8 +46,8 @@ class TranslateService(private val prefs: Prefs) {
     }
     fun engineName(e: String = engine) = if (e == "mlkit") "离线" else Llm.provider(Llm.targetId(e)).title
 
-    /** Starts a translation; an older one still running is ignored when it finishes. */
-    fun translate(text: String, from: String, to: String, onPartial: (String) -> Unit = {}, done: (Result<String>) -> Unit) {
+    /** Starts a translation; an older one still running is ignored when it finishes. [not]: an earlier translation, when another one is wanted. */
+    fun translate(text: String, from: String, to: String, onPartial: (String) -> Unit = {}, not: String? = null, done: (Result<String>) -> Unit) {
         val gen = ++generation
         val src = if (from == "auto") guess(text) else from
         if (src == to || text.isBlank()) { done(Result.success(text)); return }
@@ -62,7 +62,7 @@ class TranslateService(private val prefs: Prefs) {
         }
         Thread {
             val r = runCatching {
-                Llm.completeTarget(prefs, e, AiWriter.translateSystem(ENGLISH_NAMES[src] ?: src, ENGLISH_NAMES[to] ?: to),
+                Llm.completeTarget(prefs, e, AiWriter.translateSystem(ENGLISH_NAMES[src] ?: src, ENGLISH_NAMES[to] ?: to, not),
                     text, onText = { t -> if (gen == generation) main.post { if (gen == generation) onPartial(t) } }, cancelled = { gen != generation })
             }
             main.post { if (gen == generation) done(r) }

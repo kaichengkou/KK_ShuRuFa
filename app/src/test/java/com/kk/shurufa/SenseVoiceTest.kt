@@ -26,6 +26,12 @@ class SenseVoiceTest {
         assumeTrue("KK_SENSEVOICE_DIR not set", dir != null && File(dir, "model.int8.onnx").isFile)
         SenseVoice(File(dir!!, "model.int8.onnx"), File(dir, "tokens.txt"), 4).use { sv ->
             assertEquals("开饭时间早上9点至下午5点。", sv.recognize(wav(File(res, "zh.wav")), lang = "zh"))
+            // it was 开放: the character that was nearly written is known, and the place is marked
+            val h = sv.hear(wav(File(res, "zh.wav")), lang = "zh")
+            assertEquals("开饭时间早上9点至下午5点。", h.text)
+            println("zh.wav " + h.others.toSortedMap().map { (i, l) -> h.text[i] + l.joinToString("", "[", "]") { it.char + "%.1f ".format(it.behind) } })
+            assertEquals('放', h.others[1]!!.first().char)
+            assertEquals(setOf(1), h.doubts)
         }
     }
 

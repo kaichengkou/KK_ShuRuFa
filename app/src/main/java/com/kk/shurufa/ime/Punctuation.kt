@@ -31,9 +31,10 @@ class Punctuation(private val editor: Editor, private val prefs: Prefs, private 
     /**
      * 双击句号: the period tapped again right away becomes an ellipsis, 。。→ …… and .. → …; a
      * third tap right after that is taken into the ellipsis (... stays …, not ….).
-     * Returns the ellipsis and the periods typed for it when the tap was used up, else null.
+     * Returns what stands before the caret for it (with the space kept after an English word) when
+     * the tap was used up, else null.
      */
-    fun ellipsis(t: String): Pair<String, String>? {
+    fun ellipsis(t: String): String? {
         val now = SystemClock.uptimeMillis().coerceAtLeast(1L)
         val quick = period == t && lastPeriodAt != 0L && now - lastPeriodAt < DOUBLE_PERIOD_MS
         val third = period == t && ellipsisAt != 0L && now - ellipsisAt < DOUBLE_PERIOD_MS
@@ -44,11 +45,11 @@ class Punctuation(private val editor: Editor, private val prefs: Prefs, private 
         val made = if (t == "。") "……" else "…"
         if (third && t == "." && editor.textBefore(2) == "… ") {
             lastPeriodAt = 0L
-            return "… " to "... "
+            return "… "
         }
         if (third && editor.textBefore(made.length) == made) {
             lastPeriodAt = 0L
-            return made to t + t + t
+            return made
         }
         if (!quick) return null
         // A picked English word can leave an automatic space after its period.
@@ -61,7 +62,7 @@ class Punctuation(private val editor: Editor, private val prefs: Prefs, private 
         if (!editor.replaceBefore(original.length, replacement, expected = original)) return null
         halfAfterDigit = null
         ellipsisAt = now
-        return replacement to (if (spaced) ".. " else t + t)
+        return replacement
     }
 
     /** A mark made half-width after a digit (",", "，"), until something else is typed after it. */

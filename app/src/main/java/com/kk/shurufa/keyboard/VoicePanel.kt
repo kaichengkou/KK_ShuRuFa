@@ -15,7 +15,8 @@ import kotlin.math.min
 
 /**
  * 语音输入. One big round button (tap to start, tap again to finish) with two level traces that follow the
- * voice, one line under it (the sentence being heard, or what is going on), and the controls in
+ * voice, one line under it (the sentence being heard, then the one written, to be looked over
+ * ([HeardLine]), or what is going on), and the controls in
  * the corners: language and recognizer top left, 转文字 / 翻译 top right, 取消 bottom left,
  * 撤回上一句 and delete bottom right.
  */
@@ -25,6 +26,14 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     var onCancel: (() -> Unit)? = null
     var onMode: (() -> Unit)? = null
     var onUndo: (() -> Unit)? = null
+    /** What was written, and which character of it was tapped. */
+    internal val line = HeardLine(this, prefs)
+    var onLook: ((Int) -> Unit)? = null
+    /** The finger slid to another character of it. */
+    var onTick: (() -> Unit)? = null
+    var overlay: PopupOverlay? = null
+    /** What else a character may be is on offer. */
+    val choosing get() = line.open >= 0
     /** 选模型: (engine, name) pairs, the current one, and what happens on a pick. */
     var engines: List<PickList.Item>
         get() = pick.items
@@ -37,6 +46,24 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         set(v) { field = v; invalidate() }
     var onEngine: ((String) -> Unit)? = null
     private var picking = false
+
+    /**
+     * Shows [options] over the line's character [index], in two rows at most, the likeliest right
+     * over it. They stay until one is tapped, or something else is ([dismissed]).
+     */
+    fun offer(index: Int, options: List<Char>, dismissed: () -> Unit, choose: (Char) -> Unit) {
+        val layer = overlay
+        if (layer == null || options.isEmpty() || !locateIn(layer)) return dismissed()
+        val r = onLayer(line.rect(index))
+        val row = ((width - dp(24f)) / dp(42f)).toInt().coerceIn(1, 7)
+        layer.showOptionRows(r, dp(44f), options.take(2 * row).map { Output.of(it.toString()) }.chunked(row), r.centerX(), selectFirst = false, around = true)
+        line.open = index
+        layer.finishMenu(this, { line.open = -1; dismissed() }) { line.open = -1; choose(it.text[0]) }
+    }
+
+    fun closeChoices() { if (choosing) { line.open = -1; overlay?.dismissMenu(this) } }
+
+    fun lineChanged() = readerChanged()
 
     fun dismissPicker(): Boolean {
         if (!picking) return false
@@ -104,6 +131,7 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     init {
+        line.onTick = { magnify(); onTick?.invoke() }
         readable {
             if (picking) {
                 val r = hits.rect("engine") ?: return@readable emptyList()
@@ -116,9 +144,12 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
                     "delete" -> "删除"
                     "undo" -> "撤回上一句"
                     "cancel" -> "取消未写入的语音"
+                    "line" -> "已写入，" + line.text
                     else -> status
                 }
                 Readable(label, rect) { if (id == "delete") onDelete?.invoke(false) else activate(id) }
+            } + if (hits.rect("line") == null) emptyList() else line.marks.sorted().map { i ->
+                Readable("「${line.text[i]}」拿不准，选别的字", line.rect(i)) { onLook?.invoke(i) }
             }
         }
     }
@@ -179,7 +210,7 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
             del - gap, bottomY, alignRight = true, icon = "undo", maxWidth = del - cancelEnd - 2 * gap)
 
         // the button, and the line under it
-        val lineY = bottomY - dp(16f)
+        val lineY = bottomY - dp(19f)
         val top = m + ch
         val cy = (top + lineY - dp(12f)) / 2
         val room = min(cy - top - dp(4f), lineY - dp(12f) - cy)
@@ -220,7 +251,11 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
             c.drawRoundRect(cx - s, cy - s, cx + s, cy + s, r * .12f, r * .12f, ip)
         } else Icons.draw(c, "mic", cx, cy, r * 0.9f, ip)
         // the sentence being heard, or else what is going on
-        if (partial.isNotEmpty()) {
+        if (line.shown && (choosing || line.held >= 0 || (partial.isEmpty() && !waiting))) {
+            val side = dp(20f)
+            if (line.draw(c, side, width - side, lineY, sp(Ui.TITLE))) again = true
+            hits.add("line", 0f, lineY - dp(18f), width.toFloat(), lineY + dp(12f))
+        } else if (partial.isNotEmpty()) {
             tp.typeface = Ui.regular; tp.textSize = sp(Ui.TITLE); tp.color = if (translating) t.accent else t.ink
             val avail = width - dp(40f)
             val shown = if (tp.measureText(partial) <= avail) partial else {
@@ -268,6 +303,17 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         return if (alignRight) r.left else r.right
     }
 
+    /** The character under the finger, large enough to be seen past it. */
+    private fun magnify() {
+        val i = line.held
+        val layer = overlay
+        if (i < 0 || layer == null || !locateIn(layer)) { overlay?.hidePreview(); return }
+        val r = onLayer(line.rect(i))
+        val w = dp(50f); val h = dp(52f)
+        val x = (r.centerX() - w / 2).coerceIn(dp(3f), (layer.width - w - dp(3f)).coerceAtLeast(dp(3f)))
+        layer.showPreview(RectF(x, r.top - h - dp(6f), x + w, r.top - dp(6f)), line.text[i].toString(), null)
+    }
+
     private fun activate(id: String?) {
         when {
             picking -> dismissPicker()
@@ -292,22 +338,38 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 pressed = hits.at(e.x, e.y)
+                if (pressed == "line" && (picking || !line.down(e.x))) pressed = null
+                if (pressed == "line") magnify()
                 if (!picking && pressed == "delete") { onDelete?.invoke(false); repeats = 0; handler.postDelayed(repeat, 420) }
                 else if (pressed != null) onFeedback?.invoke()
                 invalidate()
             }
-            MotionEvent.ACTION_MOVE -> if (pressed == "delete" && hits.at(e.x, e.y) != "delete") {
+            MotionEvent.ACTION_MOVE -> if (pressed == "line") {
+                // well off the line: never mind
+                if (kotlin.math.abs(e.y - line.rect(0).centerY()) > dp(64f)) { line.up(); overlay?.hidePreview(); pressed = null }
+                else line.move(e)
+            } else if (pressed == "delete" && hits.at(e.x, e.y) != "delete") {
                 handler.removeCallbacks(repeat)
                 pressed = null
                 invalidate()
             }
             MotionEvent.ACTION_UP -> {
                 handler.removeCallbacks(repeat)
+                if (pressed == "line") {
+                    pressed = null
+                    overlay?.hidePreview()
+                    line.up().takeIf { it >= 0 }?.let { onLook?.invoke(it) }
+                    return true
+                }
                 val p = pressed?.takeIf { it == hits.at(e.x, e.y) }
                 activate(p)
                 pressed = null; invalidate()
             }
-            MotionEvent.ACTION_CANCEL -> { handler.removeCallbacks(repeat); pressed = null; invalidate() }
+            MotionEvent.ACTION_CANCEL -> {
+                handler.removeCallbacks(repeat)
+                if (pressed == "line") { line.up(); overlay?.hidePreview() }
+                pressed = null; invalidate()
+            }
         }
         return true
     }

@@ -383,17 +383,17 @@ internal fun ResetMark(changed: Boolean, onReset: () -> Unit) {
 
 
 @Composable
-internal fun Choice(prefs: Prefs, key: String, title: String, options: List<Pair<String, String>>, def: String = options.first().first) {
+internal fun Choice(prefs: Prefs, key: String, title: String, options: List<Pair<String, String>>, def: String = options.first().first, onDone: (() -> Unit)? = null) {
     LocalPageKeys.current?.add(key)
     var v by remember { mutableStateOf(prefs.sp.getString(key, def) ?: def) }
     Column(Modifier.found(title).padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title)
-            ResetMark(v != def) { v = def; prefs.sp.edit().remove(key).apply() }
+            ResetMark(v != def) { v = def; prefs.sp.edit().remove(key).apply(); onDone?.invoke() }
         }
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
             options.forEachIndexed { i, (id, name) ->
-                SegmentedButton(selected = v == id, onClick = { v = id; prefs.put(key, id) },
+                SegmentedButton(selected = v == id, onClick = { v = id; prefs.put(key, id); onDone?.invoke() },
                     shape = SegmentedButtonDefaults.itemShape(i, options.size)) { Text(name, maxLines = 1) }
             }
         }
