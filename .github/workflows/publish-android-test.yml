@@ -1,0 +1,76 @@
+name: Publish Android test APK
+
+# Pushing codex/publish-kk-test-<version>-<date> builds the tag of that name and publishes it as a
+# pre-release with the notes beside this file.
+on:
+  push:
+    branches:
+      - 'codex/publish-kk-test-*'
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get test release tag and notes
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME#codex/publish-}"
+          [[ "$tag" =~ ^kk-test-[0-9]+\.[0-9]+\.[0-9]+-[0-9]{8}([.][0-9]+)?$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/contents/.github/kk-test-notes.md?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw' > "$RUNNER_TEMP/notes.md"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.release.outputs.tag }}
+          submodules: recursive
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install build dependencies
+        run: |
+          python3 -m pip install numpy
+          { yes || true; } | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018' 'cmake;3.22.1' > /dev/null
+
+      - uses: actions/cache@v4
+        with:
+          path: app/src/main/jni/.cache
+          key: boost-1.92.0
+
+      # no release key here on purpose: test builds carry the project's debug key, so they install over each other
+      - name: Build ARM64 APK
+        run: ./gradlew assembleRelease --console=plain --max-workers=3
+
+      - name: Verify and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          apk="app/build/outputs/apk/release/app-release.apk"; bt="$ANDROID_HOME/build-tools/35.0.0"
+          version="${TAG#kk-test-}"; version="${version%%-*}"
+          "$bt/apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/certs.txt"
+          key=$(keytool -list -v -keystore keys/debug.p12 -storepass kkshurufa -alias kk | sed -n 's/.*SHA256: //p' | head -1 | tr -d ':' | tr 'A-F' 'a-f')
+          grep -q "certificate SHA-256 digest: $key" "$RUNNER_TEMP/certs.txt"
+          "$bt/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          grep -Fx "native-code: 'arm64-v8a'" "$RUNNER_TEMP/badging.txt"
+          grep -F "versionName='$version'" "$RUNNER_TEMP/badging.txt"
+          "$bt/zipalign" -c -P 16 4 "$apk"
+          asset="KK_ShuRuFa-${TAG#kk-test-}-arm64.apk"; cp "$apk" "$RUNNER_TEMP/$asset"
+          digest=$(sha256sum "$RUNNER_TEMP/$asset" | cut -d ' ' -f 1)
+          printf '\nAPK SHA-256 `%s`\n' "$digest" >> "$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" "$RUNNER_TEMP/$asset" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false \
+            --title "KK 输入法 $version 测试版" --notes-file "$RUNNER_TEMP/notes.md"
+          test "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[0].digest')" = "sha256:$digest"
