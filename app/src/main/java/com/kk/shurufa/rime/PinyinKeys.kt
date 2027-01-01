@@ -8,7 +8,8 @@ package com.kk.shurufa.rime
  */
 internal object PinyinKeys {
     private class Stroke(val code: Int, val raw: String, val pre: String, val cursor: Int,
-                         val before: RimeBridge.Menu) {
+                         val before: RimeBridge.Menu, val path: String, val context: String?) {
+        val following = ArrayDeque<() -> Unit>()
         var advanced = false
         var revision = -1
         @Volatile var done = false
@@ -18,22 +19,31 @@ internal object PinyinKeys {
     private val main by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
     @Volatile private var pending: Stroke? = null
 
-    fun prepare(letter: Char, size: Int) {
+    val releasing get() = pending?.released != null
+    fun firstContext(code: Int): String? = pending?.takeIf { it.code == code && it.raw.isEmpty() }?.context
+
+    private fun dispatch(code: Int, mask: Int, path: String) =
+        if (mask == 0 && path.isNotEmpty()) RimeBridge.processTouchKey(code, path)
+        else RimeBridge.processKey(code, mask)
+
+    fun prepare(letter: Char, size: Int, path: String, context: String?) {
         drainRelease()
         cancel()
         if (!RimeEngine.ready || letter !in 'a'..'z') return
         val raw = RimeBridge.input()
-        if (raw.length !in 1..80 || raw.any { it !in 'a'..'z' }) return
+        if (raw.length > 95 || raw.any { it !in 'a'..'z' }) return
         val pre = RimeBridge.preedit()
         if (pre.replace(" ", "").replace("'", "") != raw || RimeBridge.caretPos() != raw.length) return
-        val old = RimeBridge.visibleMenu() ?: return
-        val job = Stroke(letter.code, raw, pre, RimeBridge.cursor(), old)
+        val old = if (raw.isEmpty()) RimeBridge.Menu(RimeBridge.generation(), emptyList(), emptyList(), true)
+            else RimeBridge.visibleMenu() ?: return
+        val job = Stroke(letter.code, raw, pre, RimeBridge.cursor(), old, path, context)
         pending = job
-        RimeEngine.whenReady {
+        RimeEngine.key {
             try {
                 synchronized(lock) {
                     if (pending !== job || job.before.generation != RimeBridge.generation()) return@synchronized
-                    val ok = RimeBridge.processKey(job.code, 0)
+                    if (job.context != null) RimeBridge.setContext(job.context)
+                    val ok = dispatch(job.code, 0, path)
                     job.revision = RimeBridge.generation()
                     job.advanced = ok && RimeBridge.input() == raw + letter && RimeBridge.commitText().isEmpty()
                     if (job.advanced) RimeBridge.menu(size)
@@ -48,9 +58,9 @@ internal object PinyinKeys {
     /** A fast release must not wait on an in-flight native call. A subsequent
      * key may drain the handoff first. Both callbacks check identity, so a
      * stale worker cannot release a replacement stroke or type twice. */
-    fun releaseLater(code: Int, mask: Int, after: () -> Unit): Boolean {
+    fun releaseLater(code: Int, mask: Int, path: String, after: () -> Unit): Boolean {
         val job = pending ?: return false
-        if (job.done || mask != 0 || code != job.code || job.released != null) return false
+        if (job.done || job.path != path || mask != 0 || code != job.code || job.released != null) return false
         val delivery = object : Runnable {
             override fun run() {
                 if (pending !== job || job.released !== this) return
@@ -60,15 +70,25 @@ internal object PinyinKeys {
                 if (!settle(job.code)) {
                     // A schema change or another editor invalidates the released stroke.
                     if (RimeBridge.input() != job.raw || RimeBridge.preedit() != job.pre) return
-                    RimeBridge.processKey(job.code, 0)
+                    if (job.context != null) RimeBridge.setContext(job.context)
+                    dispatch(job.code, 0, job.path)
                 }
                 after()
+                while (job.following.isNotEmpty()) job.following.removeFirst().invoke()
             }
         }
         job.released = delivery
         // Covers completion between the first read and publication, and a
         // queued job skipped during redeployment. Never wait for the queue.
         if (job.done) main.post(delivery) else main.postDelayed(delivery, 48L)
+        return true
+    }
+
+    /** Letters behind a running release are ordered, and die with the field. */
+    fun enqueue(letter: () -> Unit): Boolean {
+        val job = pending ?: return false
+        if (job.released == null || job.following.size >= 12) return false
+        job.following.addLast(letter)
         return true
     }
 
@@ -90,7 +110,8 @@ internal object PinyinKeys {
             if (!RimeEngine.ready || job.revision < 0 || job.revision != RimeBridge.generation()) return false
             if (job.advanced && want == job.code) return true
             if (RimeBridge.input() != job.raw || RimeBridge.preedit() != job.pre) {
-                if (!RimeBridge.setInput(job.raw)) {
+                if (job.raw.isEmpty()) RimeBridge.clearComposition()
+                else if (!RimeBridge.setInput(job.raw)) {
                     RimeBridge.clearComposition()
                     for (ch in job.raw) RimeBridge.processKey(ch.code, 0)
                 }
@@ -111,8 +132,12 @@ internal object PinyinKeys {
         cancel()
         return RimeBridge.menu(n)
     }
-    fun processKey(key: Int, mask: Int) =
-        settle(if (mask == 0) key else null) || RimeBridge.processKey(key, mask)
+    fun processKey(key: Int, mask: Int, path: String = ""): Boolean {
+        val context = firstContext(key)
+        if (settle(if (mask == 0 && path == pending?.path) key else null)) return true
+        if (context != null) RimeBridge.setContext(context)
+        return dispatch(key, mask, path)
+    }
     fun setInput(input: String): Boolean { cancel(); return RimeBridge.setInput(input) }
     fun clearComposition() { cancel(); RimeBridge.clearComposition() }
     fun setContext(text: String) { cancel(); RimeBridge.setContext(text) }

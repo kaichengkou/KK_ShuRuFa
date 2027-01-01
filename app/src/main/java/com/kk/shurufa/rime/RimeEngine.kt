@@ -4,7 +4,9 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
-import com.kk.shurufa.ime.Background
+import java.util.concurrent.LinkedBlockingDeque
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.io.File
 
 /**
@@ -20,7 +22,17 @@ object RimeEngine {
         private set
 
     /** Deployment and shutdown, one after another; the thread goes away when idle. */
-    private val exec = Background.serial("kk-rime", android.os.Process.THREAD_PRIORITY_DEFAULT)
+    private val queue = LinkedBlockingDeque<Runnable>()
+    private val exec = ThreadPoolExecutor(1, 1, 3, TimeUnit.SECONDS, queue) { r ->
+        Thread(r, "kk-rime").apply { isDaemon = true }
+    }.apply { allowCoreThreadTimeOut(true) }
+
+    /** Dispatch ahead of speculative reads, on the same thread that owns deployment. */
+    internal fun key(job: () -> Unit) {
+        val task = Runnable { if (ready) runCatching(job) }
+        queue.addFirst(task)
+        exec.prestartCoreThread()
+    }
     private val main = Handler(Looper.getMainLooper())
     private val listeners = mutableListOf<(State) -> Unit>()
 

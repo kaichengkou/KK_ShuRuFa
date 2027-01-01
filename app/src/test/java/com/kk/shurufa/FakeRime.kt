@@ -143,6 +143,7 @@ class ShadowRimeBridge {
     @Implementation fun startup(sharedDir: String, userDir: String, fullCheck: Boolean) {}
     @Implementation fun joinMaintenance() {}
     @Implementation fun shutdown() {}
+    @Implementation fun processTouchKey(code: Int, trace: String): Boolean = FakeRime.processKey(code)
     @Implementation fun processKey(keycode: Int, mask: Int): Boolean = FakeRime.processKey(keycode)
     @Implementation fun selectCandidateGlobal(index: Int): Boolean = FakeRime.select(index)
     @Implementation fun commitComposition(): Boolean = FakeRime.commitAll()
@@ -162,6 +163,7 @@ class ShadowRimeBridge {
     @Implementation fun setInput(input: String): Boolean { FakeRime.setInputText(input); return true }
     @Implementation fun caretPos(): Int = FakeRime.caret
     @Implementation fun setCaretPos(pos: Int) { FakeRime.caret = pos.coerceIn(0, FakeRime.input.length) }
+    @Implementation fun interruptQueries() {}
     @Implementation fun query(input: String, limit: Int): Array<String> =
         FakeRime.table.filter { it.pinyin == input }.take(limit).map { it.text }.toTypedArray()
     @Implementation fun setContext(text: String) { FakeRime.context = text }

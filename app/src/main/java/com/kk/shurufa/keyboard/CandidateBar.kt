@@ -249,7 +249,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private fun readables(): List<Readable> {
         val out = ArrayList<Readable>()
         val list = mode == Mode.CANDIDATES || mode == Mode.PREDICTIONS
-        if (mode == Mode.CANDIDATES && !preeditRect.isEmpty) out += Readable("拼音 $preedit", RectF(preeditRect)) {
+        if (mode == Mode.CANDIDATES && !revisableDraft && !preeditRect.isEmpty) out += Readable("拼音 $preedit", RectF(preeditRect)) {
             listener?.onPreeditTap(if (caret < 0) preedit.length else caret)
         }
         if (mode == Mode.EDIT) {
@@ -285,7 +285,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private fun said(id: String): String? = when {
         id.startsWith("tool:") -> Tool.of(id.removePrefix("tool:"))?.title(prefs)
         id == "expand" -> if (expanded) "收起候选" else "更多候选"
-        id == "dismiss" -> "关闭"
+        id == "dismiss" -> if (mode == Mode.CANDIDATES && revisableDraft) "取消改字" else "关闭"
         id == "greet:seen" -> greetText
         id == "greet:seen2" -> "已阅"
         id == "greet:chat" -> "接着聊"
@@ -449,22 +449,48 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     }
 
     /** Updates the candidates. Only the first switch into this mode fades; later updates are instant. */
-    fun showCandidates(pre: String, cands: List<String>, annotations: List<String> = emptyList(), caretIndex: Int = -1) {
+    internal var onCandidateFrame: (() -> Unit)? = null
+    internal data class Target(val pre: String, val word: String, val note: String, val comment: String) {
+        fun locate(next: String, words: List<String>, notes: List<String>, comments: List<String>): Int? {
+            if (next != pre) {
+                val old = pre.filterNot { it == ' ' || it == '\'' }
+                val code = next.filterNot { it == ' ' || it == '\'' }
+                if (old.isEmpty() || code.length <= old.length || !code.startsWith(old) ||
+                    code.any { it !in 'a'..'z' } || note == "AI") return null
+            }
+            return words.indices.singleOrNull { words[it] == word && notes.getOrNull(it).orEmpty() == note &&
+                comments.getOrNull(it).orEmpty() == comment }
+        }
+    }
+    private var readings = emptyList<String>()
+    private var revisableDraft = false
+    internal fun target(i: Int): Target? {
+        if (mode != Mode.CANDIDATES || i !in candidates.indices) return null
+        return Target(preedit, candidates[i], notes.getOrNull(i).orEmpty(), readings.getOrNull(i).orEmpty())
+            .takeIf { it.locate(preedit, candidates, notes, readings) == i }
+    }
+    internal fun resolve(t: Target): Int? = if (mode == Mode.CANDIDATES)
+        t.locate(preedit, candidates, notes, readings) else null
+
+    fun showCandidates(pre: String, cands: List<String>, annotations: List<String> = emptyList(),
+                       caretIndex: Int = -1, comments: List<String> = emptyList(), draft: Boolean = false) {
+        revisableDraft = draft
         dismissUndo()
         val entering = mode != Mode.CANDIDATES
-        if (!entering && pre == preedit && caretIndex == caret && stageInsertion(cands, annotations, "AI")) return
+        if (!entering && pre == preedit && caretIndex == caret && stageInsertion(cands, annotations, "AI")) {
+            readings = comments
+            return
+        }
         insertion = null
         // A service refresh, including an exhausted next page, must not rewind the strip or
         // ask for the same page again. A changed annotation can move a word under the finger.
-        val sameRow = !entering && pre == preedit && cands.size >= candidates.size &&
+        val sameRow = !entering && pre == preedit && caretIndex == caret && cands.size >= candidates.size &&
+            candidates.indices.all { comments.getOrNull(it).orEmpty() == readings.getOrNull(it).orEmpty() } &&
             candidates.indices.all { cands[it] == candidates[it] && annotations.getOrNull(it).orEmpty() == notes.getOrNull(it).orEmpty() }
         if (!sameRow) {
             val held = if (movedTap >= 0) movedTap else pressedCand
-            val target = if (!entering && pre == preedit && caret == caretIndex && held in candidates.indices &&
-                !dragging && !revising && !menuOpen && notes.getOrNull(held).isNullOrEmpty() &&
-                candidates.indexOf(candidates[held]) == candidates.lastIndexOf(candidates[held])) {
-                cands.indices.singleOrNull { cands[it] == candidates[held] && annotations.getOrNull(it).isNullOrEmpty() }
-            } else null
+            val target = if (!entering && caret == caretIndex && !dragging && !revising && !menuOpen)
+                target(held)?.locate(pre, cands, annotations, comments) else null
             cancelCandidateTouch()
             movedTap = target ?: -1
             resetRow()
@@ -486,6 +512,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
             }
         }
         if (caretIndex != caret) preeditRect.setEmpty()
+        readings = comments
         preedit = pre; candidates = cands; notes = annotations; caret = caretIndex; predictionLabel = ""
         if (entering) swap()
         mode = Mode.CANDIDATES
@@ -604,7 +631,10 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 brief = brief || indicatorAlpha.running || tapT.running
             }
             Mode.GREETING -> again = drawGreeting(c, a) || again
-            Mode.CANDIDATES, Mode.PREDICTIONS -> drawCandidates(c, a)
+            Mode.CANDIDATES, Mode.PREDICTIONS -> {
+                drawCandidates(c, a)
+                if (mode == Mode.CANDIDATES) onCandidateFrame?.invoke()
+            }
             Mode.CLIP -> drawClip(c, a)
             Mode.MATH -> again = drawMath(c, a) || again
             Mode.EDIT -> drawEdit(c, a)
@@ -870,13 +900,13 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         c.restore()
         drawEdges(c, top, height.toFloat(), scrollX0 > 1f, scrollX0 < scrollMax - 1f)
         val ex = width - endW / 2
-        val action = if (composing) "expand" else "dismiss"
+        val action = if (composing && !revisableDraft) "expand" else "dismiss"
         if (pressedTarget == action) {
             bg.color = Colors.fade(theme.softPressed, a)
             c.drawCircle(ex, lineCy, dp(16f), bg)
         }
         ip.color = Colors.fade(theme.inkSoft, a)
-        if (composing) Icons.draw(c, if (expanded) "expand" else "collapse", ex, lineCy, dp(20f), ip)
+        if (action == "expand") Icons.draw(c, if (expanded) "expand" else "collapse", ex, lineCy, dp(20f), ip)
         else Icons.draw(c, "close", ex, lineCy, dp(18f), ip)
         hits.add(action, rowRight, 0f, width.toFloat(), height.toFloat())
         // Publish the new targets after layout. During a fling wait for the words to settle.
@@ -1287,7 +1317,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 if (pressedCand >= 0) handler.postDelayed(longRunnable, LongPress.delay(450))
                 val hit = hits.at(e.x, e.y)
                 pressedTarget = hit
-                pressedPreedit = mode == Mode.CANDIDATES && preeditRect.contains(e.x, e.y)
+                pressedPreedit = mode == Mode.CANDIDATES && !revisableDraft && preeditRect.contains(e.x, e.y)
                 pressedTool = hit?.takeIf { mode == Mode.TOOLBAR && it.startsWith("tool:") }?.let { Tool.of(it.removePrefix("tool:")) }
                 patted = false
                 if (pressedTool == Tool.AI) handler.postDelayed(patRunnable, 420)

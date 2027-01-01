@@ -7,6 +7,7 @@ object RimeBridge {
     external fun startup(sharedDir: String, userDir: String, fullCheck: Boolean)
     external fun joinMaintenance()
     external fun shutdown()
+    external fun processTouchKey(code: Int, trace: String): Boolean
     external fun processKey(keycode: Int, mask: Int): Boolean
     external fun selectCandidateGlobal(index: Int): Boolean
     external fun commitComposition(): Boolean
@@ -25,6 +26,7 @@ object RimeBridge {
     external fun setInput(input: String): Boolean
     external fun caretPos(): Int
     external fun setCaretPos(pos: Int)
+    external fun interruptQueries()
     external fun query(input: String, limit: Int): Array<String>
     /** 上文感知: the text before the caret, which the grammar model weighs the next words against ("" for none). */
     external fun setContext(text: String)

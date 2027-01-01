@@ -1235,7 +1235,9 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         press.down.animateTo(1f, dur(Motion.PRESS))
         if (Motion.on(prefs)) { press.spread.set(0f); press.spread.animateTo(1f, dur(Motion.INK), Motion.ENTER); press.ink.set(1f) }
         repaint(press)
-        listener?.onPress(k)
+        edgeAlternative = edgeKey(k)
+        try { listener?.onPress(k) }
+        finally { edgeAlternative = null; otherEdge = null; edgeWeight = 0; edgeCosts = 0 }
         if (k.main != null && prefs.keyPreview) overlay?.showPreview(previewRect(rects[hit]), displayLabel(k), null)
         val delay = LongPress.delay(if (k.fn == Fn.BACKSPACE) 420 else prefs.longPressMs)
         handler.postDelayed(longPressRunnable, delay)

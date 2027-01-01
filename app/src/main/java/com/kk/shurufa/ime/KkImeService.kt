@@ -245,7 +245,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     private var searchResults: List<String> = emptyList()
     private var searchFor = ""
 
-    private class Retry(val connection: android.view.inputmethod.InputConnection,
+    private class Retry(val connection: android.view.inputmethod.InputConnection?, val owner: EditorInfo?,
                         val start: Int, val end: Int, val action: () -> Boolean)
     private var retry: Retry? = null
 
@@ -257,8 +257,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         predictions = emptyList()
         clearOnlineSuggestions()
         val ic = currentInputConnection
-        if (ic != null && learnHere && !privateInput && sink == null) {
-            retry = Retry(ic, editor.selStart, editor.selEnd, action)
+        if ((ic != null || currentInputEditorInfo != null) && learnHere && !privateInput && sink == null) {
+            retry = Retry(ic, currentInputEditorInfo, editor.selStart, editor.selEnd, action)
         } else notice("输入框没有接收文字")
     }
 
@@ -339,6 +339,9 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         dropSelectionOffer()
         cancelTouchSentence()
         settleForget(cancel = true)
+        draft = null
+        touchPath.clear()
+        latency.cancel()
         PinyinKeys.cancel()
         editingSentence = null
         retry = null
@@ -450,6 +453,9 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
      */
     private fun applyPrivacy(info: EditorInfo, kind: Guarded? = Fields.kind(info)) {
         settleForget(cancel = true)
+        draft = null
+        touchPath.clear()
+        latency.cancel()
         PinyinKeys.cancel()
         editingSentence = null
         retry = null
@@ -742,6 +748,9 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         retry = null
         editingSentence = null
         settleForget(cancel = true)
+        draft = null
+        touchPath.clear()
+        latency.cancel()
         PinyinKeys.cancel()
         super.onStartInput(attribute, restarting)
     }
@@ -749,6 +758,9 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         dropSelectionOffer()
         settleForget(cancel = true)
+        draft = null
+        touchPath.clear()
+        latency.cancel()
         PinyinKeys.cancel()
         super.onStartInputView(info, restarting)
         editingSentence = null
@@ -897,6 +909,9 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         dropSelectionOffer()
         cancelTouchSentence()
         settleForget(cancel = true)
+        draft = null
+        touchPath.clear()
+        latency.cancel()
         PinyinKeys.cancel()
         super.onFinishInputView(finishingInput)
         editingSentence = null
@@ -932,6 +947,9 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         dropSelectionOffer()
         cancelTouchSentence()
         settleForget(cancel = true)
+        draft = null
+        touchPath.clear()
+        latency.cancel()
         PinyinKeys.cancel()
         super.onWindowHidden()
         editingSentence = null
@@ -964,7 +982,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         val was = editor.selStart to editor.selEnd
         val settled = editor.settled
         val own = editor.onSelection(newSelStart, newSelEnd, oldSelStart, oldSelEnd)
-        if (!own && was != (newSelStart to newSelEnd)) { dropRetry(); stopRevising() }
+        if (!own && was != (newSelStart to newSelEnd)) { draft = null; dropRetry(); stopRevising() }
         if (!own && composing && sink == null && leftThePinyin(was, settled, newSelStart, newSelEnd, candidatesStart, candidatesEnd)) dropPinyin()
         if (!own && !composing) {
             updateAutoCap()
@@ -1084,7 +1102,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         val from = panel
         if (p != Panel.LETTERS) settleForget(cancel = true)
         if (p != Panel.LETTERS) dropSelectionOffer()
-        if (p != Panel.LETTERS) { retry = null; editingSentence = null }
+        if (p != Panel.LETTERS) { draft = null; retry = null; editingSentence = null }
         if (p != from) {
             if (from != Panel.CURSOR && from != Panel.CLIPBOARD && (p == Panel.CURSOR || p == Panel.CLIPBOARD)) {
                 editOrigin = when (from) {
@@ -1210,8 +1228,16 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             }
             editingSentence = null
         }
+        draft?.let { d ->
+            if (composing && d.generation == PinyinKeys.generation() && sink == null &&
+                panel == Panel.LETTERS && !privateInput && wordsHere) {
+                bar.showCandidates("上滑继续改 · 空格上屏", listOf(d.word), draft = true)
+                return
+            }
+            draft = null
+        }
         if (retry != null && sink == null && panel == Panel.LETTERS) {
-            bar.showMessage("输入框未接收，点此重试", tappable = true)
+            bar.showMessage("点此重试 · 退格取消", tappable = true)
             return
         }
         if (sink == Sink.TRANSLATE) {
@@ -1302,8 +1328,11 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         val notes = zh.annotations(cands, comments)
         val caret = zh.caretInPreedit(pre, PinyinKeys.cursor())
         // The extra AI slot must never obscure the choice space will accept.
-        if (ai != null) bar.showCandidates(pre, cands.take(1) + ai + cands.drop(1), notes.take(1).ifEmpty { listOf("") } + "AI" + notes.drop(1), caret)
-        else bar.showCandidates(pre, cands, notes, caret)
+        if (ai != null) bar.showCandidates(pre, cands.take(1) + ai + cands.drop(1), notes.take(1).ifEmpty { listOf("") } + "AI" + notes.drop(1), caret,
+            comments.take(1).ifEmpty { listOf("") } + "" + comments.drop(1))
+        else bar.showCandidates(pre, cands, notes, caret, comments)
+        if (bar.onCandidateFrame == null) bar.onCandidateFrame = { latency.draw(SystemClock.elapsedRealtimeNanos()) }
+        if (cands.isNotEmpty()) latency.ready() else latency.cancel()
         if (prefs.zhPreeditInline && sink == null) editor.compose(input)
     }
 
@@ -1542,6 +1571,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     }
 
     override fun finishComposing() {
+        PinyinKeys.drainRelease()
+        if (commitDraft()) return
         settleForget()
         if (composing) {
             if (acceptPromoted() && !composing) return
@@ -1561,7 +1592,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
 
     private fun touchSentenceAllowed() = built && RimeEngine.ready && panel == Panel.LETTERS &&
         sink == null && lang == "zh" && learnHere && !privateInput && !SharkLife.saver &&
-        !toneFiltering && editingSentence == null && !pinyinEdit && !prefs.pinyinMode &&
+        !toneFiltering && editingSentence == null && draft == null && !pinyinEdit && !prefs.pinyinMode &&
         !prefs.zhTraditional && prefs.zhCorrection && bar.acceptsLateWord()
 
     /** Ask Rime's separate scratch session about one complete spelling after a pause.
@@ -1601,15 +1632,32 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     }
 
     /** Sends a key to Rime and applies the result. Returns false when Rime did not take it. */
-    private fun rimeKey(code: Int, mask: Int = 0): Boolean {
+    private val latency = KeyLatency()
+    override fun dump(fd: java.io.FileDescriptor, fout: java.io.PrintWriter, args: Array<out String>) {
+        super.dump(fd, fout, args)
+        fout.println(latency.summary())
+    }
+
+    private val touchPath = com.kk.shurufa.rime.TouchPath()
+    private data class Landing(val near: Char?, val other: Char?, val weight: Int, val costs: Int)
+    private fun landing() = Landing(keyboard.edgeAlternative, keyboard.otherEdge, keyboard.edgeWeight, keyboard.edgeCosts)
+    private fun path(raw: String, letter: Char, tap: Landing) =
+        if (learnHere && !privateInput && prefs.zhCorrection && prefs.touchAdapt && sink == null && !pinyinEdit)
+            touchPath.next(raw, letter, tap.near, tap.other, tap.costs) else ""
+
+    private fun rimeKey(code: Int, mask: Int = 0, tap: Landing = landing(),
+                        at: Long = SystemClock.elapsedRealtimeNanos()): Boolean {
+        var trace = ""
         if (!RimeEngine.ready) return false
         // 上文感知: a new composition starts; the grammar model weighs its first word by what it follows
         if (mask == 0 && code in 'a'.code..'z'.code) {
             val raw = PinyinKeys.input()
             if (raw.isEmpty()) {
                 if (wordsHere && sink == null) prepareChineseModels()
-                val before = zhContext()
-                PinyinKeys.setContext(before)
+                touchPath.clear()
+                val prepared = PinyinKeys.firstContext(code)
+                val before = prepared ?: zhContext()
+                if (prepared == null) PinyinKeys.setContext(before)
                 // Reuse the suggestions just shown. Never use a stale list after a cursor move.
                 localMenu.start(when {
                     !prefs.zhPredict || !useMemory || before.isEmpty() -> emptyList()
@@ -1618,14 +1666,17 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
                 }, before)
             }
             predictions = emptyList()
-            localMenu.record(raw, code.toChar(), keyboard.edgeAlternative, keyboard.otherEdge, keyboard.edgeWeight, keyboard.edgeCosts)
+            localMenu.record(raw, code.toChar(), tap.near, tap.other, tap.weight, tap.costs)
+            trace = path(raw, code.toChar(), tap)
+            touchPath.accept(raw, code.toChar(), trace)
+            if (learnHere && !privateInput && sink == null) latency.start(at, raw.isEmpty())
         }
-        if (PinyinKeys.releaseLater(code, mask) {
-                if (built) bar.cancelCandidateTouch()
+        if (code == RimeBridge.XK_BackSpace && mask == 0) trace = touchPath.back(PinyinKeys.input())
+        if (PinyinKeys.releaseLater(code, mask, trace) {
                 flushRime()
                 scheduleTouchSentence()
             }) return true
-        val handled = PinyinKeys.processKey(code, mask)
+        val handled = PinyinKeys.processKey(code, mask, trace)
         flushRime()
         scheduleTouchSentence()
         return handled
@@ -1668,6 +1719,8 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             editor.finishComposingText()
         }
         if (PinyinKeys.input().isEmpty()) {
+            touchPath.clear()
+            latency.cancel()
             localMenu.clear()
             zh.reset()
             if (pinyinEdit) keyboard.invalidate()
@@ -1809,6 +1862,25 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
 
     override fun onOutput(key: Key, output: Output) {
         dropSelectionOffer(refresh = true)
+        if (retry != null) { syncBar(); return }
+        editingSentence?.let { edit ->
+            if (output === key.main && output.text.singleOrNull()?.let { it in 'a'..'z' } == true) {
+                if (edit.typed.length < 36) queryEdit(edit, edit.typed + output.text)
+                return
+            }
+            editingSentence = null
+        }
+        if (draft != null) { commitDraft(); if (retry != null) return }
+        if (PinyinKeys.releasing && output === key.main && isZh && sink == null && panel == Panel.LETTERS &&
+            output.text.singleOrNull()?.let { it in 'a'..'z' } == true && !pinyinEdit) {
+            val tap = landing()
+            val at = SystemClock.elapsedRealtimeNanos()
+            val code = output.text.single().code
+            if (PinyinKeys.enqueue {
+                editor.nextKey()
+                rimeKey(code, tap = tap, at = at)
+            }) return
+        }
         PinyinKeys.drainRelease()
         settleForget()
         editingSentence = null
@@ -1907,8 +1979,22 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         dropSelectionOffer(refresh = true)
         PinyinKeys.drainRelease()
         settleForget()
-        if (stopRevising() && key.fn == Fn.BACKSPACE) return
-        dropRetry()
+        if (retry != null) {
+            if (key.fn == Fn.BACKSPACE) dropRetry() else syncBar()
+            return
+        }
+        editingSentence?.let { edit ->
+            if (key.fn == Fn.BACKSPACE && edit.typed.isNotEmpty()) {
+                queryEdit(edit, edit.typed.dropLast(1)); return
+            }
+            if (key.fn == Fn.SPACE) { if (edit.choices.isNotEmpty()) onCandidate(-1); return }
+            if (stopRevising() && key.fn == Fn.BACKSPACE) return
+        }
+        if (draft != null) {
+            if (key.fn == Fn.BACKSPACE) { draft = null; syncBar(); return }
+            commitDraft()
+            if (key.fn == Fn.SPACE || retry != null) return
+        }
         punct.interruptPeriod()
         if (built) bar.dismissUndo()
         // what is known of the field serves this key too, unless it may be out of date
@@ -2133,7 +2219,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     }
 
     override fun onBackspaceRepeat() {
-        dropRetry()
+        if (retry != null || draft != null || editingSentence != null) return
         editor.nextKey()
         // it buzzes for what it deletes: once the field is empty, a held key goes quiet
         val deleted = when {
@@ -2160,14 +2246,23 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     override fun onRelease() = PinyinKeys.lift()
 
     override fun onPress(key: Key) {
-        PinyinKeys.drainRelease()
+        if (RimeEngine.ready && isZh && editingSentence == null) RimeBridge.interruptQueries()
+        if (key.main?.text?.singleOrNull()?.let { it in 'a'..'z' } != true) PinyinKeys.drainRelease()
         cancelTouchSentence()
         settleForget()
         if (built) bar.dismissUndo()
         val letter = key.main?.text?.singleOrNull()
         if (letter != null && letter in 'a'..'z' && panel == Panel.LETTERS && sink == null && learnHere &&
             !privateInput && !SharkLife.saver && !pinyinEdit && !toneFiltering && editingSentence == null &&
-            retry == null && composing) PinyinKeys.prepare(letter, CANDIDATES_ON_BAR)
+            retry == null && isZh && RimeEngine.ready && !PinyinKeys.releasing && draft == null) {
+            val raw = PinyinKeys.input()
+            val context = if (raw.isEmpty()) {
+                touchPath.clear()
+                editor.nextKey()
+                zhContext()
+            } else null
+            PinyinKeys.prepare(letter, CANDIDATES_ON_BAR, path(raw, letter, landing()), context)
+        }
         // 小K feels the keys: quick typing, a run of deletes
         val now = SystemClock.uptimeMillis()
         if (key.fn == Fn.BACKSPACE) SharkLife.delete(now) else SharkLife.key(now)
@@ -2257,19 +2352,22 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             }
             return
         }
-        if (PinyinKeys.drainRelease()) return
-        editingSentence?.let { edit ->
-            val word = if (index < 0 && composing) edit.replace(-1 - index, PinyinKeys.generation()) else null
-            editingSentence = null
-            if (word == null || privateInput || sink != null || panel != Panel.LETTERS) { syncBar(); return }
-            editor.nextKey()
-            explicitChoice = true
-            try {
-                PinyinKeys.clearComposition()
-                flushRime(RescueIndex.Match(word, edit.syllables))
-            } finally { explicitChoice = false }
+        if (PinyinKeys.releasing) {
+            val held = bar.target(index)
+            PinyinKeys.drainRelease()
+            val current = held?.let { bar.resolve(it) } ?: return
+            onCandidate(current)
             return
         }
+        editingSentence?.let { edit ->
+            if (index >= 0 || !composing || privateInput || sink != null || panel != Panel.LETTERS) return
+            val updated = edit.apply(-1 - index, PinyinKeys.generation()) ?: return
+            editingSentence = null
+            draft = updated
+            syncBar()
+            return
+        }
+        if (draft != null) { if (index == 0) commitDraft(); return }
         // what is known of the field serves this key too, unless it may be out of date
         editor.nextKey()
         if (index < 0 && sink == Sink.EMOJI && !composing) { searchResults.getOrNull(-1 - index)?.let { emoji.type(it) }; return }
@@ -2540,42 +2638,76 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     }
 
     private var editingSentence: SentenceEdit? = null
+    private var draft: SentenceEdit.Draft? = null
 
-    override fun canRevise(word: String): Boolean {
-        if (panel != Panel.LETTERS || !composing || sink != null || pinyinEdit || toneFiltering ||
-            prefs.zhTraditional || prefs.pinyinMode || !wordsHere || privateInput || word.length !in 2..64) return false
-        return SentenceEdit.start(PinyinKeys.generation(), PinyinKeys.input(), PinyinKeys.preedit(),
-            word, 0..0, zh.tones) != null && word in PinyinKeys.menu(CANDIDATES_ON_BAR).texts
+    private fun commitDraft(): Boolean {
+        val d = draft ?: return false
+        draft = null
+        editingSentence = null
+        if (!composing || d.generation != PinyinKeys.generation() || privateInput || sink != null ||
+            panel != Panel.LETTERS || !wordsHere) { syncBar(); return true }
+        editor.nextKey()
+        explicitChoice = true
+        try {
+            PinyinKeys.clearComposition()
+            flushRime(RescueIndex.Match(d.word, d.sounds))
+        } finally { explicitChoice = false }
+        return true
     }
 
-    override fun onRevise(word: String, from: Int, to: Int) {
-        if (!canRevise(word)) return
-        val edit = SentenceEdit.start(PinyinKeys.generation(), PinyinKeys.input(), PinyinKeys.preedit(),
-            word, from..to, zh.tones) ?: return
-        val menu = PinyinKeys.menu(CANDIDATES_ON_BAR).texts
-        if (word !in menu) return
-        clearOnlineSuggestions()
-        editingSentence = edit
+    @Volatile private var editRevision = 0L
+    private fun queryEdit(edit: SentenceEdit, code: String) {
+        val rev = ++editRevision
+        edit.type(code)
         syncBar()
-        val spelling = edit.sounds.joinToString("")
+        val spelling = code.ifEmpty { edit.sounds.joinToString("") }
+        val menu = if (code.isEmpty()) PinyinKeys.menu(CANDIDATES_ON_BAR).texts else emptyList()
+        val tones = zh.tones
         RimeEngine.whenReady {
-            if (PinyinKeys.generation() != edit.generation) return@whenReady
-            val local = runCatching { RimeBridge.query(spelling, 64).toList() }.getOrDefault(emptyList())
+            if (editRevision != rev || RimeBridge.generation() != edit.generation) return@whenReady
+            val local = RimeBridge.query(spelling, 64).toList().filterNot { Muted.has(this, it) }
+            val options = if (code.isNotEmpty()) edit.resolve(code, local, tones) else emptyMap()
             handler.post {
-                if (editingSentence !== edit || !RimeEngine.ready || PinyinKeys.generation() != edit.generation) return@post
-                val chars = if (from == to) syllableChars.of(spelling) else emptyList()
-                edit.fill(menu, (local + chars).filterNot { Muted.has(this, it) }, zh.tones)
-                if (edit.choices.isEmpty()) {
-                    editingSentence = null
-                    notice("没有其他同音候选")
+                if (editRevision != rev || editingSentence !== edit || !RimeEngine.ready ||
+                    PinyinKeys.generation() != edit.generation) return@post
+                if (code.isNotEmpty()) edit.offer(options)
+                else {
+                    val chars = if (edit.range.first == edit.range.last) syllableChars.of(spelling) else emptyList()
+                    edit.fill(menu, local + chars.filterNot { Muted.has(this, it) }, tones)
                 }
                 syncBar()
             }
         }
     }
 
+    private fun revision(word: String, range: IntRange): SentenceEdit? {
+        val d = draft
+        val gen = PinyinKeys.generation()
+        if (d != null) {
+            if (d.generation != gen || d.word != word) return null
+            return SentenceEdit.start(gen, d.sounds.joinToString(""), d.sounds.joinToString(" "), word, range, zh.tones)
+        }
+        if (word !in PinyinKeys.menu(CANDIDATES_ON_BAR).texts) return null
+        return SentenceEdit.start(gen, PinyinKeys.input(), PinyinKeys.preedit(), word, range, zh.tones)
+    }
+
+    override fun canRevise(word: String): Boolean {
+        if (panel != Panel.LETTERS || !composing || sink != null || pinyinEdit || toneFiltering ||
+            prefs.zhTraditional || prefs.pinyinMode || !wordsHere || privateInput || word.length !in 2..64) return false
+        return revision(word, 0..0) != null
+    }
+
+    override fun onRevise(word: String, from: Int, to: Int) {
+        if (!canRevise(word)) return
+        val edit = revision(word, from..to) ?: return
+        clearOnlineSuggestions()
+        editingSentence = edit
+        queryEdit(edit, "")
+    }
+
     private fun stopRevising(): Boolean {
-        if (editingSentence == null) return false
+        if (editingSentence == null && draft == null) return false
+        if (editingSentence == null) draft = null
         editingSentence = null
         syncBar()
         return true
@@ -2721,11 +2853,17 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     }
 
     override fun candidateOptions(index: Int): List<Output> =
-        if (selectedOffer != null || editingSentence != null) emptyList() else if (index < 0) predictionOptions(-1 - index) else barToRime(index)?.let { zhOptions(it) }.orEmpty()
+        if (selectedOffer != null || editingSentence != null || draft != null) emptyList() else if (index < 0) predictionOptions(-1 - index) else barToRime(index)?.let { zhOptions(it) }.orEmpty()
 
     override fun onCandidateOption(index: Int, option: Output) {
         if (selectedOffer != null) return
-        if (PinyinKeys.drainRelease()) return
+        if (PinyinKeys.releasing) {
+            val held = bar.target(index)
+            PinyinKeys.drainRelease()
+            val current = held?.let { bar.resolve(it) } ?: return
+            if (option in candidateOptions(current)) onCandidateOption(current, option)
+            return
+        }
         if (option.text.startsWith("§revise:")) {
             val at = option.text.substringAfter(':').substringBefore(':').toIntOrNull() ?: return
             onRevise(option.text.substringAfterLast(':'), at, at)
@@ -2968,13 +3106,14 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     private var barFor = ""
 
     override fun onMoreCandidates() {
-        if (editingSentence != null) return
+        if (editingSentence != null || draft != null) return
         if (!composing || barCands >= GRID_CANDIDATES) return
         barCands += CANDIDATES_MORE
         syncBar()
     }
 
     override fun onExpand() {
+        if (draft != null || editingSentence != null) return
         showPanel(if (panel == Panel.CANDIDATES) Panel.LETTERS else Panel.CANDIDATES)
     }
 
@@ -3000,8 +3139,10 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         }
         retry?.let { pending ->
             editingSentence = null
+            val active = currentInputConnection ?: return
             retry = null
-            if (pending.connection === currentInputConnection && pending.start == editor.selStart &&
+            if ((pending.connection == null || pending.connection === active) && pending.owner === currentInputEditorInfo &&
+                pending.start == editor.selStart &&
                 pending.end == editor.selEnd && learnHere && !privateInput && sink == null && !composing) {
                 editor.nextKey()
                 deliverCandidate(pending.action)

@@ -227,6 +227,8 @@ class TypingPathTest {
         assertEquals("", text)
         assertTrue(FakeRime.learned.isEmpty())
         field.reject = false
+        type("a")
+        assertEquals("", FakeRime.input)
         ime.onMessageTap()
         ime.onMessageTap()
         assertEquals("你好", text)
@@ -331,7 +333,15 @@ class TypingPathTest {
         ime.onRevise("今天田气不错", 2, 3)
         drainEngine()
         ime.onCandidate(-1)
-        assertEquals("今天天气不错", text)
+        assertEquals("", text)
+        assertTrue(ime.canRevise("今天天气不错"))
+        ime.onRevise("今天天气不错", 0, 1)
+        type("nihao")
+        drainEngine()
+        ime.onCandidate(-1)
+        assertEquals("", text)
+        type(" ")
+        assertEquals("你好天气不错", text)
     }
 
     @Test fun earlyLiftDoesNotQueueDuplicateKeysWhenAnotherKeyArrives() {
@@ -356,8 +366,53 @@ class TypingPathTest {
             ime.onPress(h); ime.onOutput(h, h.main!!); ime.onRelease()
             ime.onPress(key)
             ime.onRelease()
-            assertEquals("nih", FakeRime.input)
         } finally { again.countDown() }
+        drainEngine()
+        assertEquals("nih", FakeRime.input)
+        type("ao ")
+        assertEquals("你好", text)
+    }
+
+    @Test fun firstLetterIsSpeculativeAndRapidReleasesStayInOrder() {
+        drainData()
+        val n = Key(main = Output.of("n"))
+        ime.onPress(n)
+        drainEngine()
+        assertEquals("n", FakeRime.input)
+        assertEquals("", com.kk.shurufa.rime.PinyinKeys.input())
+        ime.onRelease()
+        assertEquals("", FakeRime.input)
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val running = java.util.concurrent.CountDownLatch(1)
+        com.kk.shurufa.rime.RimeEngine.whenReady { running.countDown(); gate.await(5, java.util.concurrent.TimeUnit.SECONDS) }
+        assertTrue(running.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        try {
+            for (letter in "nihao") {
+                val k = Key(main = Output.of(letter.toString()))
+                ime.onPress(k); ime.onOutput(k, k.main!!); ime.onRelease()
+            }
+            assertEquals("", FakeRime.input)
+        } finally { gate.countDown() }
+        drainEngine()
+        assertEquals("nihao", FakeRime.input)
+        type(" ")
+        assertEquals("你好", text)
+    }
+
+    @Test fun tapWhileReleaseIsPendingSelectsTheSameWordAndRetainsTail() {
+        drainData()
+        type("ni")
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val gate = java.util.concurrent.CountDownLatch(1)
+        com.kk.shurufa.rime.RimeEngine.whenReady { entered.countDown(); gate.await(5, java.util.concurrent.TimeUnit.SECONDS) }
+        assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        try {
+            val h = Key(main = Output.of("h"))
+            ime.onPress(h); ime.onOutput(h, h.main!!); ime.onRelease()
+            ime.onCandidate(0)
+            assertEquals("h", FakeRime.input)
+            assertEquals("你h", FakeRime.preedit())
+        } finally { gate.countDown() }
         drainEngine()
         type("ao ")
         assertEquals("你好", text)

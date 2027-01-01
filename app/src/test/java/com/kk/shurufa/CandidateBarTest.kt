@@ -17,6 +17,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.junit.Assert.assertNull
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
@@ -91,6 +92,20 @@ class CandidateBarTest {
         assertEquals(visible, label(1))
         assertTrue(bar.accessibilityNodeProvider!!.performAction(1, AccessibilityNodeInfo.ACTION_CLICK, null))
         assertEquals(listOf(many.indexOf(visible)), picked)
+    }
+
+    @Test fun typedAheadRetainsOnlyTheSameReading() {
+        bar.showCandidates("ni", listOf("你","泥"), comments = listOf("ni3", "ni2"))
+        draw()
+        touch(MotionEvent.ACTION_DOWN, 24f)
+        bar.showCandidates("ni h", listOf("你好","你"), comments = listOf("", "ni3"))
+        draw()
+        touch(MotionEvent.ACTION_UP, 24f)
+        assertEquals(listOf(1), picked)
+        val target = bar.target(1)!!
+        assertNull(target.locate("ni ha", listOf("你"), emptyList(), listOf("ni2")))
+        assertNull(target.locate("ni ha", listOf("你","你"), emptyList(), listOf("ni3","ni3")))
+        assertNull(target.locate("li", listOf("你"), emptyList(), listOf("ni3")))
     }
 
     @Test fun reorderKeepsOnlyAnUnambiguousWord() {

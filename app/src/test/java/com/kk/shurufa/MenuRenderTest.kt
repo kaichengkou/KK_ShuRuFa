@@ -119,8 +119,12 @@ class MenuRenderTest {
         save("sentence_drag", f)
         stroke(1, 86f, 8f)
         assertEquals("田气", selection)
-        bar.showPredictions(listOf("天气", "天启", "田七", "天齐"), "今天「田气」不错  ·  tian qi")
+        bar.showPredictions(listOf("天气", "天启", "田七", "天齐"), "今天「田气」不错  ·  tian qi · 可重拼")
         save("sentence_choices", f)
+        bar.showCandidates("上滑继续改 · 空格上屏", listOf("今天天气不错"), draft = true)
+        save("sentence_draft", f)
+        bar.showPredictions(listOf("明天","名田"), "「今天」 → mingtian")
+        save("sentence_retype", f)
         bar.showPredictions(listOf("试验", "测试", "验证"), "替换「实验」")
         save("field_replacement", f)
         bar.listener = null
