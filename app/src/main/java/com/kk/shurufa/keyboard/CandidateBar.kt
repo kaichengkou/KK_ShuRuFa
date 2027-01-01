@@ -29,6 +29,8 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     interface Listener {
         fun onTool(tool: Tool)
         fun onCandidate(index: Int)
+        fun canRevise(word: String): Boolean = false
+        fun onRevise(word: String, from: Int, to: Int) {}
         fun onExpand()
         /** The candidate row was scrolled near the end of what it has: fetch more if there are. */
         fun onMoreCandidates() {}
@@ -105,6 +107,8 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     // Retain only geometry between lists, never the text of the previous composition.
     private class Cell {
         val bounds = RectF()
+        var wordLeft = 0f
+        var wordWidth = 0f
         var noteWidth = 0f
         var badge = false
     }
@@ -128,7 +132,8 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         for (i in candCount until candidates.size) {
             if (cells.size == i) cells.add(Cell())
             val cell = cells[i]
-            var w = tp.measureText(candidates[i]) + dp(24f)
+            cell.wordWidth = tp.measureText(candidates[i])
+            var w = cell.wordWidth + dp(24f)
             val note = notes.getOrNull(i).orEmpty()
             cell.badge = note.isNotEmpty() && (sourceName(note) != null || isCorrection(note))
             if (note.isNotEmpty()) {
@@ -262,8 +267,14 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 val note = sourceName(mark) ?: mark.replace("→", "改为").replace("⇄", "调换为")
                 val detail = if (!next && i == markedCandidate && markedCharacter >= 0)
                     "，第" + (markedCharacter + 1) + "字为" + candidates[i][markedCharacter] else ""
-                val name = if (note.isEmpty()) candidates[i] else "${candidates[i]}，$note" + detail
-                out += Readable(name, r) { listener?.onCandidate(listenerIndex(i)) }
+                val name = if (next && predictionLabel.contains("「") && predictionLabel.contains("」")) "$predictionLabel，换成" + candidates[i]
+                else if (note.isEmpty()) candidates[i] else "${candidates[i]}，$note" + detail
+                val word = candidates[i]
+                val changes = if (!next && !expanded && i < 3 && listener?.canRevise(word) == true)
+                    word.indices.take(16).map { at ->
+                        ("改第" + (at + 1) + "字「" + word[at] + "」") to { listener?.onRevise(word, at, at); Unit }
+                    } else emptyList()
+                out += Readable(name, r, changes) { listener?.onCandidate(listenerIndex(i)) }
             }
         }
         for ((id, r) in hits.all()) said(id)?.let { out += Readable(it, r) { tap(id) } }
@@ -445,7 +456,14 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         val sameRow = !entering && pre == preedit && cands.size >= candidates.size &&
             candidates.indices.all { cands[it] == candidates[it] && annotations.getOrNull(it).orEmpty() == notes.getOrNull(it).orEmpty() }
         if (!sameRow) {
+            val held = if (movedTap >= 0) movedTap else pressedCand
+            val target = if (!entering && pre == preedit && caret == caretIndex && held in candidates.indices &&
+                !dragging && !revising && !menuOpen && notes.getOrNull(held).isNullOrEmpty() &&
+                candidates.indexOf(candidates[held]) == candidates.lastIndexOf(candidates[held])) {
+                cands.indices.singleOrNull { cands[it] == candidates[held] && annotations.getOrNull(it).isNullOrEmpty() }
+            } else null
             cancelCandidateTouch()
+            movedTap = target ?: -1
             resetRow()
             // The AI slot may sit between the two Mandarin readings. Only
             // underline a single proven difference, never a partial word.
@@ -799,7 +817,22 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
             tp.textSize = size
             tp.textAlign = if (note.isEmpty()) Paint.Align.CENTER else Paint.Align.LEFT
             tp.color = Colors.fade(if (pressed || first) theme.accent else theme.ink, a)
+            cell.wordLeft = if (note.isEmpty()) wordX - cell.wordWidth / 2 else wordX
+            if (pressed && revising) {
+                val unit = cell.wordWidth / candidates[i].length
+                val x = cell.wordLeft + minOf(reviseAt, reviseEnd) * unit
+                val end = cell.wordLeft + (maxOf(reviseAt, reviseEnd) + 1) * unit
+                bg.color = theme.accent
+                c.drawRoundRect(x, rect.top + dp(1f), end, rect.bottom - dp(1f), dp(4f), dp(4f), bg)
+            }
             drawText(c, candidates[i], wordX, lineCy, tp)
+            if (pressed && revising) {
+                val firstChar = minOf(reviseAt, reviseEnd)
+                val part = candidates[i].substring(firstChar, maxOf(reviseAt, reviseEnd) + 1)
+                tp.color = theme.background
+                tp.textAlign = Paint.Align.LEFT
+                drawText(c, part, cell.wordLeft + firstChar * cell.wordWidth / candidates[i].length, lineCy, tp)
+            }
             if (composing && i == markedCandidate && markedCharacter >= 0) {
                 val word = candidates[i]
                 val left = wordX + tp.measureText(word, 0, markedCharacter)
@@ -1152,12 +1185,31 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         postInvalidateOnAnimation()
     }
 
+    // A redraw can reorder the ordinary rows. While the finger is stationary, keep
+    // the unique word and its annotation, never the number of the slot it occupied.
+    private var movedTap = -1
+    private var revising = false
+    private var reviseAt = -1
+    private var reviseEnd = -1
+
+    private fun characterAt(x: Float): Int {
+        val word = candidates.getOrNull(pressedCand) ?: return -1
+        val cell = cells[pressedCand]
+        if (cell.wordWidth <= 0f || word.length !in 2..64 || !word.all { it in '一'..'鿿' }) return -1
+        return (((x + scrollX0 - cell.wordLeft) / cell.wordWidth) * word.length).toInt().coerceIn(word.indices)
+    }
+
     private val longRunnable = Runnable {
         val i = pressedCand
         if (i < 0 || dragging || i >= candCount) return@Runnable
         // the associations' index is told the way their taps are: -1 for the first
-        val opts = listener?.candidateOptions(listenerIndex(i)).orEmpty()
-        if (opts.isEmpty()) return@Runnable
+        val base = listener?.candidateOptions(listenerIndex(i)).orEmpty()
+        if (base.isEmpty()) return@Runnable
+        val at = characterAt(downX)
+        val word = candidates[i]
+        val opts = if (mode == Mode.CANDIDATES && !expanded && at >= 0 && listener?.canRevise(word) == true)
+            base.take(1) + Output("改「" + word[at] + "」", "§revise:$at:$word") + base.drop(1)
+        else base
         locateIn(overlay)
         val r = RectF(cells[i].bounds).apply {
             offset(-scrollX0, 0f)
@@ -1184,6 +1236,8 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private var pressedPreedit = false
 
     internal fun cancelCandidateTouch() {
+        movedTap = -1
+        revising = false
         pressedCand = -1
         pressedTarget = null
         pressedPreedit = false
@@ -1224,6 +1278,8 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 }
                 downX = e.x; lastX = e.x; dragging = false; menuOpen = false
                 rawScroll = scrollX0
+                revising = false
+                movedTap = -1
                 pressedCand = if (rowGesture && !braking) candidateAt(e.x, e.y) else -1
                 if (pressedCand >= 0) handler.postDelayed(longRunnable, LongPress.delay(450))
                 val hit = hits.at(e.x, e.y)
@@ -1240,11 +1296,25 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 invalidate()
             }
             MotionEvent.ACTION_MOVE -> {
+                if (abs(e.x - downX) > slop || abs(e.y - downY) > slop) movedTap = -1
                 if (abs(e.x - downX) > slop || abs(e.y - downY) > slop) handler.removeCallbacks(patRunnable)
                 if (mode == Mode.EDIT && editSelecting) {
                     val p = editCaretAt(e.x.coerceIn(0f, editLimit.coerceAtLeast(0f)))
                     if (p != editCaret) { editCaret = p; listener?.onEditCaret(p); invalidate() }
                     return true
+                }
+                // Lift vertically from a character, then slide across the part to replace.
+                if (mode == Mode.CANDIDATES && !expanded && rowGesture && pressedCand >= 0 && !menuOpen && !dragging &&
+                    (revising || (downY - e.y > slop && downY - e.y > abs(e.x - downX)))) {
+                    reviseAt = characterAt(downX)
+                    if (reviseAt >= 0 && (revising || listener?.canRevise(candidates[pressedCand]) == true)) {
+                        handler.removeCallbacks(longRunnable)
+                        if (!revising) listener?.onFeedback(Feel.POPUP)
+                        revising = true
+                        reviseEnd = characterAt(e.x).coerceIn(reviseAt - 5, reviseAt + 5)
+                        invalidate()
+                        return true
+                    }
                 }
                 // the toolbar, or the candidates over the opened grid, drag a resizable panel taller
                 val grabs = mode == Mode.TOOLBAR || (mode == Mode.CANDIDATES && expanded && !dragging && !menuOpen)
@@ -1283,6 +1353,22 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 handler.removeCallbacks(patRunnable)
                 pressedGreet = null
                 // held 小K: the pat was the whole gesture
+                if (movedTap >= 0) {
+                    val i = movedTap
+                    movedTap = -1
+                    if (mode == Mode.CANDIDATES && abs(e.x - downX) <= slop && abs(e.y - downY) <= slop)
+                        listener?.onCandidate(listenerIndex(i))
+                    vt?.recycle(); vt = null; invalidate()
+                    return true
+                }
+                if (revising && pressedCand in candidates.indices) {
+                    val word = candidates[pressedCand]
+                    val use = downY - e.y >= max(slop.toFloat(), dp(16f))
+                    cancelCandidateTouch()
+                    vt?.recycle(); vt = null; invalidate()
+                    if (use) listener?.onRevise(word, minOf(reviseAt, reviseEnd), maxOf(reviseAt, reviseEnd))
+                    return true
+                }
                 if (patted) { patted = false; pressedTool = null; invalidate(); vt?.recycle(); vt = null; return true }
                 if (editSelecting) { editSelecting = false; vt?.recycle(); vt = null; return true }
                 if (vDrag) {
@@ -1328,6 +1414,7 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 invalidate()
             }
             MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+                revising = false
                 editSelecting = false
                 if (vDrag) { onVerticalDrag?.invoke(2, e.rawY, 0f); vDrag = false }
                 handler.removeCallbacks(longRunnable)

@@ -116,6 +116,36 @@ class SentenceReplayTest {
         }
     }
 
+    /** Count a detour only if the existing recorded menu cannot supply the target.
+     * Same phonetics and a single contiguous replacement. No hypothetical Rime results. */
+    @Test fun replayLocalRevisionOnCapturedMenus() {
+        var n = 0; var direct = 0; var missing = 0; var saved = 0
+        val chars = com.kk.shurufa.ime.SyllableChars(context)
+        chars.load()
+        val ready = java.util.concurrent.CountDownLatch(1)
+        com.kk.shurufa.ime.Background.run { ready.countDown() }
+        assertTrue(ready.await(20, java.util.concurrent.TimeUnit.SECONDS))
+        for (name in listOf("sentence", "sentence_blind", "sentence_fresh")) for (r in rows(name)) {
+            n++
+            if (r.words.first() == r.target) direct++
+            if (r.target in r.words) continue
+            missing++
+            val first = r.words.first()
+            if (r.target.length != first.length) continue
+            val i = first.indices.singleOrNull { r.target[it] != first[it] } ?: continue
+            val edit = com.kk.shurufa.ime.SentenceEdit.start(1, r.raw, r.preedit, first, i..i, tones) ?: continue
+            edit.fill(r.words, chars.of(edit.sounds.single()), tones)
+            val index = edit.choices.indexOf(r.target[i].toString())
+            if (index >= 0) {
+                assertEquals(r.target, edit.replace(index, 1))
+                assertEquals(null, edit.replace(index, 2))
+                saved++
+            }
+        }
+        println("Local edits replay n=$n first=$direct absent=$missing reachable=$saved")
+        assertTrue(n > 0 && missing > 0)
+    }
+
     @Test fun reportWarmMenuLatency() {
         val ranker = SentenceRanker(tones)
         val samples = rows("sentence") + rows("sentence_blind") + rows("sentence_fresh")

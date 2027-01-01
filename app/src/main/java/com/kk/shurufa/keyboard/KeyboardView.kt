@@ -41,6 +41,7 @@ interface KeyboardListener {
     /** Backspace swiped up (clear) or down (undo), and let go. */
     fun onBackspaceGesture(action: BackspaceSwipe)
     fun onPress(key: Key)
+    fun onRelease() {}
     /** A long-press popup opened or a gesture was armed; used for haptics. */
     fun onFeedback(kind: Feel) {}
     fun shiftState(): Shift
@@ -1060,7 +1061,14 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
     internal var edgeAlternative: Char? = null
         private set
 
+    internal var otherEdge: Char? = null
+        private set
+    internal var edgeWeight = 0
+        private set
+
     private fun edgeKey(active: Key): Char? {
+        otherEdge = null
+        edgeWeight = 0
         val model = touch ?: return null
         val hit = activeRect ?: return null
         if (!learnTaps || !learnable(active) || hit.width() <= 0 || hit.height() <= 0) return null
@@ -1070,6 +1078,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         if (maxOf(abs(dx), abs(dy)) < 0.30f) return null
         var distance = (dx * dx + dy * dy + 0.65f).coerceAtMost(0.95f)
         var alternative: Char? = null
+        var secondDistance = distance
         for (i in keys.indices) {
             val k = keys[i]
             if (k === active || !learnable(k)) continue
@@ -1079,7 +1088,25 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
             val x = (downX - center[0]) / hit.width()
             val y = (downY - center[1]) / hit.height()
             val d = x * x + y * y
-            if (d < distance) { distance = d; alternative = k.main.text.single() }
+            if (d < distance) {
+                secondDistance = distance
+                otherEdge = alternative
+                distance = d
+                alternative = k.main.text.single()
+            } else if (d < secondDistance) {
+                secondDistance = d
+                otherEdge = k.main.text.single()
+            }
+        }
+        if (alternative != null) {
+            val delta = distance - dx * dx - dy * dy
+            edgeWeight = when {
+                delta < .09f -> 6
+                delta < .26f -> 4
+                delta < .44f -> 3
+                else -> 2
+            }
+            if (secondDistance > distance + .35f) otherEdge = null
         }
         return alternative
     }
@@ -1178,6 +1205,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         spaceSwap.set(1f)
         val x = e.getX(index)
         val y = e.getY(index)
+        if (learnTaps) touch?.board(width, resources.displayMetrics.density)
         val hit = keyAt(x, y)
         if (hit < 0) return
         val k = keys[hit]
@@ -1352,7 +1380,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 if (main != null) {
                     if (fl == null) edgeAlternative = edgeKey(k)
                     try { listener?.onOutput(k, if (fl != null) k.flicks[fl] ?: main else main) }
-                    finally { edgeAlternative = null }
+                    finally { edgeAlternative = null; otherEdge = null; edgeWeight = 0 }
                 } else { tapped(k); listener?.onFunction(k) }
             }
             Mode.POPUP -> {
@@ -1382,6 +1410,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
             Mode.BS_GESTURE -> bsArmed?.let { listener?.onBackspaceGesture(it) }
             else -> {}
         }
+        listener?.onRelease()
         bsArmed = null
         if (mode == Mode.POPUP && !commit) overlay?.dismissMenu(this)
         if (mode == Mode.POPUP && (!commit || k?.fn == null)) overlay?.hideOptions()
@@ -1404,6 +1433,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
+        listener?.onRelease()
         // gone with the keyboard (removed from the parent along with it, or hidden till it is back)
         layer?.visibility = GONE
         touch?.save()

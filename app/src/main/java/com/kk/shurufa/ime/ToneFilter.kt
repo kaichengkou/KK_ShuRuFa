@@ -1,6 +1,6 @@
 package com.kk.shurufa.ime
 
-import com.kk.shurufa.rime.RimeBridge
+import com.kk.shurufa.rime.PinyinKeys
 
 /**
  * 声调筛选 in the opened candidates, syllable by syllable: the tone kept for each syllable typed
@@ -26,7 +26,7 @@ class ToneFilter(private val tones: PinyinTones) {
     fun reset() { picked = IntArray(0) }
 
     /** The syllables still to be chosen for (what Rime shows after any part already picked). */
-    fun syllables(preedit: String = RimeBridge.preedit()): List<String> =
+    fun syllables(preedit: String = PinyinKeys.preedit()): List<String> =
         Preedit.syllables(preedit).filter { s -> s.all { it in 'a'..'z' } }
 
     /** Starts over when the pinyin is another one (or has another number of syllables). */
@@ -41,7 +41,7 @@ class ToneFilter(private val tones: PinyinTones) {
     fun pick(tone: Int): Boolean {
         val syl = syllables()
         if (syl.isEmpty()) return false
-        follow(RimeBridge.input(), syl.size, resetSyllable = false)
+        follow(PinyinKeys.input(), syl.size, resetSyllable = false)
         val at = syllable.coerceIn(0, syl.size - 1)
         picked[at] = tone
         if (tone != 0) (1 until syl.size).map { (at + it) % syl.size }.firstOrNull { picked[it] == 0 }?.let { syllable = it }
@@ -53,7 +53,7 @@ class ToneFilter(private val tones: PinyinTones) {
 
     /** The tone kept for each syllable typed (0 for any), for the pinyin as it is now. */
     fun picked(syl: List<String> = syllables()): IntArray {
-        follow(RimeBridge.input(), syl.size, resetSyllable = true)
+        follow(PinyinKeys.input(), syl.size, resetSyllable = true)
         syllable = syllable.coerceIn(0, (syl.size - 1).coerceAtLeast(0))
         return picked
     }
@@ -68,12 +68,12 @@ class ToneFilter(private val tones: PinyinTones) {
 
     /** Up to [n] candidates with their comments; with tones picked, read from the first [pool]. */
     fun candidates(n: Int, pool: Int): Pair<List<String>, List<String>> {
-        if (filtering && RimeBridge.input() != forInput) picked = IntArray(0)
+        if (filtering && PinyinKeys.input() != forInput) picked = IntArray(0)
         if (!filtering) {
             shownToRime = null
-            return RimeBridge.menu(n).take(n)
+            return PinyinKeys.menu(n).take(n)
         }
-        val menu = RimeBridge.menu(pool)
+        val menu = PinyinKeys.menu(pool)
         val all = menu.texts
         val syl = syllables()
         val keep = all.indices.filter { i ->

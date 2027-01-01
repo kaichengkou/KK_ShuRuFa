@@ -53,7 +53,9 @@ object FakeRime {
     /** What the keyboard last gave as the text before the caret (上文感知). */
     var context: String? = null
 
+    var forgets = 0
     fun reset() {
+        forgets = 0
         input = ""; chosen = ""; committed = ""; gen++
         options.clear(); learned.clear(); context = null
     }
@@ -153,7 +155,7 @@ class ShadowRimeBridge {
         return (m.map { it.text } + m.map { it.comment }).toTypedArray()
     }
     @Implementation fun generation(): Int = FakeRime.generation
-    @Implementation fun deleteCandidate(index: Int): Boolean = false
+    @Implementation fun deleteCandidate(index: Int): Boolean { FakeRime.forgets++; return false }
     @Implementation fun highlightCandidate(index: Int): Boolean = false
     @Implementation fun syncUserData(): Boolean = true
     @Implementation fun learn(input: String, text: String): Boolean { FakeRime.learned += input to text; return true }

@@ -335,8 +335,15 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
             }
         }
         // (what was read of the field is let go in commit, which knows what it becomes)
-        val tail = commit(text, pairable, syllables, source) ?: return
+        tryType(text, pairable, syllables, source)
+    }
+
+    /** A candidate has no editor-side effects until the field accepts it. */
+    fun tryType(text: String, pairable: Boolean = false, syllables: List<String>? = null,
+                source: TypingStats.Source = TypingStats.Source.TYPED): Boolean {
+        val tail = commit(text, pairable, syllables, source) ?: return false
         history.push(EditHistory.Op.Insert(tail.first, tail.second))
+        return true
     }
 
     /**
@@ -351,7 +358,6 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
         val at = if (composingShown) -1 else caretNow()
         dirty()
         val ic = ic ?: return null
-        logChars(text.replace("‸", ""), syllables)
         var t = text
         var paired = false
         if (pairable && !hasSelection && mayPair(text)) {
@@ -366,9 +372,13 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
         }
         val idx = t.indexOf('‸')
         val clean = t.replace("‸", "")
-        record(clean, source)
+        fun accepted() {
+            logChars(text.replace("‸", ""), syllables)
+            record(clean, source)
+        }
         if (idx < 0 || idx >= clean.length) {
-            ic.commitText(clean, 1)
+            if (!ic.commitText(clean, 1)) return null
+            accepted()
             composingShown = false
             learned(had?.let { (it + clean).takeLast(hadAsked) }, hadAsked, at, at + clean.length)
             return clean to ""
@@ -378,6 +388,7 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
         ic.beginBatchEdit()
         try {
             if (!ic.commitText(clean, 1)) return null
+            accepted()
             composingShown = false
             if (start != null && ic.setSelection(start + idx, start + idx)) {
                 expect(start, start + idx)

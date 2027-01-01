@@ -54,6 +54,7 @@ object RimeBridge {
         return Menu(gen, all.copyOfRange(0, k).asList(), all.copyOfRange(k, 2 * k).asList(), complete = k < n).also { cached = it }
     }
     @Volatile private var cached: Menu? = null
+    internal fun visibleMenu() = cached?.takeIf { it.generation == generation() }
 
     /** Candidates fetched at [generation]; [complete] when the menu has no more than these. */
     class Menu(val generation: Int, val texts: List<String>, val comments: List<String>, val complete: Boolean) {

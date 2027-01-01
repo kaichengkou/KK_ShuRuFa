@@ -311,6 +311,27 @@ class KeyboardRenderTest {
      * person's taps on w land on its left side; then the edge between them follows those taps.
      * A tap undone by backspace teaches nothing.
      */
+    @Test fun widthAndHandKeepDifferentOffsets() {
+        val store = prefs.state
+        store.edit().remove(com.kk.shurufa.keyboard.TouchModel.KEY).commit()
+        val model = com.kk.shurufa.keyboard.TouchModel(store)
+        val r = android.graphics.RectF(0f, 0f, 40f, 50f)
+        val out = FloatArray(2)
+        model.board(400, 1f)
+        repeat(90) { model.tapped("w", r, 12f, 25f, it.toLong()) }
+        model.center("w", r, out)
+        assertTrue(out[0] < r.centerX())
+        model.center("q", r, out)
+        assertTrue(out[0] < r.centerX())
+        model.board(800, 1f)
+        model.center("w", r, out)
+        assertEquals(r.centerX(), out[0], .01f)
+        model.board(400, 1f)
+        r.offset(320f, 0f)
+        model.center("w", r, out)
+        assertEquals(r.centerX(), out[0], .01f)
+    }
+
     @Test fun learnsWhereTapsLand() {
         kb.setRows(LayoutRepo(ctx).keyboard("zh").rows)
         layoutRoot()

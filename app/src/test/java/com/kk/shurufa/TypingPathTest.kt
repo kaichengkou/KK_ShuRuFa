@@ -57,6 +57,9 @@ class TypingPathTest {
     private class Field(view: View) : BaseInputConnection(view, true) {
         val text: Editable = SpannableStringBuilder().also { Selection.setSelection(it, 0) }
         override fun getEditable(): Editable = text
+        var reject = false
+        override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean =
+            !reject && super.commitText(text, newCursorPosition)
         var exposeSelection = false
         var windowStart = 0
         override fun getExtractedText(request: ExtractedTextRequest?, flags: Int): ExtractedText? {
@@ -202,6 +205,77 @@ class TypingPathTest {
         com.kk.shurufa.ime.Background.run { done.countDown() }
         assertTrue(done.await(15, java.util.concurrent.TimeUnit.SECONDS))
         idle()
+    }
+
+    @Test fun forgetUndoNeverTouchesDictionary() {
+        type("nihao")
+        val option = ime.candidateOptions(0).single { it.text == "§forget" }
+        ime.onCandidateOption(0, option)
+        ime.onMessageTap()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(4))
+        assertEquals(0, FakeRime.forgets)
+        ime.onCandidateOption(0, option)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(4))
+        assertEquals(1, FakeRime.forgets)
+        assertEquals("nihao", FakeRime.input)
+    }
+
+    @Test fun rejectThenRetryOnceAndNeverAcrossFields() {
+        field.reject = true
+        type("nihao ")
+        assertEquals("", text)
+        assertTrue(FakeRime.learned.isEmpty())
+        field.reject = false
+        ime.onMessageTap()
+        ime.onMessageTap()
+        assertEquals("你好", text)
+        field.reject = true
+        type("shijie ")
+        field.reject = false
+        ime.onStartInputView(EditorInfo().apply { inputType = android.text.InputType.TYPE_CLASS_TEXT }, false)
+        ime.onMessageTap()
+        assertEquals("你好", text)
+    }
+
+    private fun drainEngine() {
+        val done = java.util.concurrent.CountDownLatch(1)
+        com.kk.shurufa.rime.RimeEngine.whenReady { done.countDown() }
+        assertTrue(done.await(10, java.util.concurrent.TimeUnit.SECONDS))
+        idle()
+    }
+
+    @Test fun reviseOneCharacterOrRangeWithoutRetyping() {
+        drainData()
+        type("jintiantianqibucuo")
+        ime.onRevise("今天田气不错", 2, 2)
+        drainEngine()
+        ime.onDismissSuggestions()
+        assertEquals("jintiantianqibucuo", FakeRime.input)
+        ime.onRevise("今天田气不错", 2, 3)
+        drainEngine()
+        ime.onCandidate(-1)
+        assertEquals("今天天气不错", text)
+    }
+
+    @Test fun preparedStrokeIsInvisibleUntilReleaseAndReversible() {
+        drainData()
+        type("ni")
+        val key = Key(main = Output.of("h"))
+        ime.onPress(key)
+        drainEngine()
+        assertEquals("nih", FakeRime.input)
+        assertEquals("ni", com.kk.shurufa.rime.PinyinKeys.input())
+        ime.onRelease()
+        assertEquals("ni", FakeRime.input)
+        ime.onPress(key)
+        drainEngine()
+        val gen = FakeRime.generation
+        ime.onOutput(key, key.main!!)
+        ime.onRelease()
+        assertEquals(gen, FakeRime.generation)
+        assertEquals("nih", FakeRime.input)
+        type("ao ")
+        assertEquals("你好", text)
     }
 
     @Test fun repairOnlyLeavesTheWholeCompositionOpen() {
@@ -394,6 +468,7 @@ class TypingPathTest {
         compose()
         assertEquals(0, position())
         ime.onCandidateOption(0, ime.candidateOptions(0).single { it.text == "§forget" })
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(4))
         assertEquals(2, position())
         type(" ")
         assertEquals("名字叫理想", text)

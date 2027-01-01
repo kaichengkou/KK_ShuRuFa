@@ -22,6 +22,31 @@ class TouchModel(private val store: SharedPreferences) {
     private var pending: Triple<String, Float, Float>? = null
     private var pendingAt = 0L
     private var unsaved = 0
+    private var widthGroup = 0
+    private var middle = 0f
+    private val leftKeys = HashMap<String, String>()
+    private val rightKeys = HashMap<String, String>()
+    private var leftGroup = ""
+    private var rightGroup = ""
+
+    /** An offset on a narrow portrait keyboard need not fit a wide landscape one.
+     * Coarse width classes prevent resize gestures from creating unbounded history. */
+    internal fun board(width: Int, density: Float) {
+        val group = (width / density.coerceAtLeast(.5f) / 80f).toInt().coerceIn(1, 12)
+        if (group != widthGroup) {
+            leftKeys.clear(); rightKeys.clear()
+            leftGroup = "$group:L"; rightGroup = "$group:R"
+        }
+        widthGroup = group
+        middle = width / 2f
+    }
+
+    private fun bucket(label: String, r: RectF): String {
+        if (widthGroup == 0) return label
+        return if (r.centerX() < middle) leftKeys.getOrPut(label) { "${widthGroup}L:$label" }
+        else rightKeys.getOrPut(label) { "${widthGroup}R:$label" }
+    }
+    private fun group(r: RectF) = if (r.centerX() < middle) leftGroup else rightGroup
 
     /** 清除 in the settings removes the stored model; forget it here too. */
     private val cleared = SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
@@ -40,10 +65,12 @@ class TouchModel(private val store: SharedPreferences) {
 
     /** The center taps on [label] land on, in [r]'s own size: its center moved by what was learned. */
     fun center(label: String, r: RectF, out: FloatArray) {
-        val s = stats[label]
+        val s = stats[bucket(label, r)] ?: stats[label]
+        val common = if (widthGroup > 0 && (s?.n ?: 0) < FULL_TRUST) stats[group(r)] else null
         val trust = if (s == null) 0f else (s.n / FULL_TRUST.toFloat()).coerceAtMost(1f)
-        out[0] = r.centerX() + (s?.dx ?: 0f) * trust * r.width()
-        out[1] = r.centerY() + (s?.dy ?: 0f) * trust * r.height()
+        val share = if (common == null) 0f else (1f - trust) * (common.n / 160f).coerceAtMost(.45f)
+        out[0] = r.centerX() + ((s?.dx ?: 0f) * trust + (common?.dx ?: 0f) * share) * r.width()
+        out[1] = r.centerY() + ((s?.dy ?: 0f) * trust + (common?.dy ?: 0f) * share) * r.height()
     }
 
     /** A tap on [label] at ([x], [y]) in [r]; learned once the next key shows it was meant. */
@@ -51,7 +78,7 @@ class TouchModel(private val store: SharedPreferences) {
         commitPending()
         val dx = ((x - r.centerX()) / r.width()).coerceIn(-MAX_SHIFT, MAX_SHIFT)
         val dy = ((y - r.centerY()) / r.height()).coerceIn(-MAX_SHIFT, MAX_SHIFT)
-        pending = Triple(label, dx, dy); pendingAt = now
+        pending = Triple(bucket(label, r), dx, dy); pendingAt = now
     }
 
     /** Backspace right after a tap: that tap was a mistake, not a sample. */
@@ -60,11 +87,15 @@ class TouchModel(private val store: SharedPreferences) {
     private fun commitPending() {
         val (label, dx, dy) = pending ?: return
         pending = null
-        val s = stats.getOrPut(label) { Stat() }
-        s.n = (s.n + 1).coerceAtMost(1_000_000)
-        // a plain mean for the first taps, then a slow running mean that follows a change of grip
-        val a = maxOf(1f / s.n, 0.03f)
-        s.dx += (dx - s.dx) * a; s.dy += (dy - s.dy) * a
+        fun sample(id: String, floor: Float) {
+            val s = stats.getOrPut(id) { Stat() }
+            s.n = (s.n + 1).coerceAtMost(1_000_000)
+            val a = maxOf(1f / s.n, floor)
+            s.dx += (dx - s.dx) * a; s.dy += (dy - s.dy) * a
+        }
+        sample(label, .03f)
+        val split = label.indexOf(':')
+        if (split > 1) sample(label.take(split - 1) + ":" + label[split - 1], .005f)
         if (++unsaved >= 40) save()
     }
 

@@ -40,7 +40,7 @@ internal class PersonalLanguageModel(context: Context, private val today: () -> 
         val now = today()
         val weight = if (selected) 1f else 0.6f
         transitions(before, text) { key, c, _ ->
-            rows.add(key, c, weight, now)
+            rows.add(key, c, weight, now, confirmed = selected)
             dirty = true
         }
     }
@@ -142,10 +142,19 @@ internal class PersonalLanguageModel(context: Context, private val today: () -> 
             return true
         }
 
-        fun add(key: Long, c: Char, weight: Float, now: Int) {
+        fun add(key: Long, c: Char, weight: Float, now: Int, confirmed: Boolean = false) {
             val row = remove(key).orEmpty().toMutableList()
             val old = row.indexOfFirst { it.char == c }
             val prior = if (old < 0) 0f else row.removeAt(old).mass(now)
+            // A repeated explicit correction should eventually beat even a saturated habit.
+            // Keep the first slip harmless. Never erode a rival on space, load or merge.
+            if (confirmed && prior >= 0.9f && key >= FIRST[2]) {
+                for (i in row.indices) {
+                    val rival = row[i]
+                    val mass = rival.mass(now)
+                    if (mass > 5f) row[i] = Count(rival.char, maxOf(5f, mass * 0.86f), now)
+                }
+            }
             row.add(Count(c, (prior + weight).coerceAtMost(MAX_WEIGHT), now))
             if (row.size > WIDTH) row.removeAt(row.indices.minBy { row[it].mass(now) })
             if (size >= MAX_ROWS) {

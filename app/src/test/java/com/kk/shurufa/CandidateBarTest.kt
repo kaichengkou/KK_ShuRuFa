@@ -33,6 +33,7 @@ class CandidateBarTest {
     private lateinit var bar: CandidateBar
     private val picked = mutableListOf<Int>()
     private var expanded = 0
+    private var revised = ""
     private var pageRequests = 0
     private val many = List(40) { "第${it}词" }
 
@@ -42,6 +43,8 @@ class CandidateBarTest {
         bar.listener = object : CandidateBar.Listener {
             override fun onCandidate(index: Int) { picked += index }
             override fun onExpand() { expanded++ }
+            override fun canRevise(word: String) = word == "今天田气不错"
+            override fun onRevise(word: String, from: Int, to: Int) { revised = word.substring(from, to + 1) }
             override fun onMoreCandidates() { pageRequests++ }
             override fun onTool(tool: Tool) = Unit
             override fun onMathFormat(format: String) = Unit
@@ -88,6 +91,34 @@ class CandidateBarTest {
         assertEquals(visible, label(1))
         assertTrue(bar.accessibilityNodeProvider!!.performAction(1, AccessibilityNodeInfo.ACTION_CLICK, null))
         assertEquals(listOf(many.indexOf(visible)), picked)
+    }
+
+    @Test fun reorderKeepsOnlyAnUnambiguousWord() {
+        bar.showCandidates("ni", listOf("你", "泥"))
+        draw()
+        touch(MotionEvent.ACTION_DOWN, 24f)
+        bar.showCandidates("ni", listOf("泥", "你"))
+        draw()
+        touch(MotionEvent.ACTION_UP, 24f)
+        assertEquals(listOf(1), picked)
+        touch(MotionEvent.ACTION_DOWN, 24f)
+        bar.showCandidates("ni", listOf("你", "泥", "泥"))
+        draw()
+        touch(MotionEvent.ACTION_UP, 24f)
+        assertEquals(listOf(1), picked)
+    }
+
+    @Test fun liftAcrossPartOfASentenceKeepsTheRest() {
+        bar.showCandidates("jin tian tian qi bu cuo", listOf("今天田气不错"))
+        draw()
+        val x = center(1)
+        touch(MotionEvent.ACTION_DOWN, x - 9f, 42f)
+        touch(MotionEvent.ACTION_MOVE, x - 9f, 13f)
+        touch(MotionEvent.ACTION_MOVE, x + 9f, 12f)
+        draw()
+        touch(MotionEvent.ACTION_UP, x + 9f, 12f)
+        assertEquals("田气", revised)
+        assertTrue(picked.isEmpty())
     }
 
     @Test fun asynchronousUpdatesInvalidatePressedAndUndrawnTargets() {

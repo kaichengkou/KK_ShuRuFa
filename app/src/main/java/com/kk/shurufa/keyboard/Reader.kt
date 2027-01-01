@@ -11,7 +11,9 @@ import androidx.customview.widget.ExploreByTouchHelper
 import kotlin.math.roundToInt
 
 /** One thing on a drawn view as a screen reader finds it: its name, where it is, what a double tap does. */
-internal class Readable(val name: String, val rect: RectF, val act: () -> Unit)
+internal class Readable(val name: String, val rect: RectF,
+                        val alternatives: List<Pair<String, () -> Unit>> = emptyList(),
+                        val act: () -> Unit)
 
 /**
  * 读屏: a view that draws its own buttons (the keys, the candidates) is one blank view to TalkBack.
@@ -41,12 +43,17 @@ internal class Reader(host: View, private val items: () -> List<Readable>) : Exp
         node.className = "android.widget.Button"
         node.setBoundsInParent(Rect(r.left.roundToInt(), r.top.roundToInt(), r.right.roundToInt(), r.bottom.roundToInt()))
         node.addAction(AccessibilityActionCompat.ACTION_CLICK)
+        item.alternatives.forEachIndexed { index, choice ->
+            node.addAction(AccessibilityActionCompat(firstAction + index, choice.first))
+        }
     }
 
+    private val firstAction = 0x7f0f1000
+
     override fun onPerformActionForVirtualView(id: Int, action: Int, arguments: Bundle?): Boolean {
-        if (action != AccessibilityNodeInfoCompat.ACTION_CLICK) return false
         val item = items().getOrNull(id) ?: return false
-        item.act()
+        if (action == AccessibilityNodeInfoCompat.ACTION_CLICK) item.act()
+        else (item.alternatives.getOrNull(action - firstAction)?.second ?: return false).invoke()
         // what was done often renames things (shift, the space's language) or replaces them (candidates)
         invalidateRoot()
         sendEventForVirtualView(id, AccessibilityEvent.TYPE_VIEW_CLICKED)

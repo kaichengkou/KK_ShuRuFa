@@ -84,7 +84,7 @@ internal class RescueIndex(bytes: ByteBuffer) {
 
     /** [edges] contains the plausible second key of an edge tap, or zero. It never rewrites
      * the raw input or the first candidates. Searches longer than eleven letters stay in Rime. */
-    fun recover(input: String, edges: CharArray? = null): Match? {
+    fun recover(input: String, edges: CharArray? = null, nearby: CharArray? = null, strength: IntArray? = null): Match? {
         if (input.length !in 4..11 || input.none { it in "aoeiuv" }) return null
         var key = 0L
         for (c in input) {
@@ -94,10 +94,10 @@ internal class RescueIndex(bytes: ByteBuffer) {
         if (find(key) >= 0) return null
         var best = -1
         var weight = 0L
-        fun consider(variant: Long, edge: Boolean = false) {
+        fun consider(variant: Long, gain: Int = 1) {
             val at = find(variant)
             if (at < 0) return
-            val score = data.getInt(pool + data.getInt(at + 8)).toLong() * (if (edge) 3 else 1)
+            val score = data.getInt(pool + data.getInt(at + 8)).toLong() * gain
             if (score > weight) { best = at; weight = score }
         }
         for (i in input.indices) {
@@ -111,7 +111,12 @@ internal class RescueIndex(bytes: ByteBuffer) {
             for (c in NEXT[input[i] - 'a']) {
                 val letter = c - 'a' + 1
                 if (allowed and (1 shl letter) != 0) {
-                    consider(base or (letter.toLong() shl shift), c == alternate)
+                    val gain = when (c) {
+                        alternate -> strength?.getOrNull(i)?.coerceIn(2, 6) ?: 3
+                        nearby?.getOrNull(i) -> 2
+                        else -> 1
+                    }
+                    consider(base or (letter.toLong() shl shift), gain)
                 }
             }
             if (i > 0) {
@@ -150,7 +155,48 @@ internal class RescueIndex(bytes: ByteBuffer) {
                 consider(((key ushr (shift + 5)) shl shift) or lo)
             }
         }
-        if (best < 0) return null
+        // Two independent slips: only look at the keys actually bordering both taps.
+        if (best < 0 && edges != null && strength != null && input.length >= 6) {
+            val positions = input.indices.filter { (strength.getOrNull(it) ?: 0) >= 4 &&
+                neighbours(input[it], edges[it]) }
+            if (positions.size in 2..4) for (a in positions) for (b in positions) if (b > a) {
+                fun change(i: Int) = ((input[i] - 'a' + 1) xor (edges[i] - 'a' + 1)).toLong() shl (5 * (input.lastIndex - i))
+                consider(key xor change(a) xor change(b))
+            }
+        }
+        return if (best < 0) null else decode(best)
+    }
+
+    /** At most one strongly supported substitution and one unambiguous two-word reading.
+     * Each half must exist exactly. Never displace a valid two-word spelling. */
+    fun pair(raw: String, edges: CharArray, strength: IntArray): Match? {
+        if (raw.length !in 12..22 || raw.any { it !in 'a'..'z' }) return null
+        val taps = raw.indices.filter { (strength.getOrNull(it) ?: 0) >= 4 && neighbours(raw[it], edges[it]) }
+        if (taps.size !in 1..3) return null
+        fun lookup(text: String, from: Int, end: Int): Int {
+            var code = 0L
+            for (i in from until end) code = (code shl 5) or (text[i] - 'a' + 1).toLong()
+            return find(code)
+        }
+        var result: Match? = null
+        for (i in listOf(-1) + taps) {
+            val s = if (i < 0) raw else raw.replaceRange(i, i + 1, edges[i].toString())
+            for (cut in maxOf(4, s.length - 11)..minOf(11, s.length - 4)) {
+                val a = lookup(s, 0, cut)
+                if (a < 0) continue
+                val b = lookup(s, cut, s.length)
+                if (b < 0) continue
+                if (i < 0) return null
+                val left = decode(a); val right = decode(b)
+                val match = Match(left.word + right.word, left.syllables + right.syllables)
+                if (result != null && result != match) return null
+                result = match
+            }
+        }
+        return result
+    }
+
+    private fun decode(best: Int): Match {
         val offset = pool + data.getInt(best + 8)
         val breaks = data.getShort(offset + 4).toInt()
         val size = breaks ushr 12

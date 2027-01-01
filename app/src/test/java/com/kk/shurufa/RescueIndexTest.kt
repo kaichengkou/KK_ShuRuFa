@@ -75,6 +75,48 @@ class RescueIndexTest {
         assertTrue(offered - spellings < 150)
     }
 
+    @Test fun twoEdgeSlipsAndLongPairNeedEvidence() {
+        fun recover(raw: String, spelled: String): String? {
+            val edges = spelled.toCharArray()
+            val strength = IntArray(raw.length) { if (raw[it] == spelled[it]) 0 else 6 }
+            return if (raw.length <= 11) index.recover(raw, edges, null, strength)?.word
+            else index.pair(raw, edges, strength)?.word
+        }
+        assertEquals("文件", recover("qenjiam", "wenjian"))
+        assertEquals("文件输入", recover("qenjianshuru", "wenjianshuru"))
+        // wen ji / an wen jian and wen jian / wen jian are both valid pairs.
+        assertNull(recover("qenjianwenjian", "wenjianwenjian"))
+        assertNull(index.pair("qenjianwenjian", "wenjianwenjian".toCharArray(), IntArray(14)))
+        assertNull(recover("wenjianwenjian", "qenjianwenjian"))
+    }
+
+    @Test fun compareTwoBorderErrorsWithTheOriginalSingleEditSearch() {
+        var attempts = 0; var oldHits = 0; var hits = 0; var falseOffers = 0
+        val rows = javaClass.getResourceAsStream("/typing/pinyin.tsv")!!.bufferedReader().readLines()
+        for (row in rows) {
+            val p = row.split('\t')
+            if (p[0] != "原拼" || p[1].length !in 6..11) continue
+            val wanted = p[1]
+            val raw = wanted.toCharArray()
+            val weights = IntArray(raw.size)
+            for (i in listOf(0, raw.lastIndex)) {
+                raw[i] = ('a'..'z').first { RescueIndex.neighbours(raw[i], it) }
+                weights[i] = 4
+            }
+            attempts++
+            val typed = raw.concatToString()
+            val old = index.recover(typed, wanted.toCharArray())
+            val new = index.recover(typed, wanted.toCharArray(), null, weights)
+            if (old?.word == p[3]) oldHits++
+            if (new?.word == p[3]) hits++
+            if (new != old && new?.spelling != wanted) falseOffers++
+            if (index.recover(wanted) == null) assertNull(index.recover(wanted, raw, null, weights))
+        }
+        println("Double edge n=$attempts old=$oldHits new=$hits otherSpelling=$falseOffers")
+        assertTrue(hits > oldHits)
+        assertEquals(0, falseOffers)
+    }
+
     @Test fun keepExactSpellingsAndRespectKeyEdges() {
         assertNull(index.recover("wenjian"))
         assertNull(index.recover("weijian"))

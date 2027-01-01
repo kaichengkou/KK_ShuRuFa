@@ -99,6 +99,33 @@ class MenuRenderTest {
         bar.showPredictions(listOf("你好", "拟好", "你号", "泥好")); f.invalidate(); save("bar_predict", f)
         bar.showCandidates("ni hao", listOf("你好", "拟好", "你号", "泥好"), emptyList(), -1); f.invalidate(); save("bar_compose", f)
         bar.showPredictions(listOf("找时间一起去吧", "看看天安门和故宫", "买张高铁票就出发", "玩", "旅游", "看看"), "", listOf("云", "云", "云")); f.invalidate(); save("bar_cloud", f)
+        var selection = ""
+        bar.listener = object : CandidateBar.Listener {
+            override fun onTool(tool: Tool) = Unit
+            override fun onCandidate(index: Int) = Unit
+            override fun onExpand() = Unit
+            override fun onMathFormat(format: String) = Unit
+            override fun onResultChip(text: String) = Unit
+            override fun canRevise(word: String) = word == "今天田气不错"
+            override fun onRevise(word: String, from: Int, to: Int) { selection = word.substring(from, to + 1) }
+        }
+        bar.showCandidates("jin tian tian qi bu cuo", listOf("今天田气不错", "今天", "今天填"))
+        save("sentence_start", f)
+        fun stroke(phase: Int, x: Float, y: Float) {
+            val time = android.os.SystemClock.uptimeMillis()
+            android.view.MotionEvent.obtain(time, time, phase, x * d, y * d, 0).also { bar.onTouchEvent(it); it.recycle() }
+        }
+        stroke(0, 65f, 44f); stroke(2, 65f, 10f); stroke(2, 86f, 8f)
+        save("sentence_drag", f)
+        stroke(1, 86f, 8f)
+        assertEquals("田气", selection)
+        bar.showPredictions(listOf("天气", "天启", "田七", "天齐"), "今天「田气」不错  ·  tian qi")
+        save("sentence_choices", f)
+        bar.listener = null
+        bar.showToolbar()
+        save("sentence_end", f)
+        bar.showMessage("取消「天气」优先 · 点此撤销", tappable = true)
+        save("forget_undo", f)
         // 声调筛选, now a row in the opened candidates
         run {
             // 你好: 你 already set to the third tone, the tones of hao being picked

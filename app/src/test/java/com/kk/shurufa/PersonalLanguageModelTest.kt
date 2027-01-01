@@ -167,6 +167,29 @@ class PersonalLanguageModelTest {
      * teaches one word in its context. Score it inside a longer continuation
      * and check both users tend to prefer the variant they previously chose.
      */
+    @Test fun deliberateCorrectionsCanReverseASaturatedHabitWithoutLosingUnrelatedOnes() {
+        val pairs = listOf("实" to "试", "田" to "天", "再" to "在", "理" to "李", "的" to "地",
+            "里" to "理", "市" to "式", "是" to "事", "像" to "向", "题" to "提")
+        for (n in listOf(10, 30, 100)) {
+            val costs = pairs.map { (old, new) ->
+                val m = model()
+                repeat(n) { m.learn("今天去", old, true) }
+                repeat(6) { m.learn("他们在", old, true) }
+                val control = m.score("他们在", old)
+                var tries = 0
+                while (tries < 25 && m.score("今天去", new) <= m.score("今天去", old)) {
+                    m.learn("今天去", new, true)
+                    tries++
+                    if (tries <= 2) assertTrue(m.score("今天去", old) > m.score("今天去", new))
+                }
+                assertEquals(control, m.score("他们在", old))
+                tries
+            }
+            println("Relearn history=$n pairs=" + costs.size + " max=" + costs.max())
+            assertTrue(costs.max() <= 12)
+        }
+    }
+
     @Test fun oppositeSelectionsReversePreferencesInsideLongerSentences() {
         fun rows(name: String) = requireNotNull(javaClass.getResourceAsStream("/typing/$name.tsv"))
             .bufferedReader().useLines { lines -> lines.map { it.split('\t') }.toList() }

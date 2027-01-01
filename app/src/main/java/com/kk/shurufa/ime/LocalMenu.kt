@@ -25,7 +25,12 @@ internal class LocalMenu(private val context: Context, private val tones: Pinyin
     private var arranged: Pair<List<String>, List<String>>? = null
     private var fetched = 0
     private var tidied = false
-    private val edges = CharArray(11)
+    private val edges = CharArray(22)
+    private val nearby = CharArray(edges.size)
+    private val strength = IntArray(edges.size)
+    private fun clearEdges() {
+        edges.fill('\u0000'); nearby.fill('\u0000'); strength.fill(0)
+    }
     private var taps = ""
 
     fun preload() {
@@ -56,13 +61,15 @@ internal class LocalMenu(private val context: Context, private val tones: Pinyin
         generation = null; input = ""; extra = null; preferred = -1; indices = null
         arranged = null; fetched = 0; tidied = false
         before = ""; rank = null; foreign = null
-        contextWords = emptyList(); taps = ""; edges.fill('\u0000')
+        contextWords = emptyList(); taps = ""; clearEdges()
     }
 
-    fun record(before: String, letter: Char, alternate: Char?) {
+    fun record(before: String, letter: Char, alternate: Char?, other: Char? = null, weight: Int = 3) {
         if (before.length >= edges.size) return
-        if (!taps.startsWith(before)) edges.fill('\u0000')
+        if (!taps.startsWith(before)) clearEdges()
         taps = before + letter
+        nearby[before.length] = other ?: '\u0000'
+        strength[before.length] = if (alternate != null) weight else 0
         edges[before.length] = alternate ?: '\u0000'
     }
 
@@ -119,6 +126,13 @@ internal class LocalMenu(private val context: Context, private val tones: Pinyin
                     words.first() == it.first || Muted.has(context, it.first) || Muted.has(context, it.first.lowercase())
                 }
             }
+            if (recover && raw.length in 12..22 && raw == taps && rank == null && foreign == null &&
+                raw.all { it in 'a'..'z' } && preedit.none(::isCjk) && words.size >= 2 &&
+                strength.any { it >= 4 } && !tones.fullReading(words.first(), Preedit.syllables(preedit))) {
+                extra = index?.pair(raw, edges, strength)?.takeIf { m ->
+                    m.word !in words && !Muted.has(context, m.word) && tones.fullReading(m.word, m.syllables)
+                }
+            }
             if (raw.length in 2..11 && raw.all { it in 'a'..'z' } && preedit.none(::isCjk) &&
                 words.isNotEmpty() && preferred < 0 && !words.first().equals(raw, ignoreCase = true)) {
                 // Personal context can promote an existing choice without changing space.
@@ -133,7 +147,7 @@ internal class LocalMenu(private val context: Context, private val tones: Pinyin
                 }
                 if (preferred >= 0) foreign = null
                 if (recover && preferred < 0 && foreign == null) {
-                    val m = index?.recover(raw, if (taps == raw) edges else null)
+                    val m = if (taps == raw) index?.recover(raw, edges, nearby, strength) else index?.recover(raw)
                     if (m != null && (0 until minOf(3, words.size)).none { words[it] == m.word } && !Muted.has(context, m.word) &&
                         !tones.canExplain(words.getOrNull(2), raw, m.word.length)) extra = m
                 }
