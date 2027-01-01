@@ -82,6 +82,7 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
             if (field != v) lit.animateTo(if (v == Look.LISTENING) 1f else 0f, dur(Motion.SWAP + 60))
             if (field != v && (v == Look.WORKING || v == Look.LOADING)) workSince = Motion.now()
             if (field != v) {
+                handler.removeCallbacks(reveal)
                 history.fill(0f); head = 0; level.set(0f)
                 readerChanged()
             }
@@ -90,8 +91,40 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         }
     var status = ""
         set(v) { field = v; readerChanged(); invalidate() }
-    var partial = ""
-        set(v) { field = v; invalidate() }
+    private var shown = ""
+    var partial: String
+        get() = shown
+        set(v) {
+            handler.removeCallbacks(reveal)
+            shown = v
+            target = v
+            invalidate()
+        }
+
+    private var target = ""
+    private val reveal = object : Runnable {
+        override fun run() {
+            if (look != Look.LISTENING || shown.length >= target.length) return
+            shown = if (!Motion.on(prefs) || SharkLife.saver) target else target.take(shown.length + 1)
+            invalidate()
+            if (shown != target) handler.postDelayed(this, 42L)
+        }
+    }
+
+    /** Reveal at most three trailing Han characters over 126 ms. Numbers, English
+     * words, emojis, corrections and final text appear as units without a delay. */
+    internal fun preview(text: String) {
+        if (text == shown) { partial = text; return }
+        if (look != Look.LISTENING || !Motion.on(prefs) || SharkLife.saver || !text.startsWith(shown)) {
+            partial = text
+            return
+        }
+        val tail = text.takeLast(minOf(3, text.length - shown.length - 1))
+        if (tail.isEmpty() || !tail.all { it in '一'..'龥' }) { partial = text; return }
+        partial = text.dropLast(tail.length)
+        target = text
+        handler.postDelayed(reveal, 42L)
+    }
     var mode = "转文字"
         set(v) { field = v; invalidate() }
     var translating = false
@@ -164,7 +197,7 @@ class VoicePanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
         }
     }
 
-    override fun onDetachedFromWindow() { super.onDetachedFromWindow(); handler.removeCallbacks(repeat); pressed = null }
+    override fun onDetachedFromWindow() { super.onDetachedFromWindow(); handler.removeCallbacks(repeat); handler.removeCallbacks(reveal); pressed = null }
 
     /** Newest sample at the mic. Quiet input leaves only a fine dotted baseline. */
     private fun drawWaves(c: Canvas, cx: Float, cy: Float, r: Float, l: Float) {

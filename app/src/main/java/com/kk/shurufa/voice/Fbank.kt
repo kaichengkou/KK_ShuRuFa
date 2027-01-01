@@ -5,18 +5,22 @@ import kotlin.math.cos
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.sin
+import kotlin.math.pow
 
 /**
  * Kaldi-style log-mel filterbank (80 bins, 25 ms frames every 10 ms, Hamming window,
  * pre-emphasis 0.97, DC removal, 512-point FFT), followed by SenseVoice's low frame rate
  * stacking (7 frames every 6) and CMVN. Matches what the model was trained on.
  */
-class Fbank(private val negMean: FloatArray, private val invStd: FloatArray) {
+class Fbank(private val negMean: FloatArray, private val invStd: FloatArray, private val streaming: Boolean = false) {
     private val frameLen = 400
     private val shift = 160
     private val nFft = 512
     private val nMels = 80
-    private val window = FloatArray(frameLen) { (0.54 - 0.46 * cos(2 * PI * it / (frameLen - 1))).toFloat() }
+    private val window = FloatArray(frameLen) {
+        val c = cos(2 * PI * it / (frameLen - 1))
+        (if (streaming) (0.5 - 0.5 * c).pow(0.85) else 0.54 - 0.46 * c).toFloat()
+    }
     private val banks: Array<FloatArray> = melBanks()
     // FFT tables
     private val cosT = DoubleArray(nFft / 2) { cos(2 * PI * it / nFft) }
@@ -55,7 +59,7 @@ class Fbank(private val negMean: FloatArray, private val invStd: FloatArray) {
         return Array(frames) { t ->
             val base = from + t * shift
             var mean = 0.0
-            for (i in 0 until frameLen) { f[i] = samples[base + i] * 32768.0; mean += f[i] }
+            for (i in 0 until frameLen) { f[i] = samples[base + i] * (if (streaming) 1.0 else 32768.0); mean += f[i] }
             mean /= frameLen
             for (i in 0 until frameLen) f[i] -= mean
             for (i in frameLen - 1 downTo 1) f[i] -= 0.97 * f[i - 1]

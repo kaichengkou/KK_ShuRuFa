@@ -398,6 +398,24 @@ class Editor(private val ime: InputMethodService, private val prefs: Prefs) {
         return clean.substring(0, idx) to clean.substring(idx)
     }
 
+    /** Replace a confirmed selection only. No fallback to inserting at a caret. */
+    internal fun replaceSelection(expected: String, replacement: String, start: Int, end: Int): Boolean {
+        val conn = ic ?: return false
+        if (secret || expected.isEmpty() || replacement.isEmpty() || composingShown) return false
+        conn.beginBatchEdit()
+        try {
+            if (selection() != (start to end)) return false
+            val old = selectedWithStyles() ?: return false
+            if (ic !== conn || old.toString() != expected || !conn.commitText(replacement, 1)) return false
+            dirty()
+            charLog.clear()
+            deletedRun.clear()
+            history.push(EditHistory.Op.Replace(old, replacement), isolated = true)
+            record(replacement, TypingStats.Source.TYPED)
+            return true
+        } finally { conn.endBatchEdit() }
+    }
+
     /** Replaces the same text that the tool read, keeping replacement as one undo step. */
     fun replaceMatched(text: String, expected: String, wholeField: Boolean): Boolean {
         val ic = ic ?: return false

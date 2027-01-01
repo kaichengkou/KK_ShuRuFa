@@ -111,7 +111,7 @@ internal object SettingsSearch {
         Findable("voice", "盘古之白 · 语音加空格", "中英文之间"),
         Findable("voice", "一段话说完的停顿", "听写 断句"),
         Findable("voice", "自动结束", "听写 停止"),
-        Findable("voice", "下载来源", "镜像 离线包 SenseVoice"),
+        Findable("voice", "下载来源", "镜像 中文离线包 SenseVoice X-ASR 流式听写 两路校对"),
         Findable("online", "名字", "小鲨鱼 小K"),
         Findable("online", "工具栏上的图标", "小鲨鱼 小K"),
         Findable("online", "清空它记得的事", "小鲨鱼 小K 记忆 忘掉"),

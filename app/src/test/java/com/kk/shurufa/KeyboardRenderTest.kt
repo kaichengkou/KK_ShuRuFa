@@ -332,6 +332,24 @@ class KeyboardRenderTest {
         assertEquals(r.centerX(), out[0], .01f)
     }
 
+    @Test fun wrappedHandEstimateOnlyChangesTheCostOnTheSameSideAndWidth() {
+        val model = com.kk.shurufa.keyboard.TouchModel(ctx.getSharedPreferences("ring", 0))
+        val r = android.graphics.RectF(0f,0f,40f,52f)
+        val q = android.graphics.RectF(45f,0f,85f,52f)
+        model.board(400,1f)
+        val initial = model.cost(r,q,39f,26f)
+        repeat(70) {
+            // Leftward bias: one in five crosses into the neighbouring key.
+            model.tapped("w", r, if (it%5==0) 41f else 10f,26f,it.toLong())
+        }
+        assertTrue(model.cost(r,q,39f,26f) < initial)
+        model.board(800,1f)
+        assertEquals(initial, model.cost(r,q,39f,26f))
+        model.board(400,1f)
+        r.offset(260f,0f); q.offset(260f,0f)
+        assertEquals(initial, model.cost(r,q,299f,26f))
+    }
+
     @Test fun learnsWhereTapsLand() {
         kb.setRows(LayoutRepo(ctx).keyboard("zh").rows)
         layoutRoot()

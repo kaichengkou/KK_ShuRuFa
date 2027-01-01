@@ -19,6 +19,8 @@
 
 ### 中文
 
+- **选中改词**。在普通输入框选中 1～8 个简体汉字，候选栏会给出同音词、常见改写和本地联想。点一下只换选中的部分，可撤销。输入框需要允许读取选区。
+- **[0.34 长句纠错与流式听写](docs/design-0.34.md)**。落在键间的多个字母可以一起参与整句补救。松手时仍在计算的普通拼音续键可以稍后显示候选。手误补词只供点选。
 - **[0.33 候选句局部改字](docs/design-0.33.md)**。在普通文本框里打完简体全拼，在候选句里从想改的字往上划，再左右滑动可选一段。松手看同音候选，点一个就把改好的整句送进输入框。点 × 保留原拼音。只改一个字也可以长按选「改」。
 - **选词可以反悔**。长按中文候选选择「不再优先」，在下一次按键前有 3.5 秒可以点提示撤销。输入框拒绝接收中文候选时，留在原输入框可点提示重试。
 
@@ -50,7 +52,7 @@
 - **表情**：按 Unicode 官方分类，长按查看名称和肤色，远拖取消。右侧四个键（查找、最近、删除、回车）和字母的四排对齐。
 - **光标面板**里轻点开头或结尾到全文两端，长按只到这一行的两端。开启选择后保留原来的起点。带肤色的手势、组合表情和俄语组合重音可以一次移过或删除。
 - **小鲨鱼**每天有一件自己的小事，会问你、记得你怎么答。睡着时点一下就醒。可以关掉主动闲聊，只在点它时回应。点亮喇叭能听到它说话：声音在手机上现场合成，听着像说话又听不懂，音色、音高和语速可调，无需配置 AI。
-- **语音输入**：中文听写优先使用已有本机识别，可选系统服务、按需下载的 SenseVoice 或已配置的云端转写。识别后会校对的得地和你常用的词，没把握的字画线，点一下就能换。APK 不含语音识别大模型。
+- **语音输入**：中文听写优先使用已有本机识别，可选系统服务、按需下载的 X-ASR 流式听写、SenseVoice 整句听写或已配置的云端转写。装齐两个包后可选「两路校对」，逐处比较结果。SenseVoice 可提供读音相近的备选，点下划线换字。APK 不含语音识别大模型。
 - **翻译**：离线翻译（ML Kit）或 AI 翻译，可直接替换选中文字。
 - **快捷面板**：临时模式、联想、纠错、繁体、拼音模式等开关，以及日期、时间、农历、金额大写等快捷插入。
 
@@ -120,6 +122,7 @@ cd KK_ShuRuFa
 | [pinyin-data](https://github.com/mozillazg/pinyin-data) | 拼音声调 | MIT |
 | [chinese-poetry](https://github.com/chinese-poetry/chinese-poetry) | 古诗文词库 | MIT |
 | [FrequencyWords](https://github.com/hermitdave/FrequencyWords)、[Tatoeba](https://tatoeba.org) | 俄语、英语词频与联想 | CC-BY-SA-4.0 / CC-BY 2.0 FR |
+| [X-ASR](https://github.com/Gilgamesh-J/X-ASR)、[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)、[CyIME](https://github.com/Cyletix/CyIME) | 可选流式模型和两路判断数据，触摸、听写与评测参考 | [版本和来源](docs/design-0.34.md) |
 | [SenseVoice](https://github.com/FunAudioLLM/SenseVoice)、[Silero VAD](https://github.com/snakers4/silero-vad)、[ONNX Runtime](https://github.com/microsoft/onnxruntime) | 本地语音识别 | 见各项目 |
 | [Unicode Emoji](https://unicode.org/emoji/) | 表情分类与名称 | Unicode License |
 | [霞鹜文楷](https://github.com/lxgw/LxgwWenKai)、[霞鹜 975 圆体](https://github.com/lxgw/975Yuan)、[霞鹜新晰黑](https://github.com/lxgw/LxgwNeoXiHei)、[悠哉](https://github.com/lxgw/yozai-font)、[小赖](https://github.com/lxgw/kose-font) | 可选下载的字体，不在安装包里 | 见各项目 |

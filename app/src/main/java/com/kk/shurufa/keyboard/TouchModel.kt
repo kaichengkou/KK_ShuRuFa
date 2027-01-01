@@ -21,6 +21,9 @@ class TouchModel(private val store: SharedPreferences) {
     private val stats = HashMap<String, Stat>()
     private var pending: Triple<String, Float, Float>? = null
     private var pendingAt = 0L
+    private var phaseX = 0.0
+    private var phaseY = 0.0
+    private var pitchGap = 0f
     private var unsaved = 0
     private var widthGroup = 0
     private var middle = 0f
@@ -37,6 +40,7 @@ class TouchModel(private val store: SharedPreferences) {
             leftKeys.clear(); rightKeys.clear()
             leftGroup = "$group:L"; rightGroup = "$group:R"
         }
+        pitchGap = density * 5f
         widthGroup = group
         middle = width / 2f
     }
@@ -78,6 +82,10 @@ class TouchModel(private val store: SharedPreferences) {
         commitPending()
         val dx = ((x - r.centerX()) / r.width()).coerceIn(-MAX_SHIFT, MAX_SHIFT)
         val dy = ((y - r.centerY()) / r.height()).coerceIn(-MAX_SHIFT, MAX_SHIFT)
+        // One period is a key pitch. Landing just over the edge of the
+        // next key should still push the hand estimate in the same direction.
+        phaseX = 2 * Math.PI * (x - r.centerX()) / (r.width() + pitchGap).coerceAtLeast(1f)
+        phaseY = 2 * Math.PI * (y - r.centerY()) / (r.height() + pitchGap * 1.6f).coerceAtLeast(1f)
         pending = Triple(bucket(label, r), dx, dy); pendingAt = now
     }
 
@@ -95,8 +103,40 @@ class TouchModel(private val store: SharedPreferences) {
         }
         sample(label, .03f)
         val split = label.indexOf(':')
-        if (split > 1) sample(label.take(split - 1) + ":" + label[split - 1], .005f)
+        if (split > 1) {
+            val group = label.take(split - 1) + ":" + label[split - 1]
+            sample(group, .005f)
+            fun period(id: String, phase: Double) {
+                val v = stats.getOrPut(id) { Stat() }
+                v.dx = v.dx * .9995f + kotlin.math.cos(phase).toFloat()
+                v.dy = v.dy * .9995f + kotlin.math.sin(phase).toFloat()
+                v.n = (v.n + 1).coerceAtMost(2000)
+            }
+            period("x$group", phaseX)
+            period("y$group", phaseY)
+        }
         if (++unsaved >= 40) save()
+    }
+
+    /** Negative log relative likelihood in tenths, capped by a key slip.
+     * These costs inform alternative spellings only. Never change the key. */
+    internal fun cost(own: RectF, other: RectF, x: Float, y: Float): Int {
+        fun offset(key: String): Double {
+            val v = stats[key] ?: return 0.0
+            return (kotlin.math.atan2(v.dy.toDouble(), maxOf(0f, v.dx) + 40.0) /
+                (2*Math.PI)).coerceIn(-.35, .35)
+        }
+        val id = group(own)
+        val px = (own.width() + pitchGap).coerceAtLeast(1f)
+        val py = (own.height() + pitchGap * 1.6f).coerceAtLeast(1f)
+        val dx = offset("x$id"); val dy = offset("y$id")
+        fun energy(r: RectF): Double {
+            val u = (x - r.centerX()) / px - dx
+            val v = (y - r.centerY()) / py - dy
+            return (u*u + v*v) / (2 * .26 * .26)
+        }
+        val evidence = kotlin.math.exp(energy(own) - energy(other)) + kotlin.math.exp(-4.6)
+        return Math.round(-10 * kotlin.math.ln(evidence)).toInt().coerceIn(0, 46)
     }
 
     fun save() {

@@ -13,6 +13,57 @@ object VoiceModels {
         for (suffix in listOf("", ".part")) File(dir, "whisper-ae85e4a935d7a567.bin$suffix").delete()
     }
 
+    fun installed(ctx: Context) = StreamModel.installed(ctx) || SenseVoiceModel.installed(ctx)
+
+    /** Optional CyIME decision data, independent of both acoustic models. */
+    object Fusion {
+        private const val URL = "https://raw.githubusercontent.com/Cyletix/CyIME/bd4631c52619bcbc3067f6397324213d0266d926/app/src/main/assets/speech/fusion-model.json"
+        private const val SIZE = 195601L
+        private const val HASH = "dc203cba7681d34c33878144a0d6a2f3f108d428a0b9bf238d918655846cb99e"
+        fun file(ctx: Context) = File(ctx.noBackupFilesDir, "fusion-v1.json")
+        fun installed(ctx: Context) = file(ctx).length() == SIZE
+        fun download(ctx: Context, progress: (Float) -> Unit, cancelled: () -> Boolean) {
+            val part = File(ctx.noBackupFilesDir, "fusion-v1.download")
+            fetch(URL, part, progress, cancelled)
+            if (!cancelled()) verifyDownloaded(part, file(ctx), SIZE, HASH, "两路校对")
+        }
+    }
+
+    object StreamModel {
+        private const val REPO = "lorneluo/sherpa-onnx-x-asr-480ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05/resolve/4b86b17a5b96dcf6026a73e2239271faa9d6f5df/"
+        private val files = listOf(
+            Triple("tokens.txt", 58806L, "b818a60878b9aae978cbb8ad594acbd403d76d1af2e31ef4197c84e2dbdba27c"),
+            Triple("decoder.onnx", 11309084L, "a1cbc9eac2d5e3fb6617a218c67ad6daaa7f4e0fd225f08b2c22ab0413c8c257"),
+            Triple("joiner.int8.onnx", 2581422L, "aedb7fa697b2ab43f20499826fff7c997eea7d67db77be97769aeeeb726e63b3"),
+            Triple("encoder.int8.onnx", 155278641L, "908596dcc137a73b95be908ca55e88caa1b3dbbe8027c171615f4b0609c5eb1e"),
+        )
+        fun dir(ctx: Context) = File(ctx.noBackupFilesDir, "xasr-480-v1")
+        fun installed(ctx: Context) = files.all { (name, size, _) -> File(dir(ctx), name).length() == size }
+        fun delete(ctx: Context) {
+            for ((name, _, _) in files) for (suffix in listOf("", ".download", ".download.part"))
+                File(dir(ctx), name + suffix).delete()
+        }
+
+        fun download(ctx: Context, source: String, progress: (Float) -> Unit, cancelled: () -> Boolean) {
+            val host = if (source == "mirror") "https://hf-mirror.com/" else "https://huggingface.co/"
+            val folder = dir(ctx).apply { mkdirs() }
+            val total = files.sumOf { it.second }.toFloat()
+            var done = 0L
+            for ((name, size, hash) in files) {
+                if (cancelled()) return
+                val dest = File(folder, name)
+                if (dest.length() != size) {
+                    val stage = File(folder, "$name.download")
+                    fetch(host + REPO + name, stage, { progress((done + size * it) / total) }, cancelled)
+                    if (cancelled()) return
+                    verifyDownloaded(stage, dest, size, hash, "X-ASR")
+                }
+                done += size
+            }
+            progress(1f)
+        }
+    }
+
     object SenseVoiceModel {
         const val SIZE_MB = 240
         private const val REPO = "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/"

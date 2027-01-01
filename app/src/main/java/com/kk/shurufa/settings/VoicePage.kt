@@ -119,11 +119,19 @@ internal fun VoicePage(prefs: Prefs) {
         IntSlider(prefs, Prefs.VOICE_AUTO_STOP, "自动结束", 3, 0..10, "秒", "这么久没说话就停止收音，0 为不自动结束")
     }
     Group("中文离线包") {
-        Note("手机能识别中文就不用下载。")
+        Note("任选一个即可。两个都装时优先用 X-ASR。")
         Choice(prefs, Prefs.VOICE_SOURCE, "下载来源", listOf("hf" to "Hugging Face", "mirror" to "国内镜像"))
-        ModelRow("SenseVoice Small · 240 MB", "支持实时预览、标点和数字",
+        ModelRow("X-ASR · 169 MB", "流式听写，长句也能边说边看",
+            remember(tick) { VoiceModels.StreamModel.installed(ctx) },
+            { p, c -> VoiceModels.StreamModel.download(ctx, prefs.voiceSource, p, c) },
+            { VoiceModels.StreamModel.delete(ctx) })
+        ModelRow("SenseVoice Small · 240 MB", "整句听写，支持标点和数字",
             remember(tick) { VoiceModels.SenseVoiceModel.installed(ctx) },
             { p, c -> VoiceModels.downloadSenseVoice(ctx, prefs.voiceSource, p, c) },
             { VoiceModels.SenseVoiceModel.delete(ctx) })
+        ModelRow("两路校对 · 196 KB", "需装好上面两个包。停顿后对照校正，省电时暂停。来自 CyIME · GitHub",
+            remember(tick) { VoiceModels.Fusion.installed(ctx) },
+            { p, c -> VoiceModels.Fusion.download(ctx, p, c) },
+            { VoiceModels.Fusion.file(ctx).delete() })
     }
 }

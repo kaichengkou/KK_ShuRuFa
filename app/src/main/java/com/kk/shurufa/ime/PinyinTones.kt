@@ -30,6 +30,10 @@ class PinyinTones(private val context: Context) {
     private fun plain(s: String): String = Normalizer.normalize(s, Normalizer.Form.NFD)
         .replace("u\u0308", "v").replace("U\u0308", "V").replace(MARKS, "").lowercase()
 
+    internal val touch by lazy {
+        TouchSentence(table().values.asSequence().flatten().toSet().map(::plain).toSet())
+    }
+
     // Only dictionary syllables are cached here, on the menu thread.
     private val spellings = HashMap<String, String>()
 

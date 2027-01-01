@@ -412,6 +412,9 @@ class CandidateBar(context: Context, prefs: Prefs) : KbView(context, prefs) {
         return true
     }
 
+    internal fun acceptsLateWord() = !rowGesture && !pressedPreedit && pressedTarget == null &&
+        !dragging && !menuOpen && overlay?.sticky != true && scroller.isFinished && scrollX0 == 0f
+
     private fun applyInsertion(size: Float, noteSize: Float) {
         val add = insertion ?: return
         if (rowGesture || pressedPreedit || pressedTarget != null || dragging || menuOpen ||

@@ -25,11 +25,12 @@ internal class LocalMenu(private val context: Context, private val tones: Pinyin
     private var arranged: Pair<List<String>, List<String>>? = null
     private var fetched = 0
     private var tidied = false
-    private val edges = CharArray(22)
+    private val edges = CharArray(48)
     private val nearby = CharArray(edges.size)
     private val strength = IntArray(edges.size)
+    private val costs = IntArray(edges.size)
     private fun clearEdges() {
-        edges.fill('\u0000'); nearby.fill('\u0000'); strength.fill(0)
+        edges.fill('\u0000'); nearby.fill('\u0000'); strength.fill(0); costs.fill(0)
     }
     private var taps = ""
 
@@ -58,19 +59,39 @@ internal class LocalMenu(private val context: Context, private val tones: Pinyin
     }
 
     fun clear() {
-        generation = null; input = ""; extra = null; preferred = -1; indices = null
+        triedGeneration = null; generation = null; input = ""; extra = null; preferred = -1; indices = null
         arranged = null; fetched = 0; tidied = false
         before = ""; rank = null; foreign = null
         contextWords = emptyList(); taps = ""; clearEdges()
     }
 
-    fun record(before: String, letter: Char, alternate: Char?, other: Char? = null, weight: Int = 3) {
+    fun record(before: String, letter: Char, alternate: Char?, other: Char? = null, weight: Int = 3, cost: Int = 0) {
         if (before.length >= edges.size) return
         if (!taps.startsWith(before)) clearEdges()
         taps = before + letter
+        costs[before.length] = cost
         nearby[before.length] = other ?: '\u0000'
         strength[before.length] = if (alternate != null) weight else 0
         edges[before.length] = alternate ?: '\u0000'
+    }
+
+    private var triedGeneration: Int? = null
+
+    fun trace(raw: String, gen: Int, preedit: String): TouchSentence.Trace? {
+        if (gen != generation || gen == triedGeneration || raw != input || raw != taps ||
+            raw.length !in 12..edges.size || preferred >= 0 || foreign != null || extra != null ||
+            preedit.any(::isCjk) || raw.indices.none { strength[it] >= 4 }) return null
+        triedGeneration = gen
+        return TouchSentence.Trace(raw, edges.copyOf(raw.length), nearby.copyOf(raw.length), strength.copyOf(raw.length), costs.copyOf(raw.length))
+    }
+
+    fun offer(raw: String, gen: Int, match: RescueIndex.Match, words: List<String>): Boolean {
+        if (gen != generation || raw != input || raw != taps || preferred >= 0 || extra != null ||
+            foreign != null || words.size < 2 || match.word in words || Muted.has(context, match.word) ||
+            !tones.fullReading(match.word, match.syllables)) return false
+        extra = match
+        arranged = null
+        return true
     }
 
     fun original(i: Int) = indices?.getOrNull(i) ?: i
@@ -128,7 +149,7 @@ internal class LocalMenu(private val context: Context, private val tones: Pinyin
             }
             if (recover && raw.length in 12..22 && raw == taps && rank == null && foreign == null &&
                 raw.all { it in 'a'..'z' } && preedit.none(::isCjk) && words.size >= 2 &&
-                strength.any { it >= 4 } && !tones.fullReading(words.first(), Preedit.syllables(preedit))) {
+                raw.indices.any { strength[it] >= 4 } && !tones.fullReading(words.first(), Preedit.syllables(preedit))) {
                 extra = index?.pair(raw, edges, strength)?.takeIf { m ->
                     m.word !in words && !Muted.has(context, m.word) && tones.fullReading(m.word, m.syllables)
                 }

@@ -30,6 +30,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -244,6 +245,82 @@ class TypingPathTest {
         idle()
     }
 
+    private fun selectForReplacement(start: Int, end: Int) {
+        val old = Selection.getSelectionEnd(field.text)
+        Selection.setSelection(field.text, start, end)
+        ime.onUpdateSelection(old, old, start, end, -1, -1)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(155))
+        drainEngine()
+    }
+
+    private fun selectionChoices(): List<String> {
+        val offer = KkImeService::class.java.getDeclaredField("selectedOffer").apply { isAccessible = true }
+            .get(ime) ?: return emptyList()
+        @Suppress("UNCHECKED_CAST")
+        return offer.javaClass.getDeclaredField("choices").apply { isAccessible = true }.get(offer) as List<String>
+    }
+
+    @Test fun replaceSelectedTextAndUndoOnlyThatEdit() {
+        field.exposeSelection = true
+        fieldHas("明天做实验，下午开会")
+        selectForReplacement(5, 3)
+        val options = selectionChoices()
+        assertTrue("实验" !in options && "试验" in options)
+        ime.onCandidate(-1-options.indexOf("试验")); idle()
+        assertEquals("明天做试验，下午开会", text)
+        assertTrue(selectionChoices().isEmpty())
+        val bar = KkImeService::class.java.getDeclaredField("bar").apply { isAccessible = true }.get(ime)
+        bar.javaClass.getDeclaredMethod("tap", String::class.java).apply { isAccessible = true }.invoke(bar, "toolUndo")
+        assertEquals("明天做实验，下午开会", text)
+    }
+
+    @Test fun sameWordAtAnotherPositionOrRejectedEditKeepsOriginalText() {
+        field.exposeSelection = true
+        fieldHas("你好，你好")
+        selectForReplacement(0, 2)
+        assertTrue("拟好" in selectionChoices())
+        Selection.setSelection(field.text, 3, 5)
+        ime.onCandidate(-1)
+        assertEquals("你好，你好", text)
+        selectForReplacement(3, 5)
+        assertTrue(selectionChoices().isNotEmpty())
+        field.reject = true
+        ime.onCandidate(-1)
+        assertEquals("你好，你好", text)
+    }
+
+    @Test fun dismissingReplacementKeepsTheOriginalAndRecheckingProtectsAnUpdatedSelection() {
+        field.exposeSelection = true
+        fieldHas("做实验")
+        selectForReplacement(1, 3)
+        assertTrue(selectionChoices().isNotEmpty())
+        ime.onDismissSuggestions()
+        assertTrue(selectionChoices().isEmpty())
+        assertEquals("做实验", text)
+        fieldHas("做实验")
+        selectForReplacement(1,3)
+        field.text.replace(1, 3, "笔记")
+        Selection.setSelection(field.text, 1, 3)
+        ime.onCandidate(-1)
+        assertEquals("做笔记", text)
+    }
+
+    @Test fun selectionRequiresReadableOffsetsAnOrdinaryFieldAndChinese() {
+        fieldHas("你好")
+        selectForReplacement(0, 2)
+        assertTrue(selectionChoices().isEmpty())
+        field.exposeSelection = true
+        fieldHas("abc")
+        selectForReplacement(0, 2)
+        assertTrue(selectionChoices().isEmpty())
+        fieldHas("你好")
+        Prefs(ctx).state.edit().putBoolean(Prefs.INCOGNITO, true).apply()
+        try {
+            selectForReplacement(0, 2)
+            assertTrue(selectionChoices().isEmpty())
+        } finally { Prefs(ctx).state.edit().putBoolean(Prefs.INCOGNITO, false).apply() }
+    }
+
     @Test fun reviseOneCharacterOrRangeWithoutRetyping() {
         drainData()
         type("jintiantianqibucuo")
@@ -255,6 +332,52 @@ class TypingPathTest {
         drainEngine()
         ime.onCandidate(-1)
         assertEquals("今天天气不错", text)
+    }
+
+    @Test fun earlyLiftDoesNotQueueDuplicateKeysWhenAnotherKeyArrives() {
+        drainData()
+        type("n")
+        val key = Key(main = Output.of("i"))
+        val gate = java.util.concurrent.CountDownLatch(1)
+        com.kk.shurufa.rime.RimeEngine.whenReady { gate.await(5, java.util.concurrent.TimeUnit.SECONDS) }
+        try {
+            ime.onPress(key)
+            ime.onOutput(key, key.main!!)
+            ime.onRelease()
+            assertEquals("n", FakeRime.input)
+            assertEquals("n", com.kk.shurufa.rime.PinyinKeys.input())
+        } finally { gate.countDown() }
+        drainEngine()
+        assertEquals("ni", FakeRime.input)
+        val again = java.util.concurrent.CountDownLatch(1)
+        com.kk.shurufa.rime.RimeEngine.whenReady { again.await(5, java.util.concurrent.TimeUnit.SECONDS) }
+        val h = Key(main = Output.of("h"))
+        try {
+            ime.onPress(h); ime.onOutput(h, h.main!!); ime.onRelease()
+            ime.onPress(key)
+            ime.onRelease()
+            assertEquals("nih", FakeRime.input)
+        } finally { again.countDown() }
+        drainEngine()
+        type("ao ")
+        assertEquals("你好", text)
+    }
+
+    @Test fun queuedLetterCannotCrossTheFieldBoundary() {
+        drainData()
+        type("ni")
+        val key = Key(main = Output.of("h"))
+        val gate = java.util.concurrent.CountDownLatch(1)
+        com.kk.shurufa.rime.RimeEngine.whenReady { gate.await(5, java.util.concurrent.TimeUnit.SECONDS) }
+        try {
+            ime.onPress(key)
+            ime.onOutput(key, key.main!!)
+            ime.onRelease()
+            ime.onFinishInputView(true)
+        } finally { gate.countDown() }
+        drainEngine()
+        assertFalse(FakeRime.input.endsWith("h"))
+        assertFalse(text.contains("h"))
     }
 
     @Test fun preparedStrokeIsInvisibleUntilReleaseAndReversible() {

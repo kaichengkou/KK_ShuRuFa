@@ -40,8 +40,11 @@ class SenseVoice private constructor(private val tokens: List<String>, threads: 
     fun recognize(samples: FloatArray, from: Int = 0, to: Int = samples.size, lang: String = "auto", itn: Boolean = true): String =
         hear(samples, from, to, lang, itn).text
 
+    private val vocab by lazy { tokens.withIndex().associate { it.value to it.index } }
+
     /** The same, with the characters that came close to being written instead. */
-    fun hear(samples: FloatArray, from: Int = 0, to: Int = samples.size, lang: String = "auto", itn: Boolean = true): Heard {
+    fun hear(samples: FloatArray, from: Int = 0, to: Int = samples.size, lang: String = "auto", itn: Boolean = true,
+             draft: String = "", fusion: SpeechFusion? = null): Heard {
         val x = fbank.lfr(fbank.features(samples, from, to))
         if (x.isEmpty()) return Heard("")
         val t = x.size; val d = x[0].size
@@ -57,7 +60,10 @@ class SenseVoice private constructor(private val tokens: List<String>, threads: 
             session.run(mapOf("x" to xt, "x_length" to lt, "language" to gt, "text_norm" to nt)).use { out ->
                 @Suppress("UNCHECKED_CAST")
                 val logits = (out[0].value as Array<Array<FloatArray>>)[0]
-                return decode(logits)
+                val heard = decode(logits)
+                if (fusion == null || draft.isBlank() || draft == heard.text) return heard
+                val evidence by lazy { SpeechEvidence(logits, vocab) }
+                return fusion.merge(draft, heard, (to-from)/16000.0) { evidence.score(it) }
             }
         }}}}
     }

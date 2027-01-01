@@ -120,11 +120,12 @@ class VoiceFeature(private val host: Host, private val translate: TranslateServi
         val local = host.voiceLocalOnly
         if (local) translating = false
         val ctx = host.context
-        val model = com.kk.shurufa.voice.VoiceModels.SenseVoiceModel.installed(ctx)
+        val model = com.kk.shurufa.voice.VoiceModels.installed(ctx)
+        val stream = com.kk.shurufa.voice.VoiceModels.StreamModel.installed(ctx)
         view.engines = buildList {
             if (VoiceEngine.hasDevice(ctx)) add(PickList.Item(VoiceEngine.DEVICE, "手机离线", "使用设备自带的中文识别"))
             if (!local) add(PickList.Item(VoiceEngine.SYSTEM, "系统识别", "可能联网"))
-            add(PickList.Item(VoiceEngine.LOCAL, "中文离线包", if (model) "已下载" else "可选 · 240 MB"))
+            add(PickList.Item(VoiceEngine.LOCAL, "中文离线包", if (stream) "X-ASR · 流式" else if (model) "SenseVoice" else "可选 · 169 MB 起"))
             if (!local) addAll(aiItems(prefs, Llm.speechTargets(prefs)))
         }
         service = if (fallback) VoiceEngine.LOCAL else VoiceEngine.selected(ctx, prefs, local)
@@ -132,7 +133,7 @@ class VoiceFeature(private val host: Host, private val translate: TranslateServi
         view.engineName = when (service) {
             VoiceEngine.SYSTEM -> "系统识别"
             VoiceEngine.DEVICE -> "手机离线"
-            VoiceEngine.LOCAL -> "中文离线包"
+            VoiceEngine.LOCAL -> if (stream) "流式听写" else "中文离线包"
             else -> "联网 · " + Llm.provider(Llm.targetId(service)).title
         }
         view.translating = translating
@@ -146,7 +147,7 @@ class VoiceFeature(private val host: Host, private val translate: TranslateServi
         e.listener = object : VoiceEngine.Listener {
             override fun onLevel(level: Float) { if (active) view.setLevel(level) }
             override fun onPartial(heard: Heard) {
-                if (active && !host.editor.secret && pending.isEmpty()) view.partial = heard.text
+                if (active && !host.editor.secret && pending.isEmpty()) view.preview(heard.text)
             }
             override fun onSegment(heard: Heard, pauseMs: Long) = onSentence(heard)
             override fun onState(state: VoiceEngine.State, detail: String) {
@@ -208,7 +209,7 @@ class VoiceFeature(private val host: Host, private val translate: TranslateServi
                 view.status = "点按麦克风，允许录音"
                 if (request) PermissionActivity.request(host.context)
             }
-            (service == VoiceEngine.LOCAL && !com.kk.shurufa.voice.VoiceModels.SenseVoiceModel.installed(host.context)) ||
+            (service == VoiceEngine.LOCAL && !com.kk.shurufa.voice.VoiceModels.installed(host.context)) ||
                 (service == VoiceEngine.SYSTEM && !android.speech.SpeechRecognizer.isRecognitionAvailable(host.context)) -> {
                 view.look = VoicePanel.Look.NEED_MODEL
                 view.status = if (service == VoiceEngine.SYSTEM) "系统识别不可用，点此查看离线包" else "点此查看中文离线包"

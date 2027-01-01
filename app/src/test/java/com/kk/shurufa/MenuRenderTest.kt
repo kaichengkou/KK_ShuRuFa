@@ -121,6 +121,8 @@ class MenuRenderTest {
         assertEquals("田气", selection)
         bar.showPredictions(listOf("天气", "天启", "田七", "天齐"), "今天「田气」不错  ·  tian qi")
         save("sentence_choices", f)
+        bar.showPredictions(listOf("试验", "测试", "验证"), "替换「实验」")
+        save("field_replacement", f)
         bar.listener = null
         bar.showToolbar()
         save("sentence_end", f)

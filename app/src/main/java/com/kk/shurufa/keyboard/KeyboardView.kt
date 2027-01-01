@@ -1063,6 +1063,8 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
 
     internal var otherEdge: Char? = null
         private set
+    internal var edgeCosts = 0
+        private set
     internal var edgeWeight = 0
         private set
 
@@ -1079,6 +1081,8 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
         var distance = (dx * dx + dy * dy + 0.65f).coerceAtMost(0.95f)
         var alternative: Char? = null
         var secondDistance = distance
+        var nearIndex = -1
+        var otherIndex = -1
         for (i in keys.indices) {
             val k = keys[i]
             if (k === active || !learnable(k)) continue
@@ -1090,11 +1094,14 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
             val d = x * x + y * y
             if (d < distance) {
                 secondDistance = distance
+                otherIndex = nearIndex
+                nearIndex = i
                 otherEdge = alternative
                 distance = d
                 alternative = k.main.text.single()
             } else if (d < secondDistance) {
                 secondDistance = d
+                otherIndex = i
                 otherEdge = k.main.text.single()
             }
         }
@@ -1107,6 +1114,9 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 else -> 2
             }
             if (secondDistance > distance + .35f) otherEdge = null
+            val a = model.cost(hit, rects[nearIndex], downX, downY)
+            val b = if (otherEdge != null) model.cost(hit, rects[otherIndex], downX, downY) else 46
+            edgeCosts = (a + 1) or ((b + 1) shl 8)
         }
         return alternative
     }
@@ -1380,7 +1390,7 @@ class KeyboardView(context: Context, prefs: Prefs) : KbView(context, prefs) {
                 if (main != null) {
                     if (fl == null) edgeAlternative = edgeKey(k)
                     try { listener?.onOutput(k, if (fl != null) k.flicks[fl] ?: main else main) }
-                    finally { edgeAlternative = null; otherEdge = null; edgeWeight = 0 }
+                    finally { edgeAlternative = null; otherEdge = null; edgeWeight = 0; edgeCosts = 0 }
                 } else { tapped(k); listener?.onFunction(k) }
             }
             Mode.POPUP -> {

@@ -21,6 +21,30 @@ class SenseVoiceTest {
     }
     private val res get() = File(javaClass.classLoader!!.getResource("voice/zh.wav")!!.toURI()).parentFile
 
+    @Test fun streamedAudioIsIndependentOfMicChunking() {
+        val dir = System.getenv("KK_XASR_DIR")?.let(::File)
+        assumeTrue("KK_XASR_DIR not set", dir != null)
+        val audio = wav(File(res, "zh.wav"))
+        com.kk.shurufa.voice.StreamRecognizer.open(dir!!, 2).use { model ->
+            val start = System.nanoTime()
+            val one = model.accept(audio, finish = true)
+            println("stream whole "+one+" "+(System.nanoTime()-start)/1_000_000+"ms")
+            model.reset()
+            var shown = ""
+            var advances = 0
+            for (i in audio.indices step 512) {
+                val next = model.accept(audio.copyOfRange(i, minOf(i + 512, audio.size)))
+                assertEquals(true, next.startsWith(shown))
+                if (shown != next) advances++
+                shown = next
+            }
+            assertEquals(one, model.accept(FloatArray(0), finish = true))
+            assertEquals(true, advances >= 2 && "早上" in one && "下午" in one)
+            model.reset()
+            assertEquals("", model.accept(FloatArray(16000), finish = true))
+        }
+    }
+
     @Test fun recognizesChinese() {
         val dir = System.getenv("KK_SENSEVOICE_DIR")?.let { File(it) }
         assumeTrue("KK_SENSEVOICE_DIR not set", dir != null && File(dir, "model.int8.onnx").isFile)

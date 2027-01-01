@@ -169,6 +169,23 @@ class DictationTest {
         idle(); picture()
     }
 
+    @Test fun previewCannotOverwriteTheFinalOrSplitAnEnglishWord() {
+        open(animations = true)
+        panel.look = VoicePanel.Look.LISTENING
+        panel.preview("今天准备出发")
+        panel.partial = "今天出发。"
+        idle(220)
+        assertEquals("今天出发。", panel.partial)
+        panel.partial = ""
+        panel.preview("明天开 Zoom")
+        assertEquals("明天开 Zoom", panel.partial)
+        panel.preview("明天开 Zoom 会议")
+        panel.partial = ""
+        idle(220)
+        assertEquals("", panel.partial)
+        assertEquals("", text)
+    }
+
     @Test fun aDoubtfulCharacterIsChangedWithTwoTaps() {
         open(before = "看，")
         say(heard("这辆清坦间真漂亮。", 2 to "轻-1.2 青-3", 4 to "歼-4 件-5"))

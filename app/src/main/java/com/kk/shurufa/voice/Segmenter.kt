@@ -19,7 +19,7 @@ class Segmenter(
     keepGapMs: Int = 400,
 ) {
     sealed class Event {
-        class Partial(val pcm: FloatArray) : Event()
+        class Partial(val pcm: FloatArray, val atPause: Boolean = false) : Event()
         class Final(val pcm: FloatArray, val pauseMs: Long) : Event() {
             /** A confirmed short reply stopped by hand still gets a decoder-sized input. */
             internal fun recognitionAudio(): FloatArray = if (pcm.size < 4000) pcm.copyOf(4000) else pcm
@@ -46,6 +46,7 @@ class Segmenter(
     private var silence = 0
     private var sinceLast = 0
     private var refreshedAtPause = false
+    private var sent = 0
     private var now = 0L
     private var lastSpeechEnd = 0L
     private var utteranceStart = 0L
@@ -66,7 +67,7 @@ class Segmenter(
         }
     }
 
-    fun feed(chunk: FloatArray, allowPartial: Boolean = true): List<Event> {
+    fun feed(chunk: FloatArray, allowPartial: Boolean = true, streaming: Boolean = false): List<Event> {
         require(chunk.size == SileroVad.CHUNK)
         now += chunkMs
         val p = vad(chunk)
@@ -95,14 +96,18 @@ class Segmenter(
         if (silence >= commitChunks || (audio.size >= nearLimit && silence >= 5)) return listOf(finish())
         if (silence == 0 && audio.size >= limit) return listOf(split())
 
-        // The entire utterance is copied for each preview. Skip even pause previews for final-only
-        // recognizers, and wait until the worker has finished its previous decode.
+        // A stream needs only the new samples. A pause is a tentative end, so
+        // supply a full snapshot for the second pass and restart if speech resumes.
         if (!allowPartial || partialEveryChunks == Int.MAX_VALUE) return emptyList()
         val atPause = silence >= pauseChunks && !refreshedAtPause
-        if (atPause || (silence == 0 && sinceLast >= maxOf(partialEveryChunks, audio.size / SileroVad.CHUNK / 5))) {
+        val due = if (streaming) audio.size - sent >= (if (sent == 0) 20 else 15) * SileroVad.CHUNK
+            else sinceLast >= maxOf(partialEveryChunks, audio.size / SileroVad.CHUNK / 5)
+        if (atPause || (silence == 0 && due)) {
             refreshedAtPause = atPause
             sinceLast = 0
-            return listOf(Event.Partial(audio.toArray()))
+            val start = if (streaming && !atPause) sent else 0
+            sent = if (streaming && !atPause) audio.size else 0
+            return listOf(Event.Partial(audio.toArray(from = start), atPause))
         }
         return emptyList()
     }
@@ -122,6 +127,7 @@ class Segmenter(
         val cut = audio.quietBoundary()
         val e = Event.Final(audio.toArray(to = cut), pause())
         audio.dropFront(cut)
+        sent = 0
         heardAny = true
         lastSpeechEnd = now - audio.size / 16L
         utteranceStart = lastSpeechEnd
@@ -135,6 +141,7 @@ class Segmenter(
         lastSpeechEnd = now - silence * chunkMs
         inUtterance = false; voiced = 0
         audio.clear()
+        sent = 0
         return e
     }
 }

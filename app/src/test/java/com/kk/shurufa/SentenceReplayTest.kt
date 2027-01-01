@@ -80,6 +80,65 @@ class SentenceReplayTest {
     private fun rows(name: String) = requireNotNull(javaClass.getResourceAsStream("/typing/$name.tsv"))
         .bufferedReader().useLines { lines -> lines.map { Row(it.split('\t')) }.toList() }
 
+    @Test fun touchLatticePreservesRawAndIsBoundedByActualTaps() {
+        val target = "jintiantianqibucuo"
+        val menu = LocalMenu(context, tones)
+        val raw = "kintiantianqibucip"
+        val bad = target.replaceFirst("j", "k").dropLast(1) + "p"
+        fun trace(text: String, strength: Int) = TouchSentence.Trace(text, target.toCharArray(),
+            CharArray(text.length), IntArray(text.length) { strength })
+        assertTrue(tones.touch.suggest(trace(target, 6)).isEmpty())
+        assertTrue(tones.touch.suggest(trace(bad, 2)).isEmpty())
+        assertTrue(tones.touch.suggest(trace(raw, 6)).none { it.spelling == target })
+        val simple = TouchSentence(setOf("jin","tian","qi","bu","cuo"))
+        val reading = simple.suggest(trace(bad, 6)).single()
+        assertEquals(2, reading.edits)
+        assertEquals(target, reading.spelling)
+        val words = listOf("今天", "今", "今天有空")
+        fun page() = menu.arrange(3, bad, bad, words to emptyList(), true, false)
+        bad.forEachIndexed { i, c -> menu.record(bad.take(i), c, target[i], weight = 6) }
+        page()
+        assertNotNull(menu.trace(bad, 3, bad))
+        val match = RescueIndex.Match("今天天气不错", reading.sounds)
+        assertFalse(menu.offer(bad, 2, match, words))
+        assertTrue(menu.offer(bad, 3, match, words))
+        val updated = page().first
+        assertEquals(words.first(), updated.first())
+        assertEquals(match.word, updated[2])
+        assertEquals(match, menu.corrected(2, bad))
+        menu.clear()
+        assertFalse(menu.offer(bad, 3, match, words))
+    }
+
+    @Test fun replayLearningAcrossAYearAndHoldOutUnseenMenus() {
+        var day = 20000
+        val personal = PersonalLanguageModel(context) { day }
+        val menu = LocalMenu(context, tones)
+        var gen = 0
+        val train = rows("sentence")
+        val check = rows("sentence_blind") + rows("sentence_fresh")
+        fun evaluate(items: List<Row>, enabled: Boolean) = items.map { r ->
+            menu.arrange(++gen, r.raw, r.preedit, r.words to r.comments, false,
+                enabled, model, personal.takeIf { enabled }, true).first.first()
+        }
+        val items = train + check
+        val start = evaluate(items, false)
+        val count = items.indices.count { start[it] == items[it].target }
+        for (age in listOf(0, 1, 30, 180, 366)) {
+            if (age == 0) repeat(10) { for (r in train) personal.learn("", r.target, true) }
+            day = 20000 + age
+            val result = evaluate(items, true)
+            val hits = items.indices.count { result[it] == items[it].target }
+            val lost = items.indices.count { start[it] == items[it].target && result[it] != start[it] }
+            val held = check.indices.count { result[it + train.size] == check[it].target }
+            val letters = items.sumOf { it.target.length }
+            val outside = items.count { it.target !in it.words }
+            println("YEAR age=$age n="+items.size+" trained="+train.size+" start=$count hits=$hits lost=$lost holdout=$held chars=$letters absent=$outside")
+            if (age == 366) assertEquals(start, result)
+            assertEquals(0, lost)
+        }
+    }
+
     @Test fun compareStrictRanksAndCoverage() {
         val menu = LocalMenu(context, tones)
         var gen = 0

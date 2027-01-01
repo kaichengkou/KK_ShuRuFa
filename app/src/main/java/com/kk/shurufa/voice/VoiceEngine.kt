@@ -63,7 +63,7 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
 
         fun selected(ctx: Context, prefs: Prefs, localOnly: Boolean): String {
             val request = prefs.voiceEngine
-            val choice = choose(request, localOnly, VoiceModels.SenseVoiceModel.installed(ctx), hasDevice(ctx))
+            val choice = choose(request, localOnly, VoiceModels.installed(ctx), hasDevice(ctx))
             return when (choice) {
                 DEVICE, SYSTEM, LOCAL -> choice
                 else -> com.kk.shurufa.online.Llm.resolveSpeech(prefs, choice) ?: LOCAL
@@ -96,6 +96,8 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
     @Volatile private var session = 0
     private var capture: Capture? = null
     private var sense: SenseVoice? = null
+    private var stream: StreamRecognizer? = null
+    private var fusion: SpeechFusion? = null
     private var vad: SileroVad? = null
     private var system: SpeechRecognizer? = null
 
@@ -103,6 +105,8 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
         @Volatile var listening = true
         @Volatile var previews = false
         @Volatile var partialBusy = false
+        @Volatile var streaming = false
+        var dictation: Dictation? = null
         @Volatile var error: String? = null
         fun fail(message: String) { error = message; listening = false }
     }
@@ -147,6 +151,7 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
     fun cancel() {
         session++
         capture?.listening = false
+        decode.post { stream?.reset() }
         capture = null
         runCatching { system?.cancel() }
         runCatching { system?.destroy() }
@@ -160,13 +165,15 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
      * nothing while listening.
      */
     fun releaseModels() {
-        if (state == State.LISTENING || state == State.LOADING) return
+        if (state == State.LISTENING || state == State.LOADING || state == State.RECOGNIZING) return
         val id = session
         mic.post { if (session == id) { vad?.close(); vad = null } }
         decode.post { if (session == id) closeDecoder() }
     }
 
     private fun closeDecoder() {
+        fusion = null
+        stream?.close(); stream = null
         sense?.close(); sense = null
     }
 
@@ -181,14 +188,40 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
     // ---- local: VAD + optional Chinese model ----
 
     private fun loadLocal(c: Capture) {
-        if (sense != null || c.id != session) return
-        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, if (prefs.powerSave()) 2 else 4)
-        sense = VoiceModels.SenseVoiceModel.open(context, threads)
+        if (c.id != session) return
+        val saver = prefs.powerSave()
+        val wantStream = VoiceModels.StreamModel.installed(context)
+        val haveSense = VoiceModels.SenseVoiceModel.installed(context)
+        val light = saver || context.getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true
+        if (light || !wantStream || !haveSense || !VoiceModels.Fusion.installed(context)) fusion = null
+        else if (fusion == null) fusion = runCatching { SpeechFusion(VoiceModels.Fusion.file(context).readText()) }.getOrNull()
+        if (!wantStream) { stream?.close(); stream = null }
+        if (!haveSense || wantStream && fusion == null) { sense?.close(); sense = null }
+        if (wantStream && stream == null) try {
+            stream = StreamRecognizer.open(VoiceModels.StreamModel.dir(context), if (saver) 1 else 2)
+        } catch (e: Exception) {
+            if (!haveSense) throw e
+            main.post { if (c.id == session) listener?.onFallback("流式包不可用，已改用整句听写") }
+        }
+        if (haveSense && sense == null && (stream == null || fusion != null)) try {
+            val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, if (saver) 2 else 4)
+            sense = VoiceModels.SenseVoiceModel.open(context, threads)
+        } catch (e: Exception) {
+            if (stream == null) throw e
+            main.post { if (c.id == session) listener?.onFallback("整句包不可用，已改用流式听写") }
+        }
+        val first = stream
+        val last = sense
+        check(first != null || last != null) { "请重新下载中文离线包" }
+        first?.reset()
+        c.streaming = first != null
+        c.dictation = Dictation(first?.let { it::accept }, { first?.reset() },
+            last?.let { model -> { pcm, draft -> model.hear(pcm, lang = "zh", draft = draft, fusion = fusion) } })
     }
 
     private fun startLocal(c: Capture) {
         val online = c.route.online
-        if (!online && !VoiceModels.SenseVoiceModel.installed(context)) {
+        if (!online && !VoiceModels.installed(context)) {
             post(State.ERROR, "没有可用的离线语音模型，请在设置里下载", c.id)
             return
         }
@@ -217,6 +250,8 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
                     post(State.RECOGNIZING, id = c.id)
                     // Last in the queue, after all finals. Report exactly one terminal state.
                     decode.post {
+                        c.dictation = null
+                        if (session == c.id) stream?.reset()
                         val error = c.error ?: recordingError
                         if (error == null) post(State.IDLE, id = c.id) else post(State.ERROR, error, c.id)
                     }
@@ -276,8 +311,8 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
                     main.post { if (c.id == session && c.listening) listener?.onLevel(level) }
                 }
                 showLevel = !showLevel
-                for (e in seg.feed(chunk, allowPartial = c.previews && !c.partialBusy && c.listening)) when (e) {
-                    is Segmenter.Event.Partial -> partialSegment(c, e.pcm)
+                for (e in seg.feed(chunk, allowPartial = c.previews && !c.partialBusy && c.listening, streaming = c.streaming)) when (e) {
+                    is Segmenter.Event.Partial -> partialSegment(c, e)
                     is Segmenter.Event.Final -> finalSegment(c, e)
                     Segmenter.Event.Stop -> break@loop
                 }
@@ -290,17 +325,17 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
         }
     }
 
-    private fun recognizeLocal(c: Capture, pcm: FloatArray): Heard {
-        if (c.id != session) return Heard("")
-        return written(checkNotNull(sense).hear(pcm, lang = "zh"), scored = true)
-    }
-
-    private fun partialSegment(c: Capture, pcm: FloatArray) {
+    private fun partialSegment(c: Capture, event: Segmenter.Event.Partial) {
         c.partialBusy = true
         decode.post {
             try {
                 if (c.id != session || !c.listening) return@post
-                val h = recognizeLocal(c, pcm)
+                val decoder = checkNotNull(c.dictation)
+                val heard = decoder.preview(event)
+                if (decoder.brokenStream) c.streaming = false
+                val h = if (!c.streaming || event.atPause) written(heard, scored = sense != null)
+                    else if (prefs.zhTraditional) heard.turned(keepRaw = true) { Opencc.traditional(context, it) }
+                    else heard
                 if (h.text.isNotEmpty()) main.post { if (c.id == session && c.listening) listener?.onPartial(h) }
             } catch (_: Exception) {
                 // An unfinished utterance can be too short to decode. Always try the final one.
@@ -320,11 +355,16 @@ class VoiceEngine(private val context: Context, private val prefs: Prefs) {
                         written(Heard(com.kk.shurufa.online.Llm.transcribe(prefs, target, pcm, c.lang)), scored = false)
                     },
                     prepareFallback = {
-                        if (!VoiceModels.SenseVoiceModel.installed(context)) error("在线识别失败，且没有可用的离线模型")
+                        if (!VoiceModels.installed(context)) error("在线识别失败，且没有可用的离线模型")
                         loadLocal(c)
                         main.post { if (c.id == session) listener?.onFallback("在线识别失败，已切换到本机识别") }
                     },
-                    local = { recognizeLocal(c, pcm) },
+                    local = {
+                        val decoder = checkNotNull(c.dictation)
+                        val h = decoder.finish(pcm)
+                        if (decoder.brokenStream) c.streaming = false
+                        written(h, scored = sense != null)
+                    },
                 ) ?: return@post
                 main.post { if (c.id == session) listener?.onSegment(heard, event.pauseMs) }
             } catch (e: Throwable) {
