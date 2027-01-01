@@ -170,3 +170,10 @@ dependencies {
 kotlin {
     compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
 }
+
+// Robolectric keeps Android sandboxes and model data alive between suites.
+// Bound each worker's lifetime as in the offline test environment.
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    maxHeapSize = "1200m"
+    forkEvery = 8
+}

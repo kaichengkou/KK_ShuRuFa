@@ -131,15 +131,25 @@ class FastAnswersTest {
     @Test fun cloudPauses() {
         p.put(Prefs.AI_ASSIST, "cloud"); p.put(Prefs.AI_PROVIDER, "gemini|gemini-3.5-flash-lite")
         val cloud = CloudPredict(p) {}
-        val t0 = System.currentTimeMillis()
+        // Check the scheduled delay on Android's clock, separately from JVM startup,
+        // loopback and GC. A request at a sentence boundary must launch synchronously.
+        val ask = CloudPredict::class.java.getDeclaredField("ask").apply { isAccessible = true }
+            .get(cloud) as com.kk.shurufa.ime.QuickAsk
+        val pause = p.cloudPauseNowMs
+        val main = shadowOf(Looper.getMainLooper())
+        assertTrue(pause > 0)
         cloud.update("我想说你好", allowed = true)
-        val waited = until(3_000) { cloud.answerFor("我想说你好").isNotEmpty() }
-        println("[fast] 云联想 after a pause: $waited ms (pause ${p.cloudPauseNowMs} ms, service ${LITE_MS} ms)")
-        assertTrue("$waited", waited < 1_000)
+        main.idleFor(Duration.ofMillis(pause - 1))
+        assertTrue(ask.asking == null && asked.isEmpty())
+        main.idleFor(Duration.ofMillis(1))
+        assertEquals("我想说你好", ask.asking)
+        until(3_000) { cloud.answerFor("我想说你好").isNotEmpty() }
+        assertEquals(listOf("世界和平", "朋友们", "大家好"), cloud.answerFor("我想说你好"))
         cloud.update("好的。", allowed = true)
-        until(LITE_MS / 2) { asked.size > 1 }
-        assertEquals("gemini-3.5-flash-lite 好的。", asked.last())
-        assertTrue(System.currentTimeMillis() - t0 > 0)
+        assertEquals("好的。", ask.asking)
+        until(3_000) { asked.size > 1 }
+        assertEquals(listOf("gemini-3.5-flash-lite 我想说你好", "gemini-3.5-flash-lite 好的。"), asked.toList())
+        cloud.clear()
     }
 
     @Test fun bothStagesCanCoexistWithoutSpeculatingOrReusingAStaleSentence() {
