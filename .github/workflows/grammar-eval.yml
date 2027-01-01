@@ -59,3 +59,21 @@ jobs:
         run: |
           scripts/eval/run.sh "$RUNNER_TEMP/host/kk_rime/kk_rime_eval" app/build/generated/rimeAssets/rime \
             "$RUNNER_TEMP/wanxiang/wanxiang-lts-zh-hans.gram" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Only the disposable runner tree changes. Keep this last, after all current-engine checks.
+      - name: Same-host QWERTY comparison with 0.34
+        run: |
+          set -euo pipefail
+          host="$RUNNER_TEMP/host"
+          jni=app/src/main/jni
+          cp "$host/kk_rime/kk_rime_eval" "$RUNNER_TEMP/current"
+          git fetch --no-tags --depth=1 origin refs/tags/kk-test-0.34.0-20270102
+          test "$(git rev-parse FETCH_HEAD)" = 61f7a102cdcfbe608bd8edd3bb291bbcbc9102f0
+          git show "FETCH_HEAD:$jni/kk_rime/kk_corrector.cc" > "$jni/kk_rime/kk_corrector.cc"
+          git -C "$jni/librime" show HEAD:src/rime/algo/syllabifier.cc > "$jni/librime/src/rime/algo/syllabifier.cc"
+          cmake --build "$host" --target kk_rime_eval -j"$(nproc)" > /dev/null
+          if grep -q 'kk_edges' "$jni/librime/src/rime/algo/syllabifier.cc"; then exit 1; fi
+          for engine in "$host/kk_rime/kk_rime_eval" "$RUNNER_TEMP/current"; do
+            echo "Testing $engine"
+            scripts/eval/run.sh "$engine" app/build/generated/rimeAssets/rime --profile | tee -a "$GITHUB_STEP_SUMMARY"
+          done

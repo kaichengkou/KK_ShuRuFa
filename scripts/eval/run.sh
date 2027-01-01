@@ -8,7 +8,7 @@
 # them in step.
 set -euo pipefail
 eval_bin=$(realpath "$1"); shared=$(realpath "$2"); wanxiang=""
-if [[ $# -ge 3 && "$3" != --learning ]]; then wanxiang=$(realpath "$3"); fi
+if [[ $# -ge 3 && "$3" != --* ]]; then wanxiang=$(realpath "$3"); fi
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -54,6 +54,12 @@ wanxiang_patch='  grammar/language: wanxiang-lts-zh-hans
   translator/max_sentences: 3
 '
 
+if [[ "${3:-}" = --profile ]]; then
+  mkdir -p "$work/profile"
+  printf '%s%s' "$base" "$builtin" > "$work/profile/rime_ice.custom.yaml"
+  "$eval_bin" "$shared" "$work/profile" profile "$here/sentences.tsv" 2>"$work/engine.log"
+  exit
+fi
 if [ "${3:-}" = --learning ]; then
   mkdir -p "$work/learning"
   printf '%s%s' "$base" "$builtin" > "$work/learning/rime_ice.custom.yaml"

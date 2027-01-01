@@ -8,6 +8,7 @@
 #include <rime_api.h>
 
 #include <chrono>
+#include <algorithm>
 #include <cstdio>
 #include <vector>
 #include "kk_touch.h"
@@ -42,6 +43,87 @@ static int rank_of(RimeApi* api, RimeSessionId s, const std::string& want, int l
     api->candidate_list_end(&it);
   }
   return rank;
+}
+
+// Replay synthetic QWERTY traces, one fixed horizontal neighbour per row.
+// The same host executable measures the original graph and the weighted graph.
+// Never load a personal dictionary or a recording.
+static int typing_profile(RimeApi* api, const char* path) {
+  struct Trial { std::string py, want; };
+  std::vector<Trial> items;
+  std::ifstream in(path);
+  std::string line;
+  while (std::getline(in, line)) {
+    auto cut = line.find('\t');
+    if (!cut || cut == std::string::npos || line[0] == '#') continue;
+    items.push_back({line.substr(0,cut), line.substr(cut+1)});
+  }
+  if (items.empty()) return 2;
+  auto s = api->create_session();
+  api->select_schema(s, "rime_ice");
+  api->set_option(s, "_kk_no_learning", True);
+  for (int pass = -1; pass < 3; ++pass) {
+    std::vector<long long> elapsed;
+    int hits = 0, visible = 0, changes = 0, letters = 0, count = 0;
+    for (auto& trial : items) {
+      auto py = trial.py;
+      if (py.find_first_not_of("abcdefghijklmnopqrstuvwxyz") != std::string::npos) continue;
+      if (pass < 0 && count == 12) break;
+      const size_t at = (17 + count * 37) % py.size();
+      char neighbour = 0;
+      for (std::string row : {"qwertyuiop", "asdfghjkl", "zxcvbnm"}) {
+        auto i = row.find(py[at]);
+        if (i == std::string::npos) continue;
+        neighbour = row[i > 0 && (i+1 == row.size() || count % 2) ? i-1 : i+1];
+      }
+      if (!neighbour) return 3;
+      if (pass == 1) py[at] = neighbour;
+      ++count;
+      api->clear_composition(s);
+      std::string trace;
+      bool was_prefix = false;
+      for (size_t i = 0; i < py.size(); ++i) {
+        trace += py[i];
+        if (i == at && pass > 0) {
+          trace += pass == 1 ? trial.py[i] : neighbour;
+          trace += "D-A";
+        } else trace += "-A-A";
+        kk_touch::Scope scope(trace);
+        const auto start = std::chrono::steady_clock::now();
+        api->process_key(s, py[i], 0);
+        RIME_STRUCT(RimeContext, ctx);
+        if (!api->get_context(s, &ctx)) return 4;
+        std::string top;
+        if (ctx.menu.num_candidates && ctx.menu.candidates[0].text) top = ctx.menu.candidates[0].text;
+        api->free_context(&ctx);
+        elapsed.push_back(std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - start).count());
+        bool prefix = !top.empty() && trial.want.compare(0, top.size(), top) == 0;
+        if (was_prefix && !prefix) ++changes;
+        was_prefix = prefix;
+        ++letters;
+        if (i+1 == py.size()) {
+          hits += top == trial.want;
+          RimeCandidateListIterator it = {0};
+          if (api->candidate_list_begin(s, &it)) {
+            for (int k = 0; k < 20 && api->candidate_list_next(&it); ++k) {
+              if (it.candidate.text && it.candidate.text == trial.want) { ++visible; break; }
+            }
+            api->candidate_list_end(&it);
+          }
+        }
+      }
+    }
+    if (pass < 0) continue;
+    if (elapsed.empty()) return 5;
+    std::sort(elapsed.begin(), elapsed.end());
+    printf("profile=%s n=%d top1=%d top20=%d prefix_lost=%d letters=%d median_us=%lld p90_us=%lld\n",
+           pass == 0 ? "center" : pass == 1 ? "mistap" : "border",
+           count, hits, visible, changes, letters, elapsed[(elapsed.size()-1)/2],
+           elapsed[(elapsed.size()*9-1)/10]);
+  }
+  api->destroy_session(s);
+  return 0;
 }
 
 // Isolated user directory only. Exact comparison: even a particle change counts.
@@ -108,7 +190,7 @@ static int learning_test(RimeApi* api, const char* path) {
   for (auto& t : cases) {
     int rank = inspect(t.py, t.want);
     if (rank == 0 && t.before != 0) ++gains;
-    if (rank != 0 && t.before == 0) { ++losses; if (!t.trained) ++collateral; }
+    if (rank != 0 && t.before == 0) { printf("lost row=%zu rank=%d\n", static_cast<size_t>(&t - cases.data()) + 1, rank); ++losses; if (!t.trained) ++collateral; }
     if (rank < 0) ++absent;
     if (t.trained && rank >= 0 && rank < t.before) ++helped;
   }
@@ -134,6 +216,11 @@ int main(int argc, char** argv) {
   kk_install_corrector();
   api->start_maintenance(True);
   api->join_maintenance_thread();
+  if (strcmp(argv[3], "profile") == 0) {
+    int status = typing_profile(api, argv[4]);
+    api->finalize();
+    return status;
+  }
   if (strcmp(argv[3], "learning") == 0) {
     int status = learning_test(api, argv[4]);
     api->finalize();
