@@ -7,6 +7,9 @@
 #include <algorithm>
 #include <memory>
 #include <mutex>
+#include <atomic>
+#include <utility>
+#include "kk_touch.h"
 #include <opencc/SimpleConverter.hpp>
 
 extern void rime_require_module_lua();
@@ -22,6 +25,9 @@ RimeApi* api() {
 }
 
 std::mutex g_mutex;
+// Readers only need the last published menu, never the lock held by a scratch search.
+std::mutex snapshot;
+std::atomic<unsigned> query_epoch{0};
 RimeSessionId g_session = 0;
 // A session for candidates of some other input (query) and one for teaching (learn), kept and
 // reused: making a session builds a whole engine, its Lua filters' init included.
@@ -54,11 +60,12 @@ RimeSessionId kept(RimeSessionId& id) {
 void forgetSessions() { g_session = 0; g_scratch = 0; g_learn = 0; }
 
 // The first `limit` candidates of session [s]: their texts, and their comments when asked.
-void listCandidates(RimeSessionId s, int limit, std::vector<std::string>* texts, std::vector<std::string>* comments) {
+void listCandidates(RimeSessionId s, int limit, std::vector<std::string>* texts, std::vector<std::string>* comments,
+                    const unsigned* epoch = nullptr) {
   RimeCandidateListIterator it = {0};
   if (!api()->candidate_list_begin(s, &it)) return;
   int n = 0;
-  while (n < limit && api()->candidate_list_next(&it)) {
+  while (n < limit && (!epoch || query_epoch.load() == *epoch) && api()->candidate_list_next(&it)) {
     if (texts) texts->emplace_back(it.candidate.text ? it.candidate.text : "");
     if (comments) comments->emplace_back(it.candidate.comment ? it.candidate.comment : "");
     n++;
@@ -70,24 +77,23 @@ void listCandidates(RimeSessionId s, int limit, std::vector<std::string>* texts,
 // they are asked for, as many as are asked for).
 void refreshLocked() {
   RimeSessionId s = session();
-  g.generation++;
-  g.commit.clear();
+  Cached next;
   RIME_STRUCT(RimeCommit, commit);
   if (api()->get_commit(s, &commit)) {
-    if (commit.text) g.commit = commit.text;
+    if (commit.text) next.commit = commit.text;
     api()->free_commit(&commit);
   }
-  g.preedit.clear();
-  g.input.clear();
-  g.cursor = 0;
   RIME_STRUCT(RimeContext, ctx);
   if (api()->get_context(s, &ctx)) {
-    if (ctx.composition.preedit) g.preedit = ctx.composition.preedit;
-    g.cursor = ctx.composition.cursor_pos;
+    if (ctx.composition.preedit) next.preedit = ctx.composition.preedit;
+    next.cursor = ctx.composition.cursor_pos;
     api()->free_context(&ctx);
   }
   const char* in = api()->get_input(s);
-  if (in) g.input = in;
+  if (in) next.input = in;
+  std::lock_guard<std::mutex> publish(snapshot);
+  next.generation = g.generation + 1;
+  g = std::move(next);
 }
 
 }  // namespace
@@ -130,11 +136,12 @@ void shutdown() {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (g_session) api()->destroy_session(g_session);
   forgetSessions();
-  g.generation++;
+  { std::lock_guard<std::mutex> publish(snapshot); ++g.generation; }
   api()->finalize();
 }
 
-bool processKey(int keycode, int mask) {
+bool processKey(int keycode, int mask, const std::string& trace) {
+  kk_touch::Scope scope(trace);
   std::lock_guard<std::mutex> lock(g_mutex);
   bool r = api()->process_key(session(), keycode, mask);
   refreshLocked();
@@ -200,7 +207,7 @@ void candidates(int limit, std::vector<std::string>* texts, std::vector<std::str
 
 // Changes with every change of the composition: candidates fetched at one generation are still
 // the menu's while it stays the same.
-int generation() { return g.generation; }
+int generation() { std::lock_guard<std::mutex> read(snapshot); return g.generation; }
 
 // Caret inside the raw input (in letters), for editing the pinyin in place.
 int caretPos() {
@@ -214,14 +221,19 @@ void setCaretPos(int pos) {
 }
 
 // Candidates for some input in a separate session, without touching what the user is typing.
+void interruptQueries() { ++query_epoch; }
+
 std::vector<std::string> query(const std::string& input, int limit) {
+  const unsigned epoch = query_epoch.load();
   std::lock_guard<std::mutex> lock(g_mutex);
+  if (epoch != query_epoch.load()) return {};
   RimeSessionId s = kept(g_scratch);
   api()->set_option(s, "_kk_private", api()->get_option(session(), "_kk_private"));
   std::vector<std::string> v;
   api()->clear_composition(s);
-  if (api()->set_input(s, input.c_str())) listCandidates(s, limit, &v, nullptr);
+  if (api()->set_input(s, input.c_str())) listCandidates(s, limit, &v, nullptr, &epoch);
   api()->clear_composition(s);
+  if (query_epoch.load() != epoch) v.clear();
   return v;
 }
 
@@ -286,7 +298,7 @@ bool syncUserData() {
   bool r = api()->sync_user_data();
   api()->join_maintenance_thread();
   forgetSessions();
-  g.generation++;
+  { std::lock_guard<std::mutex> publish(snapshot); ++g.generation; }
   return r;
 }
 
@@ -307,10 +319,10 @@ bool deleteCandidate(int index) {
   return r;
 }
 
-std::string commitText() { return g.commit; }
-std::string preedit() { return g.preedit; }
-std::string input() { return g.input; }
-int cursor() { return g.cursor; }
+std::string commitText() { std::lock_guard<std::mutex> read(snapshot); return g.commit; }
+std::string preedit() { std::lock_guard<std::mutex> read(snapshot); return g.preedit; }
+std::string input() { std::lock_guard<std::mutex> read(snapshot); return g.input; }
+int cursor() { std::lock_guard<std::mutex> read(snapshot); return g.cursor; }
 
 // Traditional → Simplified with the OpenCC data Rime already ships (used for voice input,
 // whose model sometimes answers in traditional characters).

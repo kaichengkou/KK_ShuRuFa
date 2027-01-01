@@ -44,6 +44,10 @@ jobs:
           cmake -S app/src/main/jni -B "$RUNNER_TEMP/host" -DKK_HOST_TEST=ON -DCMAKE_BUILD_TYPE=Release > /dev/null
           cmake --build "$RUNNER_TEMP/host" --target kk_rime_eval -j"$(nproc)" > /dev/null
 
+      - name: Native touch and learning regression
+        run: |
+          scripts/eval/run.sh "$RUNNER_TEMP/host/kk_rime/kk_rime_eval" app/build/generated/rimeAssets/rime --learning | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Download 万象
         run: |
           mkdir -p "$RUNNER_TEMP/wanxiang"

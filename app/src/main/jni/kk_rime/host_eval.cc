@@ -9,6 +9,8 @@
 
 #include <chrono>
 #include <cstdio>
+#include <vector>
+#include "kk_touch.h"
 #include <cstring>
 #include <fstream>
 #include <sstream>
@@ -42,6 +44,81 @@ static int rank_of(RimeApi* api, RimeSessionId s, const std::string& want, int l
   return rank;
 }
 
+// Isolated user directory only. Exact comparison: even a particle change counts.
+// Re-decode after teaching and after re-opening the session, never replay a fixed menu.
+static int learning_test(RimeApi* api, const char* path) {
+  struct Trial { std::string py, want; int before; bool trained; };
+  std::vector<Trial> cases;
+  RimeSessionId s = 0;
+  auto open = [&](bool teach) {
+    if (s) api->destroy_session(s);
+    s = api->create_session();
+    api->select_schema(s, "rime_ice");
+    api->set_option(s, "_kk_no_learning", !teach);
+  };
+  auto inspect = [&](const std::string& py, const std::string& want, bool teach = false) {
+    api->clear_composition(s);
+    for (char c : py) api->process_key(s, c, 0);
+    RimeCandidateListIterator it = {0};
+    int rank = -1;
+    if (api->candidate_list_begin(s, &it)) {
+      for (int i = 0; i < 20 && api->candidate_list_next(&it); ++i) {
+        if (it.candidate.text && it.candidate.text == want) { rank = i; break; }
+      }
+      api->candidate_list_end(&it);
+    }
+    if (teach && rank >= 0) {
+      api->select_candidate(s, rank);
+      RIME_STRUCT(RimeCommit, cm);
+      if (!api->get_commit(s, &cm)) rank = -1;
+      else {
+        if (!cm.text || cm.text != want) rank = -1;
+        api->free_commit(&cm);
+      }
+    }
+    api->clear_composition(s);
+    return rank;
+  };
+  open(false);
+  std::ifstream in(path);
+  std::string line;
+  while (std::getline(in, line)) {
+    const auto tab = line.find('\t');
+    if (tab == std::string::npos || line[0] == '#') continue;
+    auto py = line.substr(0, tab), want = line.substr(tab + 1);
+    cases.push_back({py, want, inspect(py, want), false});
+  }
+  int plain = inspect("shujie", "世界"), weighted;
+  {
+    kk_touch::Scope scope("s-A-Ah-A-AuiD-Aj-A-Ai-A-Ae-A-A");
+    weighted = inspect("shujie", "世界");
+  }
+  int restored = inspect("shujie", "世界");
+  open(true);
+  int trained = 0;
+  for (size_t i = 0; i < cases.size(); i += 2) {
+    auto& t = cases[i];
+    if (t.before <= 0) continue;
+    for (int rep = 0; rep < 5; ++rep)
+      if (inspect(t.py, t.want, true) >= 0) t.trained = true;
+    if (t.trained) ++trained;
+  }
+  open(false);
+  int gains = 0, losses = 0, collateral = 0, absent = 0, helped = 0;
+  for (auto& t : cases) {
+    int rank = inspect(t.py, t.want);
+    if (rank == 0 && t.before != 0) ++gains;
+    if (rank != 0 && t.before == 0) { ++losses; if (!t.trained) ++collateral; }
+    if (rank < 0) ++absent;
+    if (t.trained && rank >= 0 && rank < t.before) ++helped;
+  }
+  printf("learning: n=%zu trained=%d improved=%d gains=%d losses=%d collateral=%d missing20=%d\n",
+         cases.size(), trained, helped, gains, losses, collateral, absent);
+  printf("touch: shujie -> 世界 zero-based rank plain=%d weighted=%d restored=%d\n", plain, weighted, restored);
+  api->destroy_session(s);
+  return cases.empty() || !trained || losses > gains || plain != restored || weighted < 0;
+}
+
 int main(int argc, char** argv) {
   if (argc < 5) { fprintf(stderr, "usage: %s shared user sentences|words tsv\n", argv[0]); return 2; }
   rime_require_module_lua();
@@ -57,6 +134,11 @@ int main(int argc, char** argv) {
   kk_install_corrector();
   api->start_maintenance(True);
   api->join_maintenance_thread();
+  if (strcmp(argv[3], "learning") == 0) {
+    int status = learning_test(api, argv[4]);
+    api->finalize();
+    return status;
+  }
   const bool words = strcmp(argv[3], "words") == 0;
   std::ifstream in(argv[4]);
   std::string line;

@@ -17,7 +17,7 @@ void startup(const std::string& shared, const std::string& user, bool fullCheck,
 void joinMaintenance();
 void shutdown();
 
-bool processKey(int keycode, int mask);
+bool processKey(int keycode, int mask, const std::string& trace = {});
 bool selectCandidate(int index);
 bool commitComposition();
 void clearComposition();
@@ -35,6 +35,7 @@ bool deleteCandidate(int index);
 // The first `limit` candidates of the menu; their comments too when `comments` is given.
 void candidates(int limit, std::vector<std::string>* texts, std::vector<std::string>* comments);
 // Candidates for some other input, from a session of its own (the composition stays as it is).
+void interruptQueries();
 std::vector<std::string> query(const std::string& input, int limit);
 // Teaches Rime that `input` was meant as `text` (see kk_core.cc).
 bool learn(const std::string& input, const std::string& text);

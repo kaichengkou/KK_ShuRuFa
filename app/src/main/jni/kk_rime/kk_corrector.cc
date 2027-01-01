@@ -73,13 +73,13 @@ class KkCorrector : public rime::Corrector {
 
     Corrections found;
     // neighbouring keys on the same row: one key, not several (jii is not hou)
-    {
+    if (!onlySlips) {
       Corrections near;
       near_.ToleranceSearch(prism, key, &near, tolerance);
       for (auto& kv : near) if (kv.second.distance <= 1) found.Alter(kv.first, kv.second);
     }
     // two adjacent letters swapped, within the next syllable
-    for (size_t i = 0; i + 1 < key.size() && i < 6; ++i) {
+    for (size_t i = 0; !onlySlips && i + 1 < key.size() && i < 6; ++i) {
       if (key[i] == key[i + 1]) continue;
       std::string swapped = key;
       std::swap(swapped[i], swapped[i + 1]);
@@ -97,6 +97,7 @@ class KkCorrector : public rime::Corrector {
     // (zhengzaai is za+ai as typed, but 正在 is what was meant): it is the commonest slip of all.
     Corrections doubled;
     for (size_t i = 1; i < key.size() && i < 9; ++i) {
+      if (onlySlips && !(key[i] == key[i - 1] && IsVowel(key[i]))) continue;
       if (!Stray(key, i)) continue;
       std::string shorter = key.substr(0, i) + key.substr(i + 1);
       std::vector<Prism::Match> matches;
@@ -112,7 +113,7 @@ class KkCorrector : public rime::Corrector {
       }
     }
     // a letter missing: put each letter back in turn; the match covers one typed letter less
-    for (size_t i = 1; i <= key.size() && i < 6; ++i) {
+    for (size_t i = 1; !onlySlips && i <= key.size() && i < 6; ++i) {
       for (char c = 'a'; c <= 'z'; ++c) {
         if (c == 'v') continue;
         std::string longer = key.substr(0, i) + c + key.substr(i);

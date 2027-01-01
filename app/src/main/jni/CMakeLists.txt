@@ -92,6 +92,7 @@ if(NOT KK_SCRIPT_SRC MATCHES "_kk_private")
   endif()
   file(WRITE "${KK_SCRIPT_CC}" "${KK_SCRIPT_SRC}")
 endif()
+include(kk_rime/touch.cmake)
 add_subdirectory(librime)
 target_compile_options(rime-static PRIVATE "-Wno-error=deprecated-declarations")
 

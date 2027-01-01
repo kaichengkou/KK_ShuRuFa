@@ -7,7 +7,8 @@
 # Prints a Markdown table. The patches mirror RimeEngine.writeUserConfig and Grammar.patch: keep
 # them in step.
 set -euo pipefail
-eval_bin=$(realpath "$1"); shared=$(realpath "$2"); wanxiang=${3:+$(realpath "$3")}
+eval_bin=$(realpath "$1"); shared=$(realpath "$2"); wanxiang=""
+if [[ $# -ge 3 && "$3" != --learning ]]; then wanxiang=$(realpath "$3"); fi
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -52,6 +53,13 @@ wanxiang_patch='  grammar/language: wanxiang-lts-zh-hans
   translator/max_homophones: 8
   translator/max_sentences: 3
 '
+
+if [ "${3:-}" = --learning ]; then
+  mkdir -p "$work/learning"
+  printf '%s%s' "$base" "$builtin" > "$work/learning/rime_ice.custom.yaml"
+  "$eval_bin" "$shared" "$work/learning" learning "$here/sentences.tsv" 2>"$work/engine.log"
+  exit
+fi
 
 variant() {  # name, patch
   local u="$work/$1"; mkdir -p "$u"

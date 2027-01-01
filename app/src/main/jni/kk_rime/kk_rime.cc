@@ -70,6 +70,9 @@ FN(void, joinMaintenance)(JNIEnv*, jobject) { kk::joinMaintenance(); }
 
 FN(void, shutdown)(JNIEnv*, jobject) { kk::shutdown(); }
 
+FN(jboolean, processTouchKey)(JNIEnv* env, jobject, jint code, jstring trace) {
+  return kk::processKey(code, 0, str(env, trace));
+}
 FN(jboolean, processKey)(JNIEnv*, jobject, jint keycode, jint mask) { return kk::processKey(keycode, mask); }
 
 FN(jboolean, commitComposition)(JNIEnv*, jobject) { return kk::commitComposition(); }
@@ -106,6 +109,7 @@ FN(jint, generation)(JNIEnv*, jobject) { return kk::generation(); }
 FN(jint, caretPos)(JNIEnv*, jobject) { return kk::caretPos(); }
 FN(void, setCaretPos)(JNIEnv*, jobject, jint pos) { kk::setCaretPos(pos); }
 
+FN(void, interruptQueries)(JNIEnv*, jobject) { kk::interruptQueries(); }
 FN(jobjectArray, query)(JNIEnv* env, jobject, jstring input, jint limit) {
   return jarr(env, kk::query(str(env, input), limit));
 }
