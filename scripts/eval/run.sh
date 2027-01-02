@@ -65,6 +65,12 @@ if [[ "${3:-}" = --profile ]]; then
   "$eval_bin" "$shared" "$work/profile" profile "$here/sentences.tsv" 2>"$work/engine.log"
   exit
 fi
+if [ "${3:-}" = --pause ]; then
+  mkdir -p "$work/pause"
+  printf '%s%s' "$base" "$builtin" > "$work/pause/rime_ice.custom.yaml"
+  "$eval_bin" "$shared" "$work/pause" pause "$here/sentences.tsv" 2>"$work/engine.log"
+  exit 0
+fi
 if [ "${3:-}" = --learning ]; then
   mkdir -p "$work/learning"
   printf '%s%s' "$base" "$builtin" > "$work/learning/rime_ice.custom.yaml"

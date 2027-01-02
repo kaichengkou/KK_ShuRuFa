@@ -54,11 +54,12 @@ jobs:
         id: width
         run: |
           set -euo pipefail
+          pause=$(scripts/eval/run.sh "$RUNNER_TEMP/host/kk_rime/kk_rime_eval" app/build/generated/rimeAssets/rime --pause | tee -a "$GITHUB_STEP_SUMMARY" | grep '^pause n')
           for width in 3 8 16 32; do
             scripts/eval/run.sh "$RUNNER_TEMP/host/kk_rime/kk_rime_eval" app/build/generated/rimeAssets/rime --profile "$width" |
               sed "s/^/width=$width /" | tee -a "$RUNNER_TEMP/widths" "$GITHUB_STEP_SUMMARY"
           done
-          echo "scores=$(awk -F'[= ]' '{printf "%s%s-%s-%s-%s-%s ",$2,substr($4,1,1),$8,$10,$16,$18}' "$RUNNER_TEMP/widths")" >> "$GITHUB_OUTPUT"
+          echo "scores=$pause $(awk -F'[= ]' '{printf "%s%s-%s-%s-%s-%s ",$2,substr($4,1,1),$8,$10,$16,$18}' "$RUNNER_TEMP/widths")" >> "$GITHUB_OUTPUT"
 
       - name: Download 万象
         run: |

@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <vector>
 #include "kk_touch.h"
+#include "kk_core.h"
 #include <cstring>
 #include <fstream>
 #include <sstream>
@@ -201,8 +202,57 @@ static int learning_test(RimeApi* api, const char* path) {
   return cases.empty() || !trained || losses > gains || plain != restored || weighted < 0;
 }
 
+// Exercise the actual scratch entry point against a live, unrelated composition.
+// Compare both menus at equal depth, without Android rescoring or a personal dictionary.
+static int pause_test(const char* path) {
+  kk::selectSchema("rime_ice");
+  kk::setOption("_kk_no_learning", true);
+  kk::setInput("nihao");
+  auto live = kk::input();
+  auto gen = kk::generation();
+  std::vector<std::string> original, after;
+  kk::candidates(10, &original, nullptr);
+  if (live != "nihao" || original.empty()) return 2;
+  std::ifstream in(path);
+  std::string line;
+  int count = 0, normal = 0, deep = 0, added = 0, lost = 0, different = 0;
+  while (std::getline(in, line)) {
+    auto cut = line.find('\t');
+    if (cut == std::string::npos || cut < 12 || cut > 80) continue;
+    auto raw = line.substr(0, cut), word = line.substr(cut+1);
+    if (raw.find_first_not_of("abcdefghijklmnopqrstuvwxyz") != std::string::npos) continue;
+    auto a = kk::query(raw, 32);
+    auto b = kk::refine(raw, "", "");
+    if (b.size() > 32 || kk_touch::deep_search || kk_touch::search_epoch) return 3;
+    bool x = std::find(a.begin(), a.end(), word) != a.end();
+    bool y = std::find(b.begin(), b.end(), word) != b.end();
+    ++count;
+    different += a != b;
+    normal += x;
+    deep += y;
+    added += y && !x;
+    lost += x && !y;
+  }
+  kk::candidates(10, &after, nullptr);
+  if (!normal || !deep || live != kk::input() || gen != kk::generation() || original != after) return 4;
+  const std::string example = "jintiantianqihenhao";
+  kk::setOption("_kk_private", true);
+  if (!kk::refine(example, "", "今天").empty()) return 5;
+  kk::setOption("_kk_private", false);
+  if (kk::refine(example, "", "今天").empty()) return 6;
+  printf("pause n%d normal%d deep%d added%d lost%d changed%d\n", count, normal, deep, added, lost, different);
+  return 0;
+}
+
 int main(int argc, char** argv) {
   if (argc < 5) { fprintf(stderr, "usage: %s shared user sentences|words tsv\n", argv[0]); return 2; }
+  if (strcmp(argv[3], "pause") == 0) {
+    kk::startup(argv[1], argv[2], true);
+    kk::joinMaintenance();
+    int status = pause_test(argv[4]);
+    kk::shutdown();
+    return status;
+  }
   rime_require_module_lua();
   rime_require_module_octagram();
   RimeApi* api = rime_get_api();
