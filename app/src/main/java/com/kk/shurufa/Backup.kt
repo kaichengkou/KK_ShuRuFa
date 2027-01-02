@@ -41,7 +41,7 @@ object Backup {
         var words = 0
         var phrases = 0
         val dicts = user.listFiles()?.filter { it.name.startsWith("kk_import") && it.name.endsWith(".dict.yaml") }.orEmpty()
-        val settings = toJson(prefs.sp) { !isSecret(it) }
+        val settings = toJson(prefs.sp) { !isSecret(it) && it != Prefs.ZH_ENHANCED }
         ZipOutputStream(out).use { z ->
             fun put(name: String, bytes: ByteArray) { z.putNextEntry(ZipEntry(name)); z.write(bytes); z.closeEntry() }
             put("manifest.json", JSONObject().put("app", "KK输入法").put("format", FORMAT)
@@ -87,7 +87,7 @@ object Backup {
         val prefs = Prefs(ctx)
         val user = RimeEngine.userDir(ctx).apply { mkdirs() }
         var settings = 0
-        entries["prefs.json"]?.let { b -> settings = fromJson(prefs.sp, JSONObject(String(b))) { !isSecret(it) } }
+        entries["prefs.json"]?.let { b -> settings = fromJson(prefs.sp, JSONObject(String(b))) { !isSecret(it) && it != Prefs.ZH_ENHANCED } }
         entries["state.json"]?.let { b -> fromJson(prefs.state, JSONObject(String(b))) { true } }
         // Rime merges every snapshot in its sync folder into its own dictionary
         val restore = File(user, "sync/$RESTORE_DIR").apply { deleteRecursively(); mkdirs() }

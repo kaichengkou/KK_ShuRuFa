@@ -177,6 +177,7 @@ class Prefs(context: Context) {
     /** 联想记忆: the associations learn what this person writes after what. */
     val zhPredictLearn get() = b(ZH_PREDICT_LEARN, true)
     val zhSentence get() = b(ZH_SENTENCE, true)
+    val zhEnhanced get() = b(ZH_ENHANCED, false)
     val zhSentenceFirst get() = b(ZH_SENTENCE_FIRST, false)
     val zhMixed get() = b(ZH_MIXED, true)
     /** 临时模式: nothing typed is learned or recorded, and the keyboard wears other colors. Kept in the state, not the settings. */
@@ -466,6 +467,7 @@ class Prefs(context: Context) {
         const val ZH_PREDICT = "zh_predict"
         const val ZH_PREDICT_LEARN = "zh_predict_learn"
         const val ZH_SENTENCE = "zh_sentence"
+        const val ZH_ENHANCED = "zh_enhanced"
         const val ZH_SENTENCE_FIRST = "zh_sentence_first"
         const val ZH_MIXED = "zh_mixed"
         const val INCOGNITO = "incognito"

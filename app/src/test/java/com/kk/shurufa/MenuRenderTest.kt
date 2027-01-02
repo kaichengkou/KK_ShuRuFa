@@ -68,6 +68,30 @@ class MenuRenderTest {
         assertEquals("Gemini 3 Flash（预览）", Llm.shortName("gemini-3-flash-preview"))
     }
 
+    @Test fun contextExampleFromRecordedMenu() {
+        val raw = "zhefujinyouyaodianma"
+        val cells = requireNotNull(javaClass.getResourceAsStream("/typing/sentence_fresh.tsv")).bufferedReader()
+            .useLines { rows -> rows.first { it.startsWith(raw + "\t") }.split('\t') }
+        val kb = KeyboardView(ctx, prefs).apply { setRows(LayoutRepo(ctx).keyboard("zh").rows) }
+        val bar = CandidateBar(ctx, prefs)
+        val f = frame(330, bar, kb)
+        val words = cells.drop(3)
+        val tones = com.kk.shurufa.ime.PinyinTones(ctx).apply { preload() }
+        val menu = com.kk.shurufa.ime.LocalMenu(ctx, tones)
+        fun show(name: String) {
+            val (shown, labels) = menu.arrange(7, raw, cells[2], words to emptyList(), true, false)
+            bar.showCandidates(cells[2], shown, labels)
+            save(name, f)
+        }
+        show("sentence_base37")
+        // Replay the enhancement verified by SentenceReplayTest, without downloading during CI.
+        val edit = com.kk.shurufa.ime.RescueIndex.Match(cells[1], cells[2].split(" "))
+        assertTrue(menu.refine(raw, 7, com.kk.shurufa.ime.PauseDecoder.Result(edit, 5f, false), words, false))
+        show("sentence_plus37")
+        assertEquals(edit, menu.corrected(1, raw))
+        assertEquals(0, menu.original(0))
+    }
+
     @Test fun menus() {
         val kb = KeyboardView(ctx, prefs).apply { setRows(LayoutRepo(ctx).keyboard("zh").rows) }
         val bar = CandidateBar(ctx, prefs)

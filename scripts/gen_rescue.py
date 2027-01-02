@@ -17,7 +17,32 @@ def bucket(key):
     return ((key * 0x9E3779B97F4A7C15) >> 48) & 65535
 
 
+def build_pairs(src, target):
+    # Use the full syllable boundary, e.g. xi an is not xian.
+    pairs = {}
+    with (src / 'base.dict.yaml').open(encoding='utf-8') as f:
+        for line in f:
+            parts = line.rstrip().split('\t')
+            if len(parts) != 3:
+                continue
+            word, reading, weight = parts
+            if (not re.fullmatch('[\u3400-\u9fff]{2}', word) or
+                    not re.fullmatch('[a-z]{1,6} [a-z]{1,6}', reading)
+                    or not weight.isdigit() or int(weight) < 800):
+                continue
+            pairs.setdefault(reading, []).append((int(weight), word))
+    with target.open('wb') as f:
+        for reading in sorted(pairs, key=lambda key: tuple(map(code, key.split()))):
+            # Two 30-bit keys, followed by up to 12 words ordered by frequency.
+            a, b = reading.split()
+            words = sorted(pairs[reading], reverse=True)[:12]
+            f.write(struct.pack('>QB', code(a) << 30 | code(b), len(words)))
+            for _, word in words:
+                f.write(word.encode('utf-16be'))
+
+
 def build(src, target):
+    build_pairs(src, target.with_name('pairs.kki'))
     entries = {}
     for name in ('base', 'ext', '8105'):
         with (src / (name + '.dict.yaml')).open(encoding='utf-8') as f:

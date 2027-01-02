@@ -19,8 +19,8 @@ android {
         applicationId = "com.kk.shurufa"
         minSdk = 26
         targetSdk = 35
-        versionCode = 103
-        versionName = "0.36.0"
+        versionCode = 104
+        versionName = "0.37.0"
         ndk { abiFilters += abis }
         externalNativeBuild {
             cmake { arguments += listOf("-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release") }
@@ -135,7 +135,7 @@ val prepareRescueData by tasks.registering(Exec::class) {
     val source = rootProject.file("rime-data/rime-ice/cn_dicts")
     val out = rescueAssets.get().file("rescue.kki").asFile
     inputs.files(script, source.resolve("8105.dict.yaml"), source.resolve("base.dict.yaml"), source.resolve("ext.dict.yaml"))
-    outputs.file(out)
+    outputs.files(out, out.resolveSibling("pairs.kki"))
     doFirst { out.parentFile.mkdirs() }
     commandLine("python3", script, source, out)
 }

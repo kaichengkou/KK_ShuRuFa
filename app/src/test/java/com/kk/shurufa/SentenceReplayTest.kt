@@ -20,6 +20,81 @@ class SentenceReplayTest {
     }
     private val model by lazy { SentenceModel(context.assets.open("data/sentence.kkm"), grammar) }
 
+    @Test fun pairsKeepAlternativesBeyondTheMostFrequentWord() {
+        val pairs = PhrasePairs(context.assets.open("pairs.kki").use { it.readBytes() })
+        assertTrue(pairs.words("mian", "guan").containsAll(listOf("面馆", "免冠")))
+        assertTrue(pairs.words("yao", "dian").contains("药店"))
+        assertTrue(pairs.words("x", "xxxxx").isEmpty())
+    }
+
+    @Test fun compareOptionalContextDecoderWithOriginalMenus() {
+        val source = System.getenv("KK_SENTENCE_DIR")
+        org.junit.Assume.assumeTrue("Optional UER weights", source != null)
+        val dir = SentencePack.dir(context)
+        dir.mkdirs()
+        for (suffix in listOf("onnx", "vocab")) {
+            val part = java.io.File(source, "t9_sentence." + suffix).copyTo(java.io.File(dir, "part"), true)
+            SentencePack.verify(dir, part, suffix)
+        }
+        SentencePack.expand(dir)
+        assertTrue(SentencePack.present(dir))
+        val pairs = PhrasePairs(context.assets.open("pairs.kki").use { it.readBytes() })
+        val table = context.assets.open("rime/cn_dicts/8105.dict.yaml").bufferedReader().useLines { SyllableChars.read(it) }
+        val chars = { s: String -> table[SyllableChars.spelled(s)].orEmpty() }
+        var eligible = 0; var offered = 0; var hits = 0; var losses = 0
+        var gains = 0; var regressions = 0; var unlisted = 0
+        val index = RescueIndex(java.nio.ByteBuffer.wrap(context.assets.open("rescue.kki").use { it.readBytes() }))
+        val fallback = PauseDecoder(model, chars, index::phrase)
+        val counts = IntArray(8)
+        val examples = mutableListOf<String>()
+        ContextDecoder(dir, pairs).use { engine ->
+            assertNull(engine.suggest("我想和咖啡", listOf("wo","xiang","he","ka","fei"), chars, tones::fullReading) { true })
+            for (r in rows("sentence") + rows("sentence_blind") + rows("sentence_fresh")) {
+                val sounds = Preedit.syllables(r.preedit)
+                val first = r.words.first()
+                if (sounds.joinToString("") != r.raw || !tones.fullReading(first, sounds) || first.length !in 5..24) continue
+                eligible++
+                val enhanced = engine.suggest(first, sounds, chars, tones::fullReading) { false }
+                val plain = fallback.decode("", r.words, listOf(TouchSentence.Reading(sounds, 0, sounds.size)),
+                    tones::fullReading, null, { false })
+                for (n in 0..1) {
+                    val menu = LocalMenu(context, tones)
+                    for (i in r.raw.indices) menu.record(r.raw.take(i), r.raw[i], null)
+                    fun page() = menu.arrange(7, r.raw, r.preedit, r.words to r.comments, true, false,
+                        model = model, allowFirst = true).first
+                    val choice = if (n == 0) plain else enhanced ?: plain
+                    page()
+                    if (choice != null && menu.trace(r.raw, 7, r.preedit, deep = true) != null &&
+                        menu.refine(r.raw, 7, choice, r.words, true)) counts[4*n]++
+                    val shown = page()
+                    if (r.target in shown.take(2)) counts[4*n+1]++
+                    if (first != r.target && shown[0] == r.target) counts[4*n+2]++
+                    if (first == r.target && shown[0] != first) counts[4*n+3]++
+                    if (n == 1 && r.target !in r.words && r.target in shown.take(2)) examples += r.target
+                }
+                val result = enhanced ?: continue
+                val choice = result.match.word
+                assertTrue(tones.fullReading(choice, sounds))
+                offered++
+                if (choice == r.target) {
+                    hits++
+                    if (choice !in r.words) unlisted++
+                    if (result.promote) gains++
+                } else if (first == r.target) {
+                    losses++
+                    if (result.promote) regressions++
+                }
+            }
+        }
+        SentencePack.remove(dir)
+        assertFalse(SentencePack.present(dir))
+        println("uer eligible=$eligible offered=$offered hits=$hits losses=$losses unlisted=$unlisted gains=$gains regressions=$regressions")
+        println("uer menus=" + counts.toList() + " examples=" + examples)
+        assertTrue("这附近有药店吗" in examples)
+        assertTrue(counts[5] > counts[1] && counts[6] > counts[2] && counts[7] <= counts[3])
+        assertTrue(hits >= 15 && gains > regressions && regressions <= 1)
+    }
+
     @Test fun pausedWordSearchCanBuildAnUnlistedSentenceAndCancel() {
         val sounds = listOf("jin", "tian", "tian", "qi", "bu", "cuo")
         val letters = mapOf("jin" to "今金", "tian" to "田天填", "qi" to "气起", "bu" to "不", "cuo" to "错")

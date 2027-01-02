@@ -47,6 +47,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kk.shurufa.Prefs
+import com.kk.shurufa.ime.Background
+import com.kk.shurufa.ime.SentencePack
 import com.kk.shurufa.keyboard.Key
 import com.kk.shurufa.keyboard.KeyOverride
 import com.kk.shurufa.keyboard.LayoutRepo
@@ -118,7 +120,8 @@ internal fun ChinesePage(prefs: Prefs, openDict: () -> Unit) {
         }
         Toggle(prefs, Prefs.ZH_PREDICT, "联想", "上屏后推荐下一个词", true)
         Toggle(prefs, Prefs.ZH_SENTENCE, "离线整句重排", "打全拼时结合前后文，把更合适的同音句提到第二位。只在本机计算", true)
-        Reveal(watch(prefs, Prefs.ZH_SENTENCE) { it.getBoolean(Prefs.ZH_SENTENCE, true) }, "允许整句成为首选") {
+        Reveal(watch(prefs, Prefs.ZH_SENTENCE) { it.getBoolean(Prefs.ZH_SENTENCE, true) }, "允许整句成为首选", "整句增强") {
+            ContextModelRow(prefs)
             Toggle(prefs, Prefs.ZH_SENTENCE_FIRST, "允许整句成为首选", "把握较大时排第一，空格直接上屏，原首选留在旁边", false)
         }
         Toggle(prefs, Prefs.ZH_PREDICT_LEARN, "联想记住我的习惯", "记住你选过的词和搭配，用在联想、整句和听写里。只存在本机", true)
@@ -289,4 +292,57 @@ private fun KeyEditDialog(k: Key, onDismiss: () -> Unit, onSave: (KeyOverride?) 
             }
         },
     )
+}
+
+// Keep progress across page changes. Only the settings button can start a network job.
+private object ContextDownload {
+    var progress by mutableStateOf<Int?>(null)
+    var error by mutableStateOf(false)
+    @Volatile var stop = false
+}
+
+@Composable
+private fun ContextModelRow(prefs: Prefs) {
+    val app = LocalContext.current.applicationContext
+    val enabled = watch(prefs, Prefs.ZH_ENHANCED) { it.getBoolean(Prefs.ZH_ENHANCED, false) }
+    val job = ContextDownload
+    val progress = job.progress
+    val action = when {
+        progress == -1 -> "正在移除"
+        progress != null -> "取消下载 $progress%"
+        enabled -> "停用并移除"
+        job.error -> "重试下载"
+        else -> "下载并启用"
+    }
+    val note = when {
+        job.error -> "操作未完成，请检查网络和可用空间后重试"
+        enabled -> "打完长句稍停，结合上下文补出同音字词。只在本机运行"
+        else -> "用整句话判断同音字词。模型来自 CyIME，约 35 MB，输入内容留在本机"
+    }
+    LinkRow("整句增强", action, sub = note, icon = null, enabled = progress != -1) {
+        if (job.progress != null) {
+            if (job.progress != -1) job.stop = true
+            return@LinkRow
+        }
+        job.progress = if (enabled) -1 else 0
+        job.error = false
+        job.stop = false
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        Background.download({
+            runCatching {
+                val dir = SentencePack.dir(app)
+                if (enabled) SentencePack.remove(dir)
+                else {
+                    SentencePack.download(dir, { value ->
+                        main.post { job.progress = (value * 100).toInt().coerceIn(0, 99) }
+                    }, { job.stop })
+                    if (job.stop) SentencePack.remove(dir)
+                }
+            }.isSuccess
+        }) { success ->
+            job.progress = null
+            job.error = !success && !job.stop
+            if (success && !job.stop) prefs.put(Prefs.ZH_ENHANCED, !enabled)
+        }
+    }
 }

@@ -67,6 +67,7 @@ internal object SettingsSearch {
         Findable("chinese", "候选里带 emoji", "表情"),
         Findable("chinese", "联想", "下一个词 预测 推荐"),
         Findable("chinese", "离线整句重排", "同音字 长句 模型"),
+        Findable("chinese", "整句增强", "下载 同音字 上下文 模型"),
         Findable("chinese", "允许整句成为首选", "同音字 长句"),
         Findable("chinese", "联想记住我的习惯", "学习 记忆 隐私"),
         Findable("chinese", "按键纠错", "按错 漏按 模糊"),

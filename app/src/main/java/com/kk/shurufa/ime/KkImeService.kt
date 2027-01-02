@@ -346,9 +346,10 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
 
     override fun onDestroy() {
         detachMetrics()
-        decoderWorker.shutdownNow()
-        dropSelectionOffer()
         cancelTouchSentence()
+        releaseContextDecoder()
+        decoderWorker.shutdown()
+        dropSelectionOffer()
         settleForget(cancel = true)
         draft = null
         touchPath.clear()
@@ -393,6 +394,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             // in use now are let go, what they learned saved; they load again on first use
             wordTables.trim(keep = curLang)
             weights.trim()
+            releaseContextDecoder()
             mixedLexicon.trim()
         }
     }
@@ -418,7 +420,14 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
                 predictions = emptyList()
                 refreshLocalMenu()
             }
+            Prefs.ZH_ENHANCED -> {
+                cancelTouchSentence()
+                releaseContextDecoder()
+                refreshLocalMenu()
+            }
             Prefs.ZH_PREDICT_LEARN, Prefs.ZH_SENTENCE -> {
+                cancelTouchSentence()
+                if (!prefs.zhSentence) releaseContextDecoder()
                 if (prefs.zhPredictLearn) zhMemory.load()
                 if (prefs.zhPredictLearn && prefs.zhSentence) personalLm.load() else personalLm.save()
                 if (!prefs.zhSentence) weights.trim() else if (!SharkLife.saver) weights.load(prefs.grammar)
@@ -1655,6 +1664,42 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
 
     // Independent of the native key queue. A new key cancels search at the next beam expansion.
     private val decoderWorker = Background.serial("kk-sentence")
+    // Owned by decoderWorker. The UI never waits for a model load, inference or close.
+    @Volatile private var contextUsed = false
+    private var contextDecoder: ContextDecoder? = null
+    private var contextUnavailable = false
+    private fun releaseContextDecoder() {
+        if (contextUsed && !decoderWorker.isShutdown) decoderWorker.execute {
+            runCatching { contextDecoder?.close() }
+            contextDecoder = null
+            contextUnavailable = false
+            contextUsed = false
+        }
+    }
+
+    private fun enhancedSentence(word: String, sounds: List<String>, chars: SyllableChars,
+                                 tones: PinyinTones, ticket: Long): PauseDecoder.Result? {
+        if (contextUnavailable || ticket != sentenceTicket) return null
+        contextUsed = true
+        if (ticket != sentenceTicket) return null
+        return try {
+            val engine = contextDecoder ?: run {
+                val dir = SentencePack.dir(applicationContext)
+                check(SentencePack.present(dir))
+                val pairs = PhrasePairs(assets.open("pairs.kki").use { it.readBytes() })
+                if (ticket != sentenceTicket) return null
+                ContextDecoder(dir, pairs).also { contextDecoder = it }
+            }
+            engine.suggest(word, sounds, chars::of, tones::fullReading) { ticket != sentenceTicket }
+        } catch (_: Exception) {
+            contextUnavailable = true
+            null
+        } catch (_: LinkageError) {
+            contextUnavailable = true
+            null
+        }
+    }
+
     private fun scheduleTouchSentence() {
         cancelTouchSentence()
         val raw = PinyinKeys.input()
@@ -1680,8 +1725,22 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             val correct = prefs.zhCorrection
             val chars = syllableChars
             val path = if (correct) touchPath.forCode(raw) else ""
+            val enhance = model != null && prefs.zhEnhanced && aligned && original.size in 5..24
             fun decode(deep: List<String>) = decoderWorker.execute {
                 if (ticket != sentenceTicket) return@execute
+                if (enhance) {
+                    val choice = enhancedSentence(displayed.first(), original, chars, tones, ticket)
+                    if (ticket != sentenceTicket) return@execute
+                    if (choice != null) {
+                        val defended = personal != null &&
+                            personal.score(before, displayed.first()) > personal.score(before, choice.match.word)
+                        handler.post {
+                            if (current() && prefs.zhSentence && prefs.zhEnhanced &&
+                                localMenu.refine(raw, gen, choice, displayed, prefs.zhSentenceFirst && !defended)) syncBar()
+                        }
+                        return@execute
+                    }
+                }
                 val readings = if (correct) tones.touch.suggest(trace, deep = model != null) else emptyList()
                 if (model != null) {
                     val options = buildList {
@@ -1718,7 +1777,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             }
             // The foreground beam is cheaper at eight. Only a quiet, sufficiently long
             // composition warrants a second native session and its wider 32-line beam.
-            if (model != null && raw.length >= 12 && (aligned || trace.strength.any { it >= 4 })) {
+            if (model != null && raw.length >= 12 && ((!enhance && aligned) || trace.strength.any { it >= 4 })) {
                 RimeEngine.whenReady {
                     if (ticket != sentenceTicket) return@whenReady
                     val deep = RimeBridge.refine(raw, path, before).toList()
