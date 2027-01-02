@@ -349,6 +349,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
         cancelTouchSentence()
         releaseContextDecoder()
         decoderWorker.shutdown()
+        localMenu.dropVocabulary()
         dropSelectionOffer()
         settleForget(cancel = true)
         draft = null
@@ -394,6 +395,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             // in use now are let go, what they learned saved; they load again on first use
             wordTables.trim(keep = curLang)
             weights.trim()
+            localMenu.dropVocabulary()
             releaseContextDecoder()
             mixedLexicon.trim()
         }
@@ -427,7 +429,10 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             }
             Prefs.ZH_PREDICT_LEARN, Prefs.ZH_SENTENCE -> {
                 cancelTouchSentence()
-                if (!prefs.zhSentence) releaseContextDecoder()
+                if (!prefs.zhSentence) {
+                    releaseContextDecoder()
+                    localMenu.dropVocabulary()
+                } else if (isZh && wordsHere && !SharkLife.saver) localMenu.prepareVocabulary(syllableChars)
                 if (prefs.zhPredictLearn) zhMemory.load()
                 if (prefs.zhPredictLearn && prefs.zhSentence) personalLm.load() else personalLm.save()
                 if (!prefs.zhSentence) weights.trim() else if (!SharkLife.saver) weights.load(prefs.grammar)
@@ -1065,9 +1070,14 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     }
 
     private fun onRimeState(s: RimeEngine.State) {
+        cancelTouchSentence()
+        localMenu.dropVocabulary()
         if (s == RimeEngine.State.READY) {
             applyRimeOptions()
-            if (isZh && prefs.zhSentence && !SharkLife.saver) weights.load(prefs.grammar)
+            if (isZh && prefs.zhSentence && !SharkLife.saver) {
+                weights.load(prefs.grammar)
+                if (wordsHere) localMenu.prepareVocabulary(syllableChars)
+            }
         }
         syncBar()
     }
@@ -1627,6 +1637,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     }
 
     private fun prepareChineseModels() {
+        if (prefs.zhSentence && !SharkLife.saver && RimeEngine.ready) localMenu.prepareVocabulary(syllableChars)
         if (prefs.zhSentence && !SharkLife.saver) weights.load(prefs.grammar)
         if (prefs.zhMixed) {
             val enabled = prefs.languages
@@ -1686,11 +1697,14 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             val engine = contextDecoder ?: run {
                 val dir = SentencePack.dir(applicationContext)
                 check(SentencePack.present(dir))
-                val pairs = PhrasePairs(assets.open("pairs.kki").use { it.readBytes() })
+                val pairs = localMenu.vocabulary?.pairs ?: PhrasePairs(assets.open("pairs.kki").use { it.readBytes() })
                 if (ticket != sentenceTicket) return null
                 ContextDecoder(dir, pairs).also { contextDecoder = it }
             }
-            engine.suggest(word, sounds, chars::of, tones::fullReading) { ticket != sentenceTicket }
+            val vocab = localMenu.vocabulary
+            engine.suggest(word, sounds, chars::of, { text, parts ->
+                tones.fullReading(text, parts) && vocab?.damages(word, text) != true
+            }) { ticket != sentenceTicket }
         } catch (_: Exception) {
             contextUnavailable = true
             null
@@ -1703,7 +1717,7 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
     private fun scheduleTouchSentence() {
         cancelTouchSentence()
         val raw = PinyinKeys.input()
-        if (raw.length !in 6..80 || !touchSentenceAllowed()) return
+        if (raw.length !in 4..80 || !touchSentenceAllowed()) return
         val ticket = sentenceTicket
         val gen = PinyinKeys.generation()
         fun current() = ticket == sentenceTicket && touchSentenceAllowed() &&
@@ -1728,21 +1742,28 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
             val enhance = model != null && prefs.zhEnhanced && aligned && original.size in 5..24
             fun decode(deep: List<String>) = decoderWorker.execute {
                 if (ticket != sentenceTicket) return@execute
-                if (enhance) {
-                    val choice = enhancedSentence(displayed.first(), original, chars, tones, ticket)
-                    if (ticket != sentenceTicket) return@execute
-                    if (choice != null) {
-                        val defended = personal != null &&
-                            personal.score(before, displayed.first()) > personal.score(before, choice.match.word)
-                        handler.post {
-                            if (current() && prefs.zhSentence && prefs.zhEnhanced &&
-                                localMenu.refine(raw, gen, choice, displayed, prefs.zhSentenceFirst && !defended)) syncBar()
-                        }
-                        return@execute
+                val vocab = localMenu.vocabulary.takeIf { model != null }
+                val first = displayed.first()
+                fun cancelled() = ticket != sentenceTicket
+                fun accept(choice: PauseDecoder.Result?, enhanced: Boolean = false, checked: Boolean = false): Boolean {
+                    if (choice == null || (!checked && vocab?.damages(first, choice.match.word) == true)) return false
+                    val defended = personal != null &&
+                        personal.score(before, first) > personal.score(before, choice.match.word)
+                    handler.post {
+                        if (current() && prefs.zhSentence && (!enhanced || prefs.zhEnhanced) &&
+                            localMenu.refine(raw, gen, choice, displayed, prefs.zhSentenceFirst && !defended)) syncBar()
                     }
+                    return true
+                }
+                val lexical = if (model != null) vocab?.suggest(first, raw, original, model, ::cancelled) else null
+                if (cancelled()) return@execute
+                if (lexical != null && lexical.margin >= 5f && accept(lexical, checked = true)) return@execute
+                if (enhance) {
+                    val choice = enhancedSentence(first, original, chars, tones, ticket)
+                    if (cancelled() || accept(choice, true)) return@execute
                 }
                 val readings = if (correct) tones.touch.suggest(trace, deep = model != null) else emptyList()
-                if (model != null) {
+                if (model != null && raw.length >= 6) {
                     val options = buildList {
                         if (aligned) add(TouchSentence.Reading(original, 0, original.size))
                         addAll(readings.filter { it.edits > 0 || !aligned })
@@ -1750,28 +1771,39 @@ class KkImeService : InputMethodService(), Host, KeyboardListener, CandidateBar.
                     val result = PauseDecoder(model, chars::of, { lexicon?.phrase(it) }).decode(
                         before, displayed, options, tones::fullReading,
                         personal?.let { history -> { text -> history.score(before, text) } },
-                        { ticket != sentenceTicket }, deep)
-                    if (ticket != sentenceTicket) return@execute
-                    if (result != null) {
-                        handler.post {
-                            if (current() && prefs.zhSentence &&
-                                localMenu.refine(raw, gen, result, displayed, prefs.zhSentenceFirst)) syncBar()
-                        }
-                        return@execute
-                    }
+                        ::cancelled, deep)
+                    if (cancelled() || accept(result)) return@execute
                 }
-                // One bounded scratch lookup for an unambiguous misspelling.
-                if (!correct || aligned || readings.any { it.edits == 0 }) return@execute
-                val best = readings.firstOrNull() ?: return@execute
-                if (readings.getOrNull(1)?.cost == best.cost || ticket != sentenceTicket) return@execute
+                if (accept(lexical)) return@execute
+                // Requery only complete repairs. No synchronous key work, and no
+                // rewriting an already complete spelling just because a letter fits.
+                if (!correct || aligned || readings.any { it.edits == 0 } || cancelled()) return@execute
+                val repaired = if (model != null) tones.touch.repair(trace,
+                    { a,b -> vocab?.pairs?.words(a,b)?.isNotEmpty() == true || lexicon?.phrase(listOf(a,b)) != null },
+                    ::cancelled) else emptyList()
+                val paths = (readings + repaired).distinctBy { it.spelling }.take(3)
+                if (paths.isEmpty() || cancelled()) return@execute
+                if (model == null && paths.getOrNull(1)?.cost == paths[0].cost) return@execute
                 RimeEngine.whenReady {
-                    if (ticket != sentenceTicket) return@whenReady
-                    val possible = RimeBridge.query(best.spelling, 6).toList()
-                    handler.post {
-                        if (current() && prefs.zhCorrection) {
-                            val match = possible.firstOrNull { tones.fullReading(it, best.sounds) } ?: return@post
-                            if (localMenu.offer(raw, gen, RescueIndex.Match(match, best.sounds), displayed)) syncBar()
+                    var best: RescueIndex.Match? = null
+                    var score = Float.NEGATIVE_INFINITY
+                    for ((rank, pathChoice) in paths.withIndex()) {
+                        if (cancelled()) return@whenReady
+                        val possible = RimeBridge.query(pathChoice.spelling, 6)
+                        val word = possible.firstOrNull { tones.fullReading(it, pathChoice.sounds) } ?: continue
+                        if (word in displayed || vocab?.damages(first, word) == true) continue
+                        var evidence = 0f
+                        if (model != null) for (i in 1 until word.length)
+                            evidence += model.continuation(word.substring(maxOf(0,i-4),i), word[i])
+                        val value = evidence - rank * .65f - pathChoice.edits
+                        if (value > score) {
+                            best = RescueIndex.Match(word, pathChoice.sounds)
+                            score = value
                         }
+                    }
+                    val match = best ?: return@whenReady
+                    handler.post {
+                        if (current() && prefs.zhCorrection && localMenu.offer(raw, gen, match, displayed)) syncBar()
                     }
                 }
             }

@@ -111,7 +111,7 @@ internal class ContextDecoder(dir: File, private val pairs: PhrasePairs) : AutoC
             masks(first, batch) { i, values, start ->
                 val base = values[start + token[first[i].code]]
                 scores[i] = base
-                if (base > -4f) return@masks
+                if (base > -2f) return@masks
                 var best = base
                 var runner = base
                 var proposed = first[i]
@@ -123,7 +123,7 @@ internal class ContextDecoder(dir: File, private val pairs: PhrasePairs) : AutoC
                     if (value > best) { runner = best; best = value; proposed = c }
                     else if (value > runner) runner = value
                 }
-                if (best - base >= 4f && best - runner >= 1f) {
+                if (best - base >= 2f && best - runner >= 1f) {
                     val word = first.replaceRange(i, i + 1, proposed.toString())
                     if (valid(word, sounds)) changes += Change(word, best - base, true)
                 }
@@ -156,7 +156,35 @@ internal class ContextDecoder(dir: File, private val pairs: PhrasePairs) : AutoC
         }
         if (cancelled()) return null
         val best = changes.maxByOrNull { it.gain } ?: return null
-        val strong = best.single && best.gain >= 6f && changes.size == 1
+        // Disjoint edits must still win when scored inside the combined sentence.
+        // Include a weaker second homophone only with a strong independent anchor.
+        if (best.gain >= 4f && changes.size > 1) {
+            val combined = first.toCharArray()
+            val positions = ArrayList<Int>()
+            for (change in changes.sortedByDescending { it.gain }) {
+                val edits = first.indices.filter { first[it] != change.word[it] }
+                if (positions.size + edits.size > 4 || edits.any { it in positions }) continue
+                for (i in edits) {
+                    combined[i] = change.word[i]
+                    positions += i
+                }
+            }
+            val word = String(combined)
+            if (word != best.word && !cancelled() && valid(word, sounds)) {
+                var joint = 0f
+                var safe = true
+                masks(word, positions) { i, values, start ->
+                    val gain = values[start + token[word[i].code]] - values[start + token[first[i].code]]
+                    if (!gain.isFinite() || gain < 2.7f) safe = false
+                    joint += gain
+                }
+                if (cancelled()) return null
+                if (safe && joint > best.gain + 1.5f)
+                    return PauseDecoder.Result(RescueIndex.Match(word, sounds), joint, false)
+            }
+        }
+        if (best.gain < 4f) return null
+        val strong = best.single && best.gain >= 6f && changes.count { it.gain >= 4f } == 1
         return PauseDecoder.Result(RescueIndex.Match(best.word, sounds), best.gain, strong)
     }
 }

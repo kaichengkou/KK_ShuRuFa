@@ -76,6 +76,14 @@ object FakeRime {
         RimeEngine::class.java.getDeclaredField("state").apply { isAccessible = true }.set(null, RimeEngine.State.READY)
     }
 
+    /** Grammar-only tests share a Robolectric sandbox with editors without JNI shadows. */
+    fun <T> whileReady(block: () -> T): T {
+        val state = RimeEngine::class.java.getDeclaredField("state").apply { isAccessible = true }
+        val previous = RimeEngine.state
+        state.set(null, RimeEngine.State.READY)
+        return try { block() } finally { state.set(null, previous) }
+    }
+
     fun menu(): List<Entry> {
         if (input.isEmpty()) return emptyList()
         val out = table.filter { it.pinyin == input }.toMutableList()

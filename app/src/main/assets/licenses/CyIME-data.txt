@@ -1,0 +1,7 @@
+The full-pinyin vocabulary uses these CyIME data files, distributed under the
+GNU GPL v3 (see CyIME-GPL-3.0.txt). Copyright belongs to CyIME contributors.
+Source revision bd4631c52619bcbc3067f6397324213d0266d926:
+https://github.com/Cyletix/CyIME/blob/bd4631c52619bcbc3067f6397324213d0266d926/app/src/main/assets/rime_chinese/cyime_given_names.txt
+https://github.com/Cyletix/CyIME/blob/bd4631c52619bcbc3067f6397324213d0266d926/app/data/cyime_domain_terms.tsv
+The second file is packaged as cyime_domain_terms.txt. KK builds a local
+full-pinyin index at runtime. Personal dictionary entries are not distributed.

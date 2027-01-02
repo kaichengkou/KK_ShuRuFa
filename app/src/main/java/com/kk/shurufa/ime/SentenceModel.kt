@@ -95,6 +95,26 @@ internal class SentenceModel(stream: InputStream, private val grammar: SentenceG
         return 0f
     }
 
+    /** Count only n-grams crossing a changed boundary. A common word on its
+     * own is not evidence that an existing syllable should be split in two. */
+    fun spanGain(text: String, from: Int, end: Int, replacement: String): Float {
+        val dict = grammar ?: return 0f
+        fun evidence(word: String): Float {
+            val left = text.take(from).takeLast(3)
+            val s = left + word + text.drop(end).take(3)
+            val a = left.length
+            val b = a + word.length
+            var best = 0f
+            for (start in 0 until b) for (stop in maxOf(start + 3, a + 1)..minOf(s.length, start + 5)) {
+                if (start >= a && stop <= b) continue
+                val gain = (dict.value(s, start, stop) - 66000) / 10000f
+                if (gain > best) best = gain
+            }
+            return best
+        }
+        return evidence(replacement) - evidence(text.substring(from, end))
+    }
+
     /** Compare each substitution in both surrounding contexts. No cross-reading logits. */
     fun sentenceGain(before: String, first: String, word: String): Float {
         if (word.length != first.length) return 0f

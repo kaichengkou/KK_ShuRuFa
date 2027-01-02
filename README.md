@@ -19,6 +19,8 @@
 
 ### 中文
 
+- **[0.38 全拼改句、切分和专名](docs/design-0.38.md)**。输入完整拼音稍停，原本切成「我去先」的输入可以补出「我去西安」。整句重排会参考常用姓名、自定义短语和术语。打开整句增强后，还能复核同一句里多处同音字的替换。
+
 - **[0.37 整句增强](docs/design-0.37.md)**。在「中文 → 离线整句重排 → 整句增强」点「下载并启用」，约 35 MB。输完全拼后稍停，键盘会结合整句找同音字词，包括原列表里没有的词。默认放第二位，不上传输入内容。
 
 - **[0.36 停顿补句与重拼预览](docs/design-0.36.md)**。连续打字时保留 8 条整句，长句停顿后按需再搜 32 条。上滑改字时，可以在原句里预览局部重拼的结果。
@@ -122,6 +124,7 @@ cd KK_ShuRuFa
 | 项目 | 用途 | 许可 |
 | --- | --- | --- |
 | [librime](https://github.com/rime/librime)、[librime-lua](https://github.com/hchunhui/librime-lua)、[librime-octagram](https://github.com/lotem/librime-octagram) | 中文输入引擎 | BSD-3-Clause / BSD-3-Clause / GPL-3.0 |
+| [CyIME](https://github.com/Cyletix/CyIME) | 常用姓、名、称呼与输入法领域词表，见 [来源](app/src/main/assets/licenses/CyIME-data.txt) | GPL-3.0 |
 | [雾凇拼音 rime-ice](https://github.com/iDvel/rime-ice) | 中文词库与方案 | GPL-3.0 |
 | [八股文 rime-octagram-data](https://github.com/lotem/rime-octagram-data) | 语法模型与中文联想 | LGPL-3.0 |
 | [OpenCC](https://github.com/BYVoid/OpenCC) | 简繁转换 | Apache-2.0 |

@@ -15,10 +15,59 @@ class SentenceReplayTest {
     private val tones by lazy { PinyinTones(context).apply { preload() } }
     private val grammar by lazy {
         FakeRime.deployGrammar(context)
-        FakeRime.ready()
-        requireNotNull(SentenceGrammar.open(context))
+        FakeRime.whileReady { requireNotNull(SentenceGrammar.open(context)) }
     }
     private val model by lazy { SentenceModel(context.assets.open("data/sentence.kkm"), grammar) }
+
+    @Test fun fullPinyinKeepsAlternativeBoundariesAndRecoversTwoSlips() {
+        fun trace(s: String) = TouchSentence.Trace(s, CharArray(s.length), CharArray(s.length), IntArray(s.length))
+        val cuts = tones.touch.suggest(trace("woquxian"), deep = true).map { it.sounds }
+        assertTrue(cuts.toString(), listOf("wo","qu","xi","an") in cuts && listOf("wo","qu","xian") in cuts)
+        assertEquals(listOf("wo","qu","xi","an"), tones.align("我去西安","woquxian"))
+        assertNull(tones.align("我去西安","woquxianx"))
+        val pairs = PhrasePairs(context.assets.open("pairs.kki").use { it.readBytes() })
+        fun repaired(raw: String) = tones.touch.repair(trace(raw),
+            { a,b -> pairs.words(a,b).isNotEmpty() }, { false }).map { it.spelling }
+        for (raw in listOf("jintaintianqibucou", "jintintianqibcuo")) {
+            val result = repaired(raw)
+            assertTrue(raw + " " + result, "jintiantianqibucuo" in result)
+        }
+        assertTrue(repaired("jintiantianqibucuo").isEmpty())
+        assertTrue(tones.touch.repair(trace("jintaintianqibucou"), { _,_ -> true }, { true }).isEmpty())
+    }
+
+    @Test fun fullPinyinSuggestsNamesTermsAndBoundaryChangesWithoutTakingFirst() {
+        val lex = FullPinyinLexicon.load(context, tones, { s -> if (s == "xian") listOf("先") else emptyList() })
+        fun check(first: String, raw: String, target: String) {
+            val sounds = tones.align(first, raw).orEmpty()
+            val found = lex.suggest(first,raw,sounds,model) { false }
+            assertEquals(first, target, found?.match?.word)
+            assertFalse(found!!.promote)
+            assertEquals(raw, found.match.spelling)
+        }
+        check("先","xian","西安")
+        check("我去先","woquxian","我去西安")
+        check("西安","xian","先")
+        for (text in listOf("长安街就在前面","去长安看朋友","今天的会议改到下午了","请问林医生明天上午出诊吗","现在用手机支付而不是现金","这里非常安静")) {
+            val syllables = text.map { if (it == '长') "chang" else tones.reading(it)!!.first }
+            val pick = lex.suggest(text,syllables.joinToString(""),syllables,model) { false }
+            assertNull(text + " -> " + pick, pick)
+        }
+        check("反感","fangan","方案")
+        check("张小名今天来了","zhangxiaomingjintianlaile","张小明今天来了")
+        check("张小明今天来了","zhangxiaomingjintianlaile","张晓明今天来了")
+        check("请立即按话给我回电话","qinglijianhuageiwohuidianhua","请李建华给我回电话")
+        check("我和周子寒去吃饭","wohezhouzihanquchifan","我和周子涵去吃饭")
+        val typed = "wo men yan jiu jing ge shi pei".split(" ")
+        assertEquals("我们研究晶格失配", lex.suggest("我们研究经核实陪", typed.joinToString(""), typed, model) { false }?.match?.word)
+        check("计算能带结够","jisuannengdaijiegou","计算能带结构")
+        lex.term("张小明","zhangxiaoming",12f)
+        check("张小名今天来了","zhangxiaomingjintianlaile","张小明今天来了")
+        assertTrue(lex.damages("张小明今天来了","张晓明今天来了"))
+        assertTrue(lex.damages("计算能带结构","计算能带解构"))
+        assertFalse(lex.damages("计算能带结构","比较能带结构"))
+        assertNull(lex.suggest("先","xian", listOf("xian"),model) { true })
+    }
 
     @Test fun pairsKeepAlternativesBeyondTheMostFrequentWord() {
         val pairs = PhrasePairs(context.assets.open("pairs.kki").use { it.readBytes() })
@@ -45,24 +94,42 @@ class SentenceReplayTest {
         var gains = 0; var regressions = 0; var unlisted = 0
         val index = RescueIndex(java.nio.ByteBuffer.wrap(context.assets.open("rescue.kki").use { it.readBytes() }))
         val fallback = PauseDecoder(model, chars, index::phrase)
+        val vocab = FullPinyinLexicon.load(context, tones, chars)
         val counts = IntArray(8)
+        var wordsFound = 0; var wordsRight = 0; var wordsWrong = 0
         val examples = mutableListOf<String>()
         ContextDecoder(dir, pairs).use { engine ->
             assertNull(engine.suggest("我想和咖啡", listOf("wo","xiang","he","ka","fei"), chars, tones::fullReading) { true })
+            for ((text, expected) in listOf("你把合同在仔细看一边" to "你把合同再仔细看一遍",
+                    "我想和咖啡在吃点面包" to "我想喝咖啡再吃点面包")) {
+                val sounds = text.map { tones.reading(it)!!.first }
+                val result = engine.suggest(text,sounds,chars,tones::fullReading) { false }
+                assertEquals(expected, result?.match?.word)
+                assertFalse(result!!.promote)
+            }
             for (r in rows("sentence") + rows("sentence_blind") + rows("sentence_fresh")) {
                 val sounds = Preedit.syllables(r.preedit)
                 val first = r.words.first()
                 if (sounds.joinToString("") != r.raw || !tones.fullReading(first, sounds) || first.length !in 5..24) continue
                 eligible++
-                val enhanced = engine.suggest(first, sounds, chars, tones::fullReading) { false }
+                val enhanced = engine.suggest(first, sounds, chars, { text, parts ->
+                    tones.fullReading(text, parts) && !vocab.damages(first, text)
+                }) { false }
                 val plain = fallback.decode("", r.words, listOf(TouchSentence.Reading(sounds, 0, sounds.size)),
                     tones::fullReading, null, { false })
+                val vocabPick = vocab.suggest(first, r.raw, sounds, model) { false }
+                if (vocabPick != null) {
+                    wordsFound++
+                    if (vocabPick.match.word == r.target) wordsRight++
+                    if (first == r.target) wordsWrong++
+                }
                 for (n in 0..1) {
                     val menu = LocalMenu(context, tones)
                     for (i in r.raw.indices) menu.record(r.raw.take(i), r.raw[i], null)
                     fun page() = menu.arrange(7, r.raw, r.preedit, r.words to r.comments, true, false,
                         model = model, allowFirst = true).first
-                    val choice = if (n == 0) plain else enhanced ?: plain
+                    val choice = if (n == 0) plain else listOfNotNull(vocabPick?.takeIf { it.margin >= 5f },
+                        enhanced, plain, vocabPick).firstOrNull { it === vocabPick || !vocab.damages(first, it.match.word) }
                     page()
                     if (choice != null && menu.trace(r.raw, 7, r.preedit, deep = true) != null &&
                         menu.refine(r.raw, 7, choice, r.words, true)) counts[4*n]++
@@ -89,6 +156,7 @@ class SentenceReplayTest {
         SentencePack.remove(dir)
         assertFalse(SentencePack.present(dir))
         println("uer eligible=$eligible offered=$offered hits=$hits losses=$losses unlisted=$unlisted gains=$gains regressions=$regressions")
+        println("vocab proposed=$wordsFound right=$wordsRight wrong=$wordsWrong")
         println("uer menus=" + counts.toList() + " examples=" + examples)
         assertTrue("这附近有药店吗" in examples)
         assertTrue(counts[5] > counts[1] && counts[6] > counts[2] && counts[7] <= counts[3])

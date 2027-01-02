@@ -92,6 +92,28 @@ class MenuRenderTest {
         assertEquals(0, menu.original(0))
     }
 
+    @Test fun fullPinyinCutFromDesktopMenu() {
+        val kb = KeyboardView(ctx, prefs).apply { setRows(LayoutRepo(ctx).keyboard("zh").rows) }
+        val bar = CandidateBar(ctx, prefs)
+        val f = frame(330, bar, kb)
+        val tones = com.kk.shurufa.ime.PinyinTones(ctx).apply { preload() }
+        val menu = com.kk.shurufa.ime.LocalMenu(ctx, tones)
+        val raw = "woquxian"
+        val words = listOf("我去先","我去","我取","我区")
+        val pre = "wo qu xian"
+        fun show(name: String) {
+            val (shown, labels) = menu.arrange(7, raw, pre, words to emptyList(), true, false)
+            bar.showCandidates(pre, shown, labels)
+            save(name, f)
+        }
+        show("sentence_base38")
+        val edit = com.kk.shurufa.ime.RescueIndex.Match("我去西安", listOf("wo","qu","xi","an"))
+        assertTrue(menu.refine(raw, 7, com.kk.shurufa.ime.PauseDecoder.Result(edit, 3f, false), words, true))
+        show("sentence_plus38")
+        assertEquals(edit, menu.corrected(1, raw))
+        assertEquals(0, menu.original(0))
+    }
+
     @Test fun menus() {
         val kb = KeyboardView(ctx, prefs).apply { setRows(LayoutRepo(ctx).keyboard("zh").rows) }
         val bar = CandidateBar(ctx, prefs)

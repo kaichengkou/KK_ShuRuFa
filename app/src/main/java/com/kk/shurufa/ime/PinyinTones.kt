@@ -79,6 +79,25 @@ class PinyinTones(private val context: Context) {
 
     /** Strict full reading, with the syllable boundaries Rime actually displayed.
      * A partial match, abbreviation, correction or cold table never authorises promotion. */
+    /** Recover exact original offsets even when the displayed preedit cut differs. */
+    internal fun align(word: String, raw: String): List<String>? {
+        val readings = table ?: return null
+        if (word.length !in 1..24 || raw.length !in word.length..80) return null
+        var live = mapOf(0 to emptyList<String>())
+        for (c in word) {
+            val next = LinkedHashMap<Int, List<String>>()
+            for (s in readings[c] ?: return null) {
+                val sound = spellings.getOrPut(s) { plain(s) }
+                if (sound.isEmpty()) continue
+                for ((i, path) in live) if (raw.startsWith(sound, i))
+                    next.putIfAbsent(i + sound.length, path + sound)
+            }
+            if (next.isEmpty()) return null
+            live = next
+        }
+        return live[raw.length]
+    }
+
     internal fun fullReading(word: String, syllables: List<String>): Boolean {
         val readings = table ?: return false
         if (word.length != syllables.size) return false

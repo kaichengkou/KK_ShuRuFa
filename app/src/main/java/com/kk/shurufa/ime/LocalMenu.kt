@@ -28,6 +28,30 @@ internal class LocalMenu(private val context: Context, private val tones: Pinyin
     private var extraFirst = false
     private var generated = false
     internal val lexicon get() = index
+    @Volatile private var vocabEpoch = 0L
+    @Volatile var vocabulary: FullPinyinLexicon? = null
+        private set
+    private var loadingWords = false
+
+    fun dropVocabulary() {
+        vocabEpoch++
+        vocabulary = null
+        loadingWords = false
+    }
+
+    fun prepareVocabulary(chars: SyllableChars) {
+        if (vocabulary != null || loadingWords) return
+        val epoch = vocabEpoch
+        loadingWords = true
+        Background.load({
+            runCatching { FullPinyinLexicon.load(context, tones, chars::of) { epoch != vocabEpoch } }.getOrNull()
+        }) { value ->
+            if (vocabEpoch == epoch) {
+                vocabulary = value
+                loadingWords = false
+            }
+        }
+    }
     internal val preceding get() = before
     private val edges = CharArray(80)
     private val nearby = CharArray(edges.size)
@@ -83,7 +107,7 @@ internal class LocalMenu(private val context: Context, private val tones: Pinyin
 
     fun trace(raw: String, gen: Int, preedit: String, deep: Boolean = false): TouchSentence.Trace? {
         if (gen != generation || gen == triedGeneration || raw != input || raw != taps ||
-            raw.length !in (if (deep) 6..edges.size else 12..48) || preferred >= 0 || foreign != null || extra != null ||
+            raw.length !in (if (deep) 4..edges.size else 12..48) || preferred >= 0 || foreign != null || extra != null ||
             preedit.any(::isCjk) || (!deep && raw.indices.none { strength[it] >= 4 })) return null
         triedGeneration = gen
         return TouchSentence.Trace(raw, edges.copyOf(raw.length), nearby.copyOf(raw.length), strength.copyOf(raw.length), costs.copyOf(raw.length))
@@ -168,7 +192,8 @@ internal class LocalMenu(private val context: Context, private val tones: Pinyin
             foreign = null
             rank = ranker.rank(raw, preedit, before, words, comments, model,
                 if (allowPersonal) personal else null, allowFirst)
-                ?.takeUnless { Muted.has(context, words[it.index]) }
+                ?.takeUnless { Muted.has(context, words[it.index]) ||
+                    (model != null && vocabulary?.damages(words[0], words[it.index]) == true) }
             preferred = rank?.index ?: -1
             if (words.isNotEmpty() && rank == null && preedit.none(::isCjk)) {
                 foreign = mixed?.lookup(raw, english, russian)?.takeUnless {
