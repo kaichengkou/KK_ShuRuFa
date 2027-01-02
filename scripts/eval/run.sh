@@ -55,6 +55,11 @@ wanxiang_patch='  grammar/language: wanxiang-lts-zh-hans
 '
 
 if [[ "${3:-}" = --profile ]]; then
+  case "${4:-}" in
+    3|8|16|32) builtin=$(sed -E "s/max_sentences: [0-9]+/max_sentences: $4/" <<< "$builtin"); builtin+=$'\n' ;;
+    "") ;;
+    *) exit 2 ;;
+  esac
   mkdir -p "$work/profile"
   printf '%s%s' "$base" "$builtin" > "$work/profile/rime_ice.custom.yaml"
   "$eval_bin" "$shared" "$work/profile" profile "$here/sentences.tsv" 2>"$work/engine.log"
