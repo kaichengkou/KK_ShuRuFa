@@ -27,7 +27,7 @@ RimeApi* api() {
 std::mutex g_mutex;
 // Readers only need the last published menu, never the lock held by a scratch search.
 std::mutex snapshot;
-std::atomic<unsigned> query_epoch{0};
+using kk_touch::query_epoch;
 RimeSessionId g_session = 0;
 // A session for candidates of some other input (query) and one for teaching (learn), kept and
 // reused: making a session builds a whole engine, its Lua filters' init included.
@@ -223,18 +223,39 @@ void setCaretPos(int pos) {
 // Candidates for some input in a separate session, without touching what the user is typing.
 void interruptQueries() { ++query_epoch; }
 
-std::vector<std::string> query(const std::string& input, int limit) {
+static std::vector<std::string> lookup(const std::string& input, int limit, const std::string& trace,
+                                       const std::string& before, bool deep) {
   const unsigned epoch = query_epoch.load();
   std::lock_guard<std::mutex> lock(g_mutex);
   if (epoch != query_epoch.load()) return {};
   RimeSessionId s = kept(g_scratch);
-  api()->set_option(s, "_kk_private", api()->get_option(session(), "_kk_private"));
+  if (!s || epoch != query_epoch.load()) return {};
+  const bool priv = api()->get_option(session(), "_kk_private");
+  if (deep && priv) return {};
+  kk_touch::Scratch scratch(epoch, deep);
+  kk_touch::Scope scope(trace);
+  api()->set_option(s, "_kk_private", priv);
+  api()->set_option(s, "_kk_no_learning", true);
   std::vector<std::string> v;
   api()->clear_composition(s);
-  if (api()->set_input(s, input.c_str())) listCandidates(s, limit, &v, nullptr, &epoch);
+  if (deep) kk_set_context(s, before);
+  if (!kk_touch::interrupted() && api()->set_input(s, input.c_str()) && !kk_touch::interrupted())
+    listCandidates(s, limit, &v, nullptr, &epoch);
   api()->clear_composition(s);
+  if (deep) kk_set_context(s, "");
   if (query_epoch.load() != epoch) v.clear();
   return v;
+}
+
+std::vector<std::string> query(const std::string& input, int limit) {
+  return lookup(input, limit, {}, {}, false);
+}
+
+std::vector<std::string> refine(const std::string& input, const std::string& trace,
+                                const std::string& before) {
+  if (input.size() < 6 || input.size() > 80 || input.find_first_not_of("abcdefghijklmnopqrstuvwxyz") != std::string::npos)
+    return {};
+  return lookup(input, 32, trace, before, true);
 }
 
 // Learning after the fact: the keyboard's session learns nothing (_kk_no_learning), and a commit

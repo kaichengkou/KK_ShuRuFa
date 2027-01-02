@@ -84,6 +84,35 @@ internal class SentenceModel(stream: InputStream, private val grammar: SentenceG
         return (neural + e.gain).coerceIn(-8f, 8f)
     }
 
+    /** Best attested suffix only. Avoid counting every nested n-gram of one phrase. */
+    fun continuation(prefix: String, letter: Char): Float {
+        val dict = grammar ?: return 0f
+        val s = prefix.takeLast(4) + letter
+        for (width in s.length downTo 2) {
+            val value = dict.value(s, s.length - width, s.length)
+            if (value > 66000) return ((value - 66000) / 10000f).coerceAtMost(5f) + .35f * (width - 2)
+        }
+        return 0f
+    }
+
+    /** Compare each substitution in both surrounding contexts. No cross-reading logits. */
+    fun sentenceGain(before: String, first: String, word: String): Float {
+        if (word.length != first.length) return 0f
+        var gain = 0f
+        for (i in first.indices) {
+            if (first[i] == word[i]) continue
+            val a = ids[first[i].code].toInt()
+            val b = ids[word[i].code].toInt()
+            if (a == 0 || b == 0 || group[a] != group[b]) continue
+            val x = a * (WIDTH + 1)
+            val y = b * (WIDTH + 1)
+            val left = difference(before, first, i, x, y)
+            val right = difference(before, word, i, x, y)
+            if (left * right > 0) gain += ((left + right) * .5f).coerceIn(-4f, 4f)
+        }
+        return gain.coerceIn(-8f, 8f)
+    }
+
     private companion object { const val WIDTH = 32 }
 }
 

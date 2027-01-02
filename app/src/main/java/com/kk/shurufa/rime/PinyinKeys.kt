@@ -12,6 +12,7 @@ internal object PinyinKeys {
         val following = ArrayDeque<() -> Unit>()
         var advanced = false
         var revision = -1
+        @Volatile var started = false
         @Volatile var done = false
         @Volatile var released: Runnable? = null
     }
@@ -39,6 +40,7 @@ internal object PinyinKeys {
         val job = Stroke(letter.code, raw, pre, RimeBridge.cursor(), old, path, context)
         pending = job
         RimeEngine.key {
+            job.started = true
             try {
                 synchronized(lock) {
                     if (pending !== job || job.before.generation != RimeBridge.generation()) return@synchronized
@@ -74,13 +76,23 @@ internal object PinyinKeys {
                     dispatch(job.code, 0, job.path)
                 }
                 after()
-                while (job.following.isNotEmpty()) job.following.removeFirst().invoke()
+                while (job.following.isNotEmpty()) {
+                    val next = job.following.removeFirst()
+                    if (!enqueue(next)) next()
+                }
             }
         }
         job.released = delivery
         // Covers completion between the first read and publication, and a
         // queued job skipped during redeployment. Never wait for the queue.
-        if (job.done) main.post(delivery) else main.postDelayed(delivery, 48L)
+        if (job.done) main.post(delivery) else main.postDelayed(object : Runnable {
+            override fun run() {
+                if (pending !== job || job.released !== delivery) return
+                // Don't contend with a running native call on a timeout. The
+                // worker publishes its completion, or deployment invalidates it.
+                if (!RimeEngine.ready || job.done || !job.started) delivery.run()
+            }
+        }, 48L)
         return true
     }
 
@@ -93,8 +105,10 @@ internal object PinyinKeys {
     }
 
     fun drainRelease(): Boolean {
-        val action = pending?.released ?: return false
-        action.run()
+        if (!releasing) return false
+        // Explicit ordering barrier for punctuation, taps and schema changes.
+        // Each delivery consumes at least one of the bounded pending strokes.
+        while (releasing) pending?.released?.run()
         return true
     }
 

@@ -36,6 +36,8 @@ bool deleteCandidate(int index);
 void candidates(int limit, std::vector<std::string>* texts, std::vector<std::string>* comments);
 // Candidates for some other input, from a session of its own (the composition stays as it is).
 void interruptQueries();
+std::vector<std::string> refine(const std::string& input, const std::string& trace,
+                                const std::string& before);
 std::vector<std::string> query(const std::string& input, int limit);
 // Teaches Rime that `input` was meant as `text` (see kk_core.cc).
 bool learn(const std::string& input, const std::string& text);

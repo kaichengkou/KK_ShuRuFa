@@ -11,7 +11,7 @@ class GrammarTest {
         val p = Grammar.patch(wanxiang = false)
         assertTrue(p.contains("grammar/language: ${Grammar.BUILTIN}"))
         assertTrue("上文感知", p.contains("translator/contextual_suggestions: true"))
-        assertTrue(p.contains("translator/max_sentences: 3"))
+        assertTrue(p.contains("translator/max_sentences: 8"))
         // a patch is lines of the schema's patch: map, two spaces in
         assertTrue(p.lines().filter { it.isNotBlank() }.all { it.startsWith("  ") && !it.startsWith("   ") })
     }

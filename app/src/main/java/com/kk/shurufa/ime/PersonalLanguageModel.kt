@@ -35,12 +35,19 @@ internal class PersonalLanguageModel(context: Context, private val today: () -> 
     init { synchronized(live) { live.add(this) } }
 
     /** A single accepted commit, even 哈哈哈哈哈, counts once per distinct n-gram. */
-    @Synchronized fun learn(before: String, text: String, selected: Boolean) {
+    @Synchronized fun learn(before: String, text: String, selected: Boolean, rejected: String? = null) {
         if (!eligible(text)) return
         val now = today()
         val weight = if (selected) 1f else 0.6f
+        // Only a deliberate replacement supplies negative evidence. A rival that is
+        // still used in the accepted sentence or has different left context survives.
+        val rivals = HashMap<Long, Char>()
+        if (selected && rejected != null && rejected != text && eligible(rejected)) {
+            transitions(before, rejected) { key, c, _ -> if (key >= FIRST[2]) rivals[key] = c }
+            transitions(before, text) { key, c, _ -> if (rivals[key] == c) rivals.remove(key) }
+        }
         transitions(before, text) { key, c, _ ->
-            rows.add(key, c, weight, now, confirmed = selected)
+            rows.add(key, c, weight, now, confirmed = selected, rejected = rivals[key])
             dirty = true
         }
     }
@@ -142,7 +149,7 @@ internal class PersonalLanguageModel(context: Context, private val today: () -> 
             return true
         }
 
-        fun add(key: Long, c: Char, weight: Float, now: Int, confirmed: Boolean = false) {
+        fun add(key: Long, c: Char, weight: Float, now: Int, confirmed: Boolean = false, rejected: Char? = null) {
             val row = remove(key).orEmpty().toMutableList()
             val old = row.indexOfFirst { it.char == c }
             val prior = if (old < 0) 0f else row.removeAt(old).mass(now)
@@ -152,7 +159,11 @@ internal class PersonalLanguageModel(context: Context, private val today: () -> 
                 for (i in row.indices) {
                     val rival = row[i]
                     val mass = rival.mass(now)
-                    if (mass > 5f) row[i] = Count(rival.char, maxOf(5f, mass * 0.86f), now)
+                    if (rival.char == rejected) {
+                        row[i] = Count(rival.char, mass * .55f, now)
+                    } else if (rejected == null && mass > 5f) {
+                        row[i] = Count(rival.char, maxOf(5f, mass * .86f), now)
+                    }
                 }
             }
             row.add(Count(c, (prior + weight).coerceAtMost(MAX_WEIGHT), now))

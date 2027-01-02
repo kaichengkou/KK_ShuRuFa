@@ -25,7 +25,11 @@ internal class LocalMenu(private val context: Context, private val tones: Pinyin
     private var arranged: Pair<List<String>, List<String>>? = null
     private var fetched = 0
     private var tidied = false
-    private val edges = CharArray(48)
+    private var extraFirst = false
+    private var generated = false
+    internal val lexicon get() = index
+    internal val preceding get() = before
+    private val edges = CharArray(80)
     private val nearby = CharArray(edges.size)
     private val strength = IntArray(edges.size)
     private val costs = IntArray(edges.size)
@@ -77,10 +81,10 @@ internal class LocalMenu(private val context: Context, private val tones: Pinyin
 
     private var triedGeneration: Int? = null
 
-    fun trace(raw: String, gen: Int, preedit: String): TouchSentence.Trace? {
+    fun trace(raw: String, gen: Int, preedit: String, deep: Boolean = false): TouchSentence.Trace? {
         if (gen != generation || gen == triedGeneration || raw != input || raw != taps ||
-            raw.length !in 12..edges.size || preferred >= 0 || foreign != null || extra != null ||
-            preedit.any(::isCjk) || raw.indices.none { strength[it] >= 4 }) return null
+            raw.length !in (if (deep) 6..edges.size else 12..48) || preferred >= 0 || foreign != null || extra != null ||
+            preedit.any(::isCjk) || (!deep && raw.indices.none { strength[it] >= 4 })) return null
         triedGeneration = gen
         return TouchSentence.Trace(raw, edges.copyOf(raw.length), nearby.copyOf(raw.length), strength.copyOf(raw.length), costs.copyOf(raw.length))
     }
@@ -93,6 +97,28 @@ internal class LocalMenu(private val context: Context, private val tones: Pinyin
         arranged = null
         return true
     }
+
+    fun refine(raw: String, gen: Int, result: PauseDecoder.Result, words: List<String>, allowFirst: Boolean): Boolean {
+        val match = result.match
+        if (generation != gen || raw != input || preferred >= 0 || extra != null || foreign != null ||
+            words.size < 2 || match.word == words.first() || !tones.fullReading(match.word, match.syllables) ||
+            Muted.has(context, match.word)) return false
+        val index = words.indexOf(match.word)
+        val first = allowFirst && result.promote
+        if (index >= 0) {
+            if (index == 1 && !first) return false
+            preferred = index
+            rank = SentenceRanker.Pick(index, "整句", first)
+        } else {
+            extra = match
+            generated = true
+            extraFirst = first
+        }
+        arranged = null
+        return true
+    }
+
+    fun generatedFirst(gen: Int, raw: String) = extraFirst && gen == generation && raw == input && extra != null
 
     fun original(i: Int) = indices?.getOrNull(i) ?: i
 
@@ -137,6 +163,8 @@ internal class LocalMenu(private val context: Context, private val tones: Pinyin
             fetched = 0
             tidied = false
             extra = null
+            extraFirst = false
+            generated = false
             foreign = null
             rank = ranker.rank(raw, preedit, before, words, comments, model,
                 if (allowPersonal) personal else null, allowFirst)
@@ -197,6 +225,12 @@ internal class LocalMenu(private val context: Context, private val tones: Pinyin
             marks += if (i == pick?.index) pick.label else comments.getOrElse(i) { "" }
         }
         fun skipped(i: Int) = i == preferred || words[i] == added?.word || words[i] == other?.first
+        fun insert(m: RescueIndex.Match) {
+            mapping[shown.size] = EXTRA
+            shown += m.word
+            marks += if (m.spelling == raw) "整句" else "〔kk:" + raw + ">" + m.spelling + "〕"
+        }
+        if (added != null && extraFirst) insert(added)
         if (pick?.first == true) append(preferred)
         for (i in words.indices) {
             if (late != null && i == late.last + 1) late.indices.forEach { if (!skipped(it)) append(it) }
@@ -208,11 +242,7 @@ internal class LocalMenu(private val context: Context, private val tones: Pinyin
                 shown += other.first
                 marks += other.second
             }
-            if (added != null && i == minOf(1, words.lastIndex)) {
-                mapping[shown.size] = EXTRA
-                shown += added.word
-                marks += "〔kk:" + raw + ">" + added.spelling + "〕"
-            }
+            if (added != null && !extraFirst && i == (if (generated) 0 else minOf(1, words.lastIndex))) insert(added)
         }
         if (late != null && late.last == words.lastIndex) late.indices.forEach { if (!skipped(it)) append(it) }
         indices = if (shown.size == mapping.size) mapping else mapping.copyOf(shown.size)

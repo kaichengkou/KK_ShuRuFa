@@ -23,6 +23,7 @@
 #include <rime/ticket.h>
 
 #include <algorithm>
+#include "kk_touch.h"
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -38,6 +39,7 @@ using rime::corrector::Corrections;
 class KkCorrector : public rime::Corrector {
  public:
   void ToleranceSearch(const Prism& prism, const std::string& key, Corrections* results, size_t tolerance) override {
+    if (kk_touch::interrupted()) return;
     auto& p = const_cast<Prism&>(prism);
     // an abbreviation: no vowel in the next letters, nothing to correct
     if (!HasVowel(key, 0, std::min(key.size(), static_cast<size_t>(4)))) return;
@@ -75,6 +77,7 @@ class KkCorrector : public rime::Corrector {
     // neighbouring keys on the same row: one key, not several (jii is not hou)
     if (!onlySlips) {
       Corrections near;
+      if (kk_touch::interrupted()) return;
       near_.ToleranceSearch(prism, key, &near, tolerance);
       for (auto& kv : near) if (kv.second.distance <= 1) found.Alter(kv.first, kv.second);
     }
@@ -114,6 +117,7 @@ class KkCorrector : public rime::Corrector {
     }
     // a letter missing: put each letter back in turn; the match covers one typed letter less
     for (size_t i = 1; !onlySlips && i <= key.size() && i < 6; ++i) {
+      if (kk_touch::interrupted()) return;
       for (char c = 'a'; c <= 'z'; ++c) {
         if (c == 'v') continue;
         std::string longer = key.substr(0, i) + c + key.substr(i);

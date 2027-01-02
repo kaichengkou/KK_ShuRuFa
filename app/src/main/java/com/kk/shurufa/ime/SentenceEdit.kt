@@ -14,8 +14,13 @@ internal class SentenceEdit private constructor(
         choices = emptyList()
         replacements = emptyMap()
     }
-    val header get() = if (typed.isNotEmpty()) "「" + part + "」 → " + typed else original.take(range.first).takeLast(5) + "「" + part + "」" +
-        original.drop(range.last + 1).take(5) + "  ·  " + sounds.joinToString(" ") + " · 可重拼"
+    val header get(): String {
+        val left = original.take(range.first).takeLast(5)
+        val right = original.drop(range.last + 1).take(5)
+        val shown = if (typed.isEmpty()) part else choices.firstOrNull() ?: typed
+        val code = if (typed.isEmpty()) sounds.joinToString(" ") + " · 可重拼" else typed
+        return left + "「" + shown + "」" + right + "  ·  " + code
+    }
     var choices: List<String> = emptyList()
         private set
 
@@ -54,7 +59,14 @@ internal class SentenceEdit private constructor(
         choices = options.keys.toList()
     }
 
-    data class Draft(val generation: Int, val word: String, val sounds: List<String>)
+    data class Draft(val generation: Int, val word: String, val sounds: List<String>,
+                     val previous: Draft? = null, val depth: Int = 1) {
+        fun after(old: Draft?): Draft {
+            if (old == null || old.generation != generation) return this
+            return copy(previous = if (old.depth < 16) old else old.copy(previous = null, depth = 1),
+                depth = if (old.depth < 16) old.depth + 1 else 2)
+        }
+    }
     fun apply(index: Int, current: Int): Draft? {
         val word = replace(index, current) ?: return null
         val partSounds = replacements[choices[index]] ?: sounds

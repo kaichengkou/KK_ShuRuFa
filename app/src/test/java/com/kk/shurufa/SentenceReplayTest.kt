@@ -20,6 +20,53 @@ class SentenceReplayTest {
     }
     private val model by lazy { SentenceModel(context.assets.open("data/sentence.kkm"), grammar) }
 
+    @Test fun pausedWordSearchCanBuildAnUnlistedSentenceAndCancel() {
+        val sounds = listOf("jin", "tian", "tian", "qi", "bu", "cuo")
+        val letters = mapOf("jin" to "今金", "tian" to "田天填", "qi" to "气起", "bu" to "不", "cuo" to "错")
+        val decoder = PauseDecoder(model, { letters.getValue(it).map(Char::toString) }, { null })
+        assertTrue(decoder.generate("", sounds) { true }.isEmpty())
+        val generated = decoder.generate("", sounds) { false }
+        assertTrue("今天天气不错" in generated)
+        assertTrue(generated.size <= 16)
+        val menu = LocalMenu(context, tones)
+        val text = sounds.joinToString("")
+        val wrong = listOf("今天田气不错", "今天", "今")
+        fun page() = menu.arrange(7, text, sounds.joinToString(" "), wrong to emptyList(), true, false).first
+        page()
+        val result = requireNotNull(decoder.decode("", wrong, listOf(TouchSentence.Reading(sounds, 0, 6)),
+            tones::fullReading, null, { false }))
+        assertEquals("今天天气不错", result.match.word)
+        assertFalse(menu.refine(text, 8, result, wrong, true))
+        assertTrue(menu.refine(text, 7, result, wrong, false))
+        assertEquals(wrong[0], page()[0])
+        assertEquals("今天天气不错", page()[1])
+        assertEquals(result.match, menu.corrected(1, text))
+        assertEquals(1, menu.original(2))
+    }
+
+    @Test fun pauseReplayChecksUnlistedWordsAndCollateralChanges() {
+        val table = context.assets.open("rime/cn_dicts/8105.dict.yaml").bufferedReader().useLines { SyllableChars.read(it) }
+        val index = RescueIndex(java.nio.ByteBuffer.wrap(context.assets.open("rescue.kki").use { it.readBytes() }))
+        val decoder = PauseDecoder(model, { table[SyllableChars.spelled(it)].orEmpty() }, index::phrase)
+        var offered = 0; var gains = 0; var losses = 0; var newHits = 0; var correct = 0
+        val samples = rows("sentence") + rows("sentence_blind") + rows("sentence_fresh")
+        for (r in samples) {
+            val sounds = Preedit.syllables(r.preedit)
+            if (r.words.isEmpty() || sounds.joinToString("") != r.raw || !tones.fullReading(r.words[0], sounds)) continue
+            val result = decoder.decode("", r.words, listOf(TouchSentence.Reading(sounds, 0, sounds.size)),
+                tones::fullReading, null, { false }) ?: continue
+            offered++
+            if (result.match.word == r.target) {
+                correct++
+                if (r.target !in r.words) newHits++
+                if (result.promote) gains++
+            } else if (result.promote && r.target == r.words[0]) losses++
+        }
+        println("pause rows=" + samples.size + " offered=" + offered + " correct=" + correct +
+            " unlisted=" + newHits + " optGains=" + gains + " optLosses=" + losses)
+        assertTrue(losses <= gains)
+    }
+
     @Test fun grammarAndQuantizedWeightsUseTheSameIndexAsTraining() {
         assertEquals(159885, grammar.value("我想", 0, 2))
         assertEquals(119974, grammar.value("我想喝咖啡", 2, 5))

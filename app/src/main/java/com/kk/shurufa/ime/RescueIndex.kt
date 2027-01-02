@@ -196,6 +196,19 @@ internal class RescueIndex(bytes: ByteBuffer) {
         return result
     }
 
+    /** Exact multi-syllable arcs, used only by the pause decoder. */
+    fun phrase(sounds: List<String>): String? {
+        var key = 0L
+        var n = 0
+        for (part in sounds) for (c in part) {
+            if (++n > 11 || c !in 'a'..'z') return null
+            key = (key shl 5) or (c - 'a' + 1).toLong()
+        }
+        val slot = find(key)
+        if (slot < 0) return null
+        return decode(slot).takeIf { it.syllables == sounds }?.word
+    }
+
     private fun decode(best: Int): Match {
         val offset = pool + data.getInt(best + 8)
         val breaks = data.getShort(offset + 4).toInt()

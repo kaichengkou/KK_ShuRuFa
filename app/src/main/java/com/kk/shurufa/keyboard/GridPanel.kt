@@ -115,15 +115,24 @@ class GridPanel(context: Context, prefs: Prefs) : KbView(context, prefs) {
     private var fadeBottom: LinearGradient? = null
 
     /** [keys] identify the underlying items when [list] contains shortened labels. */
-    fun setItems(list: List<String>, resetScroll: Boolean = true, keys: List<String> = list) {
-        if (itemKeys != keys || items != list) {
+    private var composition = ""
+    fun setItems(list: List<String>, resetScroll: Boolean = true, keys: List<String> = list,
+                 code: String = "") {
+        if (itemKeys != keys || items != list || composition != code) {
             handler.removeCallbacks(longRunnable)
-            pressed = -1
+            val old = itemKeys.getOrNull(pressed)
+            // Follow only a unique word+reading in the same or extended full pinyin.
+            // A long press can mutate learning data, so it must always be cancelled.
+            pressed = if (old != null && !dragging && menuFor < 0 && composition.isNotEmpty() &&
+                code.startsWith(composition) && code.all { it in 'a'..'z' } &&
+                itemKeys.indexOf(old) == itemKeys.lastIndexOf(old))
+                keys.indices.singleOrNull { keys[it] == old } ?: -1 else -1
             if (menuFor >= 0) overlay?.hideOptions()
             menuFor = -1
             overlay?.dismissMenu(this)
         }
         val filled = items.isNotEmpty()
+        composition = code
         itemKeys = keys
         items = list
         layouts.clear()

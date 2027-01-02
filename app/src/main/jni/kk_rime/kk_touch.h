@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -7,6 +8,25 @@
 // Like CyIME's RefreshTouch, match the entire raw code, then cost each
 // spelling separately. Borrowed only for one dispatch, never a global history.
 namespace kk_touch {
+// Only speculative dictionary reads observe cancellation. An actual key,
+// commit or learning operation may never be interrupted half way through.
+inline std::atomic<unsigned> query_epoch{0};
+inline thread_local const unsigned* search_epoch = nullptr;
+inline thread_local bool deep_search = false;
+struct Scratch {
+  const unsigned* old;
+  bool prev;
+  explicit Scratch(const unsigned& epoch, bool deep = false)
+      : old(search_epoch), prev(deep_search) {
+    search_epoch = &epoch;
+    deep_search = deep;
+  }
+  ~Scratch() { search_epoch = old; deep_search = prev; }
+};
+inline bool interrupted() {
+  return search_epoch && *search_epoch != query_epoch.load(std::memory_order_relaxed);
+}
+
 inline thread_local std::string_view trace;
 struct Scope {
   std::string_view old;

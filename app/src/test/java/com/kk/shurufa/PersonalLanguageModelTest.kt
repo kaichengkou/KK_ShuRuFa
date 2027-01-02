@@ -167,6 +167,21 @@ class PersonalLanguageModelTest {
      * teaches one word in its context. Score it inside a longer continuation
      * and check both users tend to prefer the variant they previously chose.
      */
+    @Test fun explicitRejectionOnlyWeakensTheMatchingContinuation() {
+        val subject = model()
+        repeat(8) {
+            subject.learn("出发", "前", true)
+            subject.learn("出发", "后", true)
+            subject.learn("午饭", "前", true)
+        }
+        val starting = subject.score("出发", "前")
+        val unrelated = subject.score("午饭", "前")
+        repeat(3) { subject.learn("出发", "时", true, "前") }
+        assertTrue(subject.score("出发", "前") < starting)
+        assertTrue(subject.score("出发", "后") > subject.score("出发", "前"))
+        assertEquals(unrelated, subject.score("午饭", "前"), .001f)
+    }
+
     @Test fun deliberateCorrectionsCanReverseASaturatedHabitWithoutLosingUnrelatedOnes() {
         val pairs = listOf("实" to "试", "田" to "天", "再" to "在", "理" to "李", "的" to "地",
             "里" to "理", "市" to "式", "是" to "事", "像" to "向", "题" to "提")

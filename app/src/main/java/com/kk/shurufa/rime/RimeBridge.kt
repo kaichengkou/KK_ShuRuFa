@@ -26,6 +26,7 @@ object RimeBridge {
     external fun setInput(input: String): Boolean
     external fun caretPos(): Int
     external fun setCaretPos(pos: Int)
+    external fun refine(input: String, trace: String, before: String): Array<String>
     external fun interruptQueries()
     external fun query(input: String, limit: Int): Array<String>
     /** 上文感知: the text before the caret, which the grammar model weighs the next words against ("" for none). */

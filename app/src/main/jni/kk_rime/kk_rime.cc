@@ -109,6 +109,9 @@ FN(jint, generation)(JNIEnv*, jobject) { return kk::generation(); }
 FN(jint, caretPos)(JNIEnv*, jobject) { return kk::caretPos(); }
 FN(void, setCaretPos)(JNIEnv*, jobject, jint pos) { kk::setCaretPos(pos); }
 
+FN(jobjectArray, refine)(JNIEnv* env, jobject, jstring input, jstring trace, jstring before) {
+  return jarr(env, kk::refine(str(env, input), str(env, trace), str(env, before)));
+}
 FN(void, interruptQueries)(JNIEnv*, jobject) { kk::interruptQueries(); }
 FN(jobjectArray, query)(JNIEnv* env, jobject, jstring input, jint limit) {
   return jarr(env, kk::query(str(env, input), limit));

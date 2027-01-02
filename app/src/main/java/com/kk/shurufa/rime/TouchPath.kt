@@ -16,6 +16,8 @@ internal class TouchPath {
         return base + letter + edge(near, costs and 255) + edge(other, (costs ushr 8) and 255)
     }
 
+    fun forCode(raw: String) = if (raw == code) path else ""
+
     fun back(raw: String): String {
         if (raw != code || raw.isEmpty()) { clear(); return "" }
         code = code.dropLast(1)

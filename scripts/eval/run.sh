@@ -41,7 +41,7 @@ builtin='  grammar/language: zh-hans-t-essay-bgw
   grammar/weak_collocation_penalty: -100
   grammar/rear_penalty: -20
   translator/contextual_suggestions: true
-  translator/max_sentences: 3
+  translator/max_sentences: 8
 '
 wanxiang_patch='  grammar/language: wanxiang-lts-zh-hans
   grammar/collocation_max_length: 6
@@ -51,7 +51,7 @@ wanxiang_patch='  grammar/language: wanxiang-lts-zh-hans
   grammar/weak_collocation_penalty: -100
   grammar/rear_penalty: -20
   translator/max_homophones: 8
-  translator/max_sentences: 3
+  translator/max_sentences: 8
 '
 
 if [[ "${3:-}" = --profile ]]; then

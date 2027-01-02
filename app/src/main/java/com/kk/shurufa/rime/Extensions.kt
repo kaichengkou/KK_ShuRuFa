@@ -17,7 +17,7 @@ import java.nio.ByteOrder
  *
  * The settings were chosen on the host engine (app/src/main/jni/kk_rime/host_eval.cc with the
  * sets in scripts/eval): with 八股文, on 163 sentences typed whole the first candidate was right
- * 84.7% → 87.1% of the time (92.0% within the first two, with up to three sentence candidates);
+ * 84.7% → 87.1% of the time (92.0% within the first two, with up to eight sentence candidates);
  * on 780 words typed one after another, each after the ones before it, 94.2% → 96.5% (single
  * characters 75% → 91%).
  */
@@ -58,12 +58,12 @@ object Grammar {
         |  grammar/rear_penalty: -20
         |  translator/contextual_suggestions: true
         |  translator/max_homophones: 8
-        |  translator/max_sentences: 3
+        |  translator/max_sentences: 8
         |""".trimMargin()
 
     /**
      * 八股文: the penalties measured best on the host engine; 上文感知 on (contextual_suggestions,
-     * fed with the text before the caret, see RimeBridge.setContext); up to three sentence candidates,
+     * fed with the text before the caret, see RimeBridge.setContext); up to eight sentence candidates,
      * so a long input that comes out wrong often has the right sentence second.
      */
     private val builtinPatch = """
@@ -75,7 +75,7 @@ object Grammar {
         |  grammar/weak_collocation_penalty: -100
         |  grammar/rear_penalty: -20
         |  translator/contextual_suggestions: true
-        |  translator/max_sentences: 3
+        |  translator/max_sentences: 8
         |""".trimMargin()
 }
 

@@ -35,7 +35,7 @@ class PinyinTones(private val context: Context) {
     }
 
     // Only dictionary syllables are cached here, on the menu thread.
-    private val spellings = HashMap<String, String>()
+    private val spellings = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     /** Align an entire AI reading with typed pinyin. Each Han character consumes a full
      * reading or initial. Allow one adjacent-key slip, never arbitrary generated prose.

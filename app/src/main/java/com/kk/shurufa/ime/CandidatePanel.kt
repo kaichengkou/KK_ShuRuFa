@@ -37,6 +37,8 @@ internal class CandidatePanel(
     private val slots: SyllableStrip
     private var words: List<String> = emptyList()
     private var notes: List<String> = emptyList()
+    private var keys: List<String> = emptyList()
+    private var code = ""
     val view: LinearLayout
 
     init {
@@ -83,8 +85,10 @@ internal class CandidatePanel(
     }
 
     /** Shows [cands] with their [notes], the candidates for [pinyin] (Rime's preedit). */
-    fun fill(pinyin: String, cands: List<String>, notes: List<String>) {
+    fun fill(pinyin: String, cands: List<String>, notes: List<String>, comments: List<String> = emptyList()) {
         words = cands; this.notes = notes
+        code = if (toneFilter.filtering) "" else pinyin.replace(" ", "")
+        keys = cands.mapIndexed { i, word -> word + "\u0000" + comments.getOrNull(i).orEmpty() + "\u0000" + notes.getOrNull(i).orEmpty() }
         // narrowed by tones, the words no longer say what Rime reads the pinyin as
         picker.follow(pinyin, toneFilter.syllables(pinyin), if (toneFilter.filtering) emptyList() else cands)
         sync()
@@ -114,7 +118,7 @@ internal class CandidatePanel(
             grid.notes = notes
             grid.lead = 0
             grid.emptyText = ""
-            grid.setItems(words)
+            grid.setItems(words, keys = keys, code = code)
         }
     }
 

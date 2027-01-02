@@ -163,6 +163,8 @@ class ShadowRimeBridge {
     @Implementation fun setInput(input: String): Boolean { FakeRime.setInputText(input); return true }
     @Implementation fun caretPos(): Int = FakeRime.caret
     @Implementation fun setCaretPos(pos: Int) { FakeRime.caret = pos.coerceIn(0, FakeRime.input.length) }
+    @Implementation fun refine(input: String, trace: String, before: String): Array<String> =
+        FakeRime.table.filter { it.pinyin == input }.take(32).map { it.text }.toTypedArray()
     @Implementation fun interruptQueries() {}
     @Implementation fun query(input: String, limit: Int): Array<String> =
         FakeRime.table.filter { it.pinyin == input }.take(limit).map { it.text }.toTypedArray()

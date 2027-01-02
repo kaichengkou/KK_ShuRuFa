@@ -393,7 +393,7 @@ class TypingPathTest {
             }
             assertEquals("", FakeRime.input)
         } finally { gate.countDown() }
-        drainEngine()
+        repeat(6) { if (com.kk.shurufa.rime.PinyinKeys.releasing) drainEngine() }
         assertEquals("nihao", FakeRime.input)
         type(" ")
         assertEquals("你好", text)
@@ -416,6 +416,39 @@ class TypingPathTest {
         drainEngine()
         type("ao ")
         assertEquals("你好", text)
+    }
+
+    @Test fun rejectedSpaceCanReturnToTheOriginalCode() {
+        field.reject = true
+        type("nihao ")
+        field.reject = false
+        back()
+        assertEquals("nihao", FakeRime.input)
+        type(" ")
+        assertEquals("你好", text)
+    }
+
+    @Test fun undoOnlyLastSpanAndRetryDraftExactlyOnce() {
+        drainData()
+        type("jintiantianqibucuo")
+        ime.onRevise("今天田气不错", 2, 3)
+        drainEngine()
+        ime.onCandidate(-1)
+        ime.onRevise("今天天气不错", 0, 1)
+        type("nihao")
+        drainEngine()
+        ime.onCandidate(-1)
+        back()
+        assertTrue(ime.canRevise("今天天气不错"))
+        field.reject = true
+        type(" ")
+        assertEquals("", text)
+        assertEquals("jintiantianqibucuo", FakeRime.input)
+        field.reject = false
+        ime.onMessageTap()
+        ime.onMessageTap()
+        assertEquals("今天天气不错", text)
+        assertEquals("", FakeRime.input)
     }
 
     @Test fun queuedLetterCannotCrossTheFieldBoundary() {

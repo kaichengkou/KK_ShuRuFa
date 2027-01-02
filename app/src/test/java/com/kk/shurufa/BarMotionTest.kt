@@ -73,6 +73,27 @@ class BarMotionTest {
         assertEquals("a fade is no reason to change the screen's rate", false, highRate())
     }
 
+    @Test fun expandedTapFollowsOnlyTheUniqueSameReading() {
+        val grid = GridPanel(act, prefs).apply { cellStyle = GridPanel.CellStyle.FLAT; columns = 4; rowHeightDp = 50f }
+        show(grid, 300)
+        val hits = mutableListOf<Int>()
+        grid.onItem = { hits.add(it) }
+        fun tap(action: Int) {
+            val e = android.view.MotionEvent.obtain(0, 0, action, 24f, 26f, 0)
+            try { grid.onTouchEvent(e) } finally { e.recycle() }
+        }
+        grid.setItems(listOf("你","泥"), keys = listOf("你3","泥2"), code = "ni")
+        frame(30)
+        tap(0)
+        grid.setItems(listOf("你好","你"), keys = listOf("你好","你3"), code = "nih")
+        tap(1)
+        assertTrue(hits == listOf(1))
+        tap(0)
+        grid.setItems(listOf("你好","你好"), code = "niha")
+        tap(1)
+        assertTrue(hits == listOf(1))
+    }
+
     @Test fun theOpenedCandidatesDoNotBlinkWhileTyping() {
         val grid = GridPanel(act, prefs).apply { cellStyle = GridPanel.CellStyle.FLAT; columns = 8; rowHeightDp = 50f; highlightFirst = true }
         show(grid, 500)

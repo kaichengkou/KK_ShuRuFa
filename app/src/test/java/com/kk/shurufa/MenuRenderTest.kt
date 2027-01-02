@@ -123,8 +123,10 @@ class MenuRenderTest {
         save("sentence_choices", f)
         bar.showCandidates("上滑继续改 · 空格上屏", listOf("今天天气不错"), draft = true)
         save("sentence_draft", f)
-        bar.showPredictions(listOf("明天","名田"), "「今天」 → mingtian")
+        bar.showPredictions(listOf("明天", "名田"), "「明天」天气不错  ·  mingtian")
         save("sentence_retype", f)
+        bar.showCandidates("退格撤销上一处 · 空格上屏", listOf("明天天气不错"), draft = true)
+        save("sentence_undo", f)
         bar.showPredictions(listOf("试验", "测试", "验证"), "替换「实验」")
         save("field_replacement", f)
         bar.listener = null
